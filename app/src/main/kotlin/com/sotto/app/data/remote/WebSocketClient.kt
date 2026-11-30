@@ -117,6 +117,10 @@ class WebSocketClient @Inject constructor(
     @Volatile
     var callActive = false
 
+    /** A file transfer runs (RelayConnectionPolicy): reconnects wait no longer than on screen. */
+    @Volatile
+    var transferActive = false
+
     /** When connection attempts started (elapsedRealtime), the last hour's: Settings > Diagnostics. */
     private val attempts = ArrayDeque<Long>()
 
@@ -182,7 +186,7 @@ class WebSocketClient @Inject constructor(
                 // During a call at most 10 s, as before 0.7.30: its signals can't wait long.
                 val cap = when {
                     callActive -> CALL_MAX_RECONNECT_DELAY
-                    onScreen -> ON_SCREEN_MAX_RECONNECT_DELAY
+                    onScreen || transferActive -> ON_SCREEN_MAX_RECONNECT_DELAY
                     else -> MAX_RECONNECT_DELAY
                 }
                 delay(reconnectDelay.coerceAtMost(cap))

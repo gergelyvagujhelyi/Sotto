@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -67,8 +68,9 @@ import com.sotto.app.ui.theme.Aurora
  * it through to the chat, though, so this one covers the whole window: a tap anywhere but
  * the picker only closes it, instead of also opening a link or retrying a message.
  *
- * Under the reactions, for the user's own message, an Unsend button ([onUnsend], ADR-36). A
- * message that can't be reacted to yet (one that failed) gets only that ([showReactions] false).
+ * Under the reactions, Copy for a message with text ([onCopy]) and, for the user's own message,
+ * Unsend ([onUnsend], ADR-36). A message that can't be reacted to yet (one that failed) gets only
+ * those ([showReactions] false).
  */
 @Composable
 internal fun ReactionPicker(
@@ -80,6 +82,7 @@ internal fun ReactionPicker(
     onDismiss: () -> Unit,
     showReactions: Boolean = true,
     onUnsend: (() -> Unit)? = null,
+    onCopy: (() -> Unit)? = null,
 ) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     val gap = with(density) { 6.dp.roundToPx() }
@@ -107,7 +110,16 @@ internal fun ReactionPicker(
                         expanded -> MoreReactions(current, onPick)
                         showReactions -> QuickReactions(current, onPick, onMore)
                     }
-                    if (onUnsend != null && !expanded) UnsendButton(onUnsend)
+                    if (!expanded && (onCopy != null || onUnsend != null)) {
+                        Row {
+                            if (onCopy != null) {
+                                ActionPill(Icons.Rounded.ContentCopy, stringResource(R.string.common_copy), MaterialTheme.colorScheme.onSurface, onCopy)
+                            }
+                            if (onUnsend != null) {
+                                ActionPill(Icons.AutoMirrored.Rounded.Undo, stringResource(R.string.chat_unsend), MaterialTheme.colorScheme.error, onUnsend)
+                            }
+                        }
+                    }
                 }
             }) { measurables, constraints ->
                 val window = IntSize(constraints.maxWidth, constraints.maxHeight)
@@ -159,11 +171,10 @@ private fun QuickReactions(current: String?, onPick: (String) -> Unit, onMore: (
     }
 }
 
-/** "Unsend", in a pill like the reactions'. */
+/** An action under the reactions ("Copy", "Unsend"), in a pill like theirs. */
 @Composable
-private fun UnsendButton(onClick: () -> Unit) {
+private fun ActionPill(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
     val shape = RoundedCornerShape(24.dp)
-    val label = stringResource(R.string.chat_unsend)
     Row(
         modifier = Modifier
             .padding(4.dp)
@@ -177,12 +188,12 @@ private fun UnsendButton(onClick: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
-            Icons.AutoMirrored.Rounded.Undo,
+            icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.error,
+            tint = tint,
             modifier = Modifier.size(20.dp),
         )
-        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.error)
+        Text(label, style = MaterialTheme.typography.labelLarge, color = tint)
     }
 }
 

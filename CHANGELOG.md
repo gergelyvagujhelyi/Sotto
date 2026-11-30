@@ -4,6 +4,11 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.7.33 — 2026-11-30
+
+- **Copy a message** — Hold a message and tap Copy (under the reactions) to copy its text; for a photo or file, its caption. Android 13 and newer show what was copied; older Android says "Message copied".
+- **A file sent with Sotto in the background gets the other phone's replies at once** — With Sotto off screen (and the background connection off), its connection to the relay closes after a couple of seconds, so a file going phone to phone heard the other phone only through pushes. Android may hold back a push that shows no notification, so the other phone's "got it" could come late, as in 0.7.32's fix. The connection now stays open while a file is being sent (or taken phone to phone), and closes again once that's done.
+
 ## 0.7.32 — 2026-11-30
 
 - **Files sent directly no longer get stuck on "Sending directly…"** — A file going phone to phone stopped without a word when one of its waits ran out: the direct connection didn't open within 20 seconds, or the other phone's "got it" didn't arrive within a minute (as when your own connection dropped just then). It then stayed on "Sending directly…" for good: it didn't go through the relay, wasn't marked as failed, and nothing sent it again. The other person may or may not have had it. Any failed direct transfer now goes through the relay, as it was meant to. A "got it" that arrives late still marks the file Delivered, stops an upload to the relay under way, and has a copy already there deleted. A phone that already has a file and then hears it's on the relay too says so again, so the sender sees Delivered (that needs 0.7.32 on the receiving phone). A direct transfer whose data stops moving for 30 seconds gives up and uses the relay too. After the update, a file the old bug left on "Sending directly…" goes through the relay once by itself, or shows "Not uploaded" if its copy is no longer on the phone.

@@ -95,6 +95,7 @@
 
     <!-- Unsending (ADR-36) -->
     <string name="chat_unsend">Visszavonás</string>
+    <string name="chat_copied">Üzenet kimásolva</string>
     <string name="chat_unsend_title">Visszavonod ezt az üzenetet?</string>
     <string name="chat_unsend_body">Eltűnik a te telefonodról és %1$s telefonjáról is. Lehet, hogy már látta vagy elmentette.</string>
     <string name="chat_unsend_body_group">Eltűnik a csoport minden tagjának telefonjáról. Lehet, hogy néhányan már látták vagy elmentették.</string>
