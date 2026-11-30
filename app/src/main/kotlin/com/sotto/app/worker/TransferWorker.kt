@@ -24,8 +24,8 @@ import com.sotto.app.domain.repository.MessageRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
@@ -71,9 +71,10 @@ class TransferWorker @AssistedInject constructor(
                 else -> messageRepository.downloadFile(messageId)
             }
             Result.success()
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: Exception) {
+            // Stopped by WorkManager (constraints, quota, the app stopped): it runs again later.
+            // A timeout inside the transfer leaves the job active and is a failure like any other.
+            ensureActive()
             Log.w(TAG, "Transfer failed (attempt ${runAttemptCount + 1}): ${e.message}")
             // The relay said no for good (no storage, too large, allowance used up): no retries.
             // A direct transfer that failed has said so; the store is the fallback, not a retry.
@@ -140,6 +141,11 @@ class FileTransfers @Inject constructor(
 ) {
     fun upload(messageId: String) = enqueue(messageId, up = true)
     fun download(messageId: String) = enqueue(messageId, up = false)
+
+    /** Stops this message's upload, queued or running (its file got there another way). */
+    fun cancelUpload(messageId: String) {
+        WorkManager.getInstance(context).cancelUniqueWork(TransferWorker.workName(messageId, up = true))
+    }
 
     /** Takes a file offered phone to phone (a direct transfer). */
     fun receiveDirect(messageId: String) = enqueue(messageId, up = false, direct = true)

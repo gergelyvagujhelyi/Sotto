@@ -119,7 +119,11 @@ class DirectLink(context: Context, stunUrls: List<String>) {
 
     suspend fun awaitOpen(timeoutMs: Long) = withTimeout(timeoutMs) { opened.await() }
 
-    /** Sends [file] in 64 KiB messages, keeping at most 1 MiB queued. */
+    /**
+     * Sends [file] in 64 KiB messages, keeping at most 1 MiB queued. Fails when the queue
+     * doesn't move for [STALL_MS] (the other phone stopped taking it), so the file goes
+     * through the store instead.
+     */
     suspend fun send(file: File, onProgress: (Long) -> Unit) {
         val dc = channel ?: error("No channel")
         val buffer = ByteArray(CHUNK)
@@ -128,17 +132,41 @@ class DirectLink(context: Context, stunUrls: List<String>) {
             while (true) {
                 val n = input.read(buffer)
                 if (n < 0) break
-                while (dc.bufferedAmount() > MAX_QUEUED) {
-                    if (dc.state() != DataChannel.State.OPEN) error("Channel closed")
-                    delay(10)
-                }
+                awaitQueuedAtMost(dc, MAX_QUEUED)
                 if (!dc.send(DataChannel.Buffer(ByteBuffer.wrap(buffer.copyOf(n)), true))) error("Send failed")
                 sent += n
                 onProgress(sent)
             }
         }
-        // Everything handed over before the caller says it's done.
-        withTimeout(60_000) { while (dc.bufferedAmount() > 0) delay(20) }
+        // Everything handed over before the caller says it's done, within a minute. A channel
+        // the other phone closed meanwhile isn't a failure here: its DONE (or not) decides.
+        awaitQueuedAtMost(dc, 0, drain = true)
+    }
+
+    /**
+     * Waits until at most [limit] bytes are queued; fails if the channel closes or the queue
+     * stalls. The final [drain] also has a limit in all ([DRAIN_MS]) and ends at a closed channel.
+     */
+    private suspend fun awaitQueuedAtMost(dc: DataChannel, limit: Long, drain: Boolean = false) {
+        var lowest = dc.bufferedAmount()
+        val startedAt = System.nanoTime()
+        var movedAt = startedAt
+        while (true) {
+            val queued = dc.bufferedAmount()
+            if (queued <= limit) return
+            if (dc.state() != DataChannel.State.OPEN) {
+                if (drain) return
+                error("Channel closed")
+            }
+            if (drain && System.nanoTime() - startedAt > DRAIN_MS * 1_000_000) error("Not sent within ${DRAIN_MS / 1000} s")
+            if (queued < lowest) {
+                lowest = queued
+                movedAt = System.nanoTime()
+            } else if (System.nanoTime() - movedAt > STALL_MS * 1_000_000) {
+                error("No progress for ${STALL_MS / 1000} s")
+            }
+            delay(10)
+        }
     }
 
     /** Writes exactly [total] bytes that arrive into [out]. */
@@ -217,5 +245,9 @@ class DirectLink(context: Context, stunUrls: List<String>) {
                 }
             }
         const val CHUNK_TIMEOUT_MS = 20_000L
+        /** How long the send queue may stand still before the direct way counts as failed. */
+        const val STALL_MS = 30_000L
+        /** The longest the last queued bytes may take to go out. */
+        const val DRAIN_MS = 60_000L
     }
 }
