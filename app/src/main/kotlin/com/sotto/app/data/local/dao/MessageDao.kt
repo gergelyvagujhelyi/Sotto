@@ -246,6 +246,27 @@ interface MessageDao {
     @Query("UPDATE messages SET mediaState = :state WHERE id = :messageId AND state NOT IN ('UNSENDING', 'UNSENT')")
     suspend fun setMediaState(messageId: String, state: String)
 
+    /**
+     * As [setMediaState], but a file the contact has already confirmed stays confirmed: an
+     * upload that finishes after their late word doesn't bring it back to "sent".
+     */
+    @Query(
+        "UPDATE messages SET mediaState = :state WHERE id = :messageId AND state NOT IN ('UNSENDING', 'UNSENT') " +
+            "AND (mediaState IS NULL OR mediaState != 'received')"
+    )
+    suspend fun setMediaStateUnlessReceived(messageId: String, state: String)
+
+    /**
+     * Our one-to-one files whose message is out but whose file is still on its way (offered
+     * directly, or going up to the store as the fallback). A background job owns each one;
+     * any without one was left behind.
+     */
+    @Query(
+        "SELECT * FROM messages WHERE isOutgoing = 1 AND groupId IS NULL AND mediaKind = 'file' " +
+            "AND mediaState IN ('direct', 'uploading') AND state NOT IN ('SENDING', 'FAILED', 'UNSENDING', 'UNSENT')"
+    )
+    suspend fun getOutgoingFilesUnderway(): List<MessageEntity>
+
     @Query("UPDATE messages SET attachmentId = :attachmentId WHERE id = :messageId")
     suspend fun setAttachmentId(messageId: String, attachmentId: String?)
 

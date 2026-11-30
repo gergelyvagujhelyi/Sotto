@@ -41,6 +41,7 @@ import com.sotto.app.notification.ChatNotificationManager
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.resolve
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -262,12 +263,13 @@ class MessageRepositoryImpl @Inject constructor(
     private suspend fun ensureUploaded(entity: MessageEntity, recipients: List<String>? = null): MessageEntity {
         val sent = com.sotto.app.domain.model.FileState.SENT.wire
         if (entity.attachmentId != null && (entity.mediaState == sent || entity.mediaState == com.sotto.app.domain.model.FileState.RECEIVED.wire)) return entity
-        messageDao.setMediaState(entity.id, com.sotto.app.domain.model.FileState.UPLOADING.wire)
+        // A contact's late word that they have it (see applyDirect) isn't undone by this upload.
+        messageDao.setMediaStateUnlessReceived(entity.id, com.sotto.app.domain.model.FileState.UPLOADING.wire)
         val name = storeName(entity)
         val size = fileDrop.fileFor(name).length()
         suspend fun done(id: String): MessageEntity {
             fileDrop.forgetParts(name)
-            messageDao.setMediaState(entity.id, sent)
+            messageDao.setMediaStateUnlessReceived(entity.id, sent)
             return entity.copy(attachmentId = id, mediaState = sent)
         }
         // An earlier attempt reserved it: resume that upload when the relay still has it.
@@ -425,9 +427,10 @@ class MessageRepositoryImpl @Inject constructor(
                     if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.i("MessageRepo", "File ${entity.id.take(8)} went directly")
                     return
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e // the job was stopped (no network, say): it runs again and goes to the store
             } catch (e: Exception) {
+                // Stopped for real (this job was cancelled: no network, say): it runs again and
+                // goes to the store. A wait that ran out is only the direct way failing.
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Direct transfer failed: ${e.message}")
             } finally {
                 directWaits.remove(directKey(peer, token, ROLE_DONE))
@@ -440,10 +443,12 @@ class MessageRepositoryImpl @Inject constructor(
     /** The direct transfer didn't happen: upload the file, and tell the contact where it is. */
     private suspend fun storeAfterDirect(entity: MessageEntity, token: String) {
         if (isUnsentNow(entity.id)) return
+        // Their word that it came directly arrived after all (applyDirect): nothing to upload.
+        if (hasReceived(entity.id)) return
         val ready = ensureUploaded(entity)
         val id = ready.attachmentId ?: return
-        // Unsent while it went up: it isn't kept for anyone.
-        if (isUnsentNow(entity.id)) {
+        // Unsent while it went up, or confirmed directly meanwhile: it isn't kept for anyone.
+        if (isUnsentNow(entity.id) || hasReceived(entity.id)) {
             runCatching { apiService.deleteAttachment(id) }
             return
         }
@@ -486,9 +491,9 @@ class MessageRepositoryImpl @Inject constructor(
             }
             messageDao.setMediaState(messageId, com.sotto.app.domain.model.FileState.READY.wire)
             sendUnstored(peer, com.sotto.app.domain.model.DirectPayload.encode(messageId, com.sotto.app.domain.model.DirectPayload.Kind.DONE))
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
         } catch (e: Exception) {
+            // As on the sending side: only a stopped job is a stop; a wait that ran out is a NO.
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Direct receive failed: ${e.message}")
             runCatching { sendUnstored(peer, com.sotto.app.domain.model.DirectPayload.encode(messageId, com.sotto.app.domain.model.DirectPayload.Kind.NO)) }
         } finally {
@@ -503,6 +508,7 @@ class MessageRepositoryImpl @Inject constructor(
         // Only whoever waits on this peer and file gets it: a stray or forged handshake
         // finds nobody waiting and is dropped.
         val fileKey = msg.file
+        var handed = false
         for (role in listOf(ROLE_SENDER, ROLE_RECEIVER, ROLE_DONE)) {
             val wait = directWaits[directKey(sender, fileKey, role)] ?: continue
             val fits = when (msg.kind) {
@@ -511,9 +517,34 @@ class MessageRepositoryImpl @Inject constructor(
                 com.sotto.app.domain.model.DirectPayload.Kind.DONE -> role == ROLE_DONE
                 com.sotto.app.domain.model.DirectPayload.Kind.NO -> true
             }
-            if (fits) wait.complete(msg)
+            if (fits) handed = handed or wait.complete(msg)
+        }
+        if (handed) return
+        // Nobody waits any more (the wait ran out while this phone was offline, or the app
+        // was restarted), but a late word about a file of ours still counts.
+        when (msg.kind) {
+            com.sotto.app.domain.model.DirectPayload.Kind.DONE -> {
+                // They checked every segment: it's on their phone, whatever our side did meanwhile.
+                val ours = ourFileNotReceived(sender, me, fileKey) ?: return
+                messageDao.setMediaState(ours, com.sotto.app.domain.model.FileState.RECEIVED.wire)
+            }
+            com.sotto.app.domain.model.DirectPayload.Kind.NO -> {
+                // Still offered directly with no job left to take it to the store: start one.
+                val ours = ourFileNotReceived(sender, me, fileKey) ?: return
+                if (messageDao.getById(ours)?.mediaState != com.sotto.app.domain.model.FileState.DIRECT.wire) return
+                val queued = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { transfers.isQueued(ours, up = true) }
+                if (!queued) transfers.upload(ours)
+            }
+            else -> Unit
         }
     }
+
+    /** Our file to [peer] they don't have yet, by the id it has on their side ([theirId]). */
+    private suspend fun ourFileNotReceived(peer: String, me: String, theirId: String): String? =
+        messageDao.getOutgoingFilesNotReceived(peer).firstOrNull { ReceiptManager.relayMessageId(me, it) == theirId }
+
+    private suspend fun hasReceived(messageId: String): Boolean =
+        messageDao.getById(messageId)?.mediaState == com.sotto.app.domain.model.FileState.RECEIVED.wire
 
     /**
      * [messageId] was unsent (by us or its sender) since a transfer of its file started. A row
@@ -542,8 +573,7 @@ class MessageRepositoryImpl @Inject constructor(
         val update = com.sotto.app.domain.model.FileUpdatePayload.decode(plaintext) ?: return
         if (update.got) {
             // It names the file by its id on their side, which is derived from ours.
-            val ours = messageDao.getOutgoingFilesNotReceived(sender)
-                .firstOrNull { ReceiptManager.relayMessageId(me, it) == update.file } ?: return
+            val ours = ourFileNotReceived(sender, me, update.file) ?: return
             messageDao.setMediaState(ours, com.sotto.app.domain.model.FileState.RECEIVED.wire)
             return
         }
@@ -557,8 +587,10 @@ class MessageRepositoryImpl @Inject constructor(
             return
         }
         if (entity.mediaState == com.sotto.app.domain.model.FileState.READY.wire) {
-            // We have it already (directly): it needn't wait in the store.
+            // We have it already (directly): it needn't wait in the store. The sender put it
+            // there because our DONE didn't reach them in time: this tells them again.
             runCatching { apiService.deleteAttachment(update.id) }
+            tellGot(entity)
             return
         }
         messageDao.setAttachmentId(entity.id, update.id)
@@ -953,6 +985,12 @@ class MessageRepositoryImpl @Inject constructor(
             // One whose file never got up (its job is gone) fails, and a retry uploads it again.
             if (it.groupId != null && !(usesStore(it) && it.mediaState == com.sotto.app.domain.model.FileState.UPLOADING.wire)) return@forEach
             messageDao.updateState(it.id, MessageState.FAILED.name)
+        }
+        // Files whose message is out but that no job is taking any further (one stopped by a
+        // bug before 0.7.32, or lost with its process): the store, as for any direct failure.
+        messageDao.getOutgoingFilesUnderway().forEach {
+            if (transfers.isQueued(it.id, up = true)) return@forEach
+            if (fileDrop.hasFile(storeName(it))) transfers.upload(it.id) else markSendFailed(it.id)
         }
         messageDao.getDownloadingMessages().forEach {
             if (!transfers.isQueued(it.id, up = false)) {

@@ -1,0 +1,390 @@
+package com.sotto.app.data.repository
+
+import android.content.Context
+import com.sotto.app.crypto.ContactKeyVerifier
+import com.sotto.app.crypto.KeyManager
+import com.sotto.app.crypto.PqcProvider
+import com.sotto.app.crypto.SessionResetSender
+import com.sotto.app.data.local.dao.BlockedUserDao
+import com.sotto.app.data.local.dao.ContactDao
+import com.sotto.app.data.local.dao.ConversationDao
+import com.sotto.app.data.local.dao.MessageDao
+import com.sotto.app.data.local.entity.ContactEntity
+import com.sotto.app.data.local.entity.MessageEntity
+import com.sotto.app.data.media.DirectLink
+import com.sotto.app.data.media.FileDrop
+import com.sotto.app.data.remote.ApiService
+import com.sotto.app.data.remote.dto.AttachmentReserveResponse
+import com.sotto.app.data.remote.dto.IceServerDto
+import com.sotto.app.data.remote.dto.IceServersResponse
+import com.sotto.app.data.remote.dto.PendingMessageDto
+import com.sotto.app.domain.model.DirectPayload
+import com.sotto.app.domain.model.FileUpdatePayload
+import com.sotto.app.domain.model.MessageState
+import com.sotto.app.domain.model.PrivacySettings
+import com.sotto.app.domain.repository.CryptoEngine
+import com.sotto.app.domain.repository.EncryptedEnvelope
+import com.sotto.app.domain.repository.SettingsRepository
+import com.sotto.app.notification.ChatNotificationManager
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkAll
+import io.mockk.verify
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.util.Collections
+
+/**
+ * Files offered phone to phone (ADR-29): whatever way the direct transfer fails, the file
+ * still reaches the contact through the store, and a late word from their phone still counts.
+ * Up to 0.7.31 a wait that ran out stopped the whole send, leaving "Sending directly…" forever.
+ */
+class DirectFileTransferTest {
+    private val messageDao = mockk<MessageDao>(relaxed = true)
+    private val conversationDao = mockk<ConversationDao>(relaxed = true)
+    private val contactDao = mockk<ContactDao>(relaxed = true)
+    private val apiService = mockk<ApiService>(relaxed = true)
+    private val cryptoEngine = mockk<CryptoEngine>(relaxed = true)
+    private val keyManager = mockk<KeyManager>(relaxed = true)
+    private val pqcProvider = mockk<PqcProvider>(relaxed = true)
+    private val blockedUserDao = mockk<BlockedUserDao>(relaxed = true)
+    private val fileDrop = mockk<FileDrop>(relaxed = true)
+    private val transfers = mockk<com.sotto.app.worker.FileTransfers>(relaxed = true)
+    private val link = mockk<DirectLink>(relaxed = true)
+    private val settings = mockk<SettingsRepository> {
+        every { getPrivacySettings() } returns flowOf(PrivacySettings(directCalls = true))
+    }
+    private lateinit var repo: MessageRepositoryImpl
+
+    /** What this phone sent, decrypted: the payloads handed to encryption, in order. */
+    private val sent = Collections.synchronizedList(mutableListOf<String>())
+
+    private val contact = ContactEntity(
+        userId = "peer", displayName = "Astrid",
+        publicIdentityKey = ByteArray(32) { 1 }, publicSigningKey = ByteArray(32) { 2 },
+        verified = true,
+    )
+    private val storeId = "0123456789abcdef0123456789abcdef"
+    private val token = ReceiptManager.relayMessageId("me", "f1")
+
+    /** Our file f1, its message about to go out offering it directly. */
+    private val outgoing = MessageEntity(
+        id = "f1", conversationId = "c", senderId = "me", recipientId = "peer",
+        encryptedBody = ByteArray(0), nonce = ByteArray(0), plaintext = "", state = MessageState.SENDING.name,
+        timestamp = 1, expiresAt = null, isOutgoing = true, mediaKind = "file", mediaState = "uploading",
+        mediaKey = ByteArray(32), mediaMime = "application/pdf", mediaSize = 10,
+    )
+
+    /** A file offered to us directly, r1. */
+    private val incoming = MessageEntity(
+        id = "r1", conversationId = "c", senderId = "peer", recipientId = "me",
+        encryptedBody = ByteArray(0), nonce = ByteArray(0), plaintext = "", state = MessageState.DELIVERED.name,
+        timestamp = 1, expiresAt = null, isOutgoing = false, mediaKind = "file", mediaState = "direct",
+        mediaKey = ByteArray(32), mediaSize = 10,
+    )
+
+    /** The rows as the database has them now; tests change them as the transfer goes on. */
+    private val rows = java.util.concurrent.ConcurrentHashMap<String, MessageEntity>()
+
+    @Before
+    fun setUp() {
+        mockkStatic(android.util.Base64::class)
+        every { android.util.Base64.encodeToString(any(), any()) } answers {
+            java.util.Base64.getEncoder().encodeToString(firstArg())
+        }
+        every { android.util.Base64.decode(any<String>(), any()) } answers {
+            java.util.Base64.getDecoder().decode(firstArg<String>())
+        }
+        mockkStatic(android.util.Log::class)
+        every { android.util.Log.w(any(), any<String>()) } returns 0
+        every { android.util.Log.i(any(), any()) } returns 0
+        every { android.util.Log.d(any(), any()) } returns 0
+
+        every { keyManager.getUserId() } returns "me"
+        every { keyManager.getPqcEncapsulationKey() } returns null
+        every { keyManager.sign(any()) } returns ByteArray(64)
+        coEvery { blockedUserDao.isBlocked(any()) } returns false
+        coEvery { contactDao.getByUserId("peer") } returns contact
+        coEvery { cryptoEngine.hasSendableSession(any()) } returns true
+        coEvery { cryptoEngine.verify(any(), any(), any()) } returns true
+        coEvery { cryptoEngine.sessionInfo(any()) } returns null
+        coEvery { cryptoEngine.encrypt(any(), any()) } answers {
+            sent += String(secondArg<ByteArray>())
+            EncryptedEnvelope(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6))
+        }
+
+        coEvery { messageDao.getById(any()) } answers { rows[firstArg()] }
+        coEvery { messageDao.setMediaState(any(), any()) } answers { setState(firstArg(), secondArg()) }
+        coEvery { messageDao.setMediaStateUnlessReceived(any(), any()) } answers {
+            if (rows[firstArg()]?.mediaState != "received") setState(firstArg(), secondArg())
+        }
+        coEvery { messageDao.updateStateAndTimestamp(any(), any(), any()) } answers {
+            rows.computeIfPresent(firstArg()) { _, r -> r.copy(state = secondArg()) }
+        }
+        coEvery { messageDao.setAttachmentId(any(), any()) } answers {
+            rows.computeIfPresent(firstArg()) { _, r -> r.copy(attachmentId = secondArg()) }
+        }
+
+        coEvery { apiService.fetchPendingMessages() } answers { takeInbox() }
+        coEvery { cryptoEngine.decrypt(any(), any(), any()) } answers {
+            plaintexts.getValue(String(secondArg<EncryptedEnvelope>().ciphertext)).toByteArray()
+        }
+        coEvery { apiService.getIceServers() } returns IceServersResponse(listOf(IceServerDto("stun:stun.example:3478")))
+        coEvery { apiService.reserveAttachment(any()) } returns AttachmentReserveResponse(id = storeId, uploadUrl = "https://store/up")
+        every { fileDrop.newDirectLink(any()) } returns link
+        every { fileDrop.fileFor(any()) } returns File.createTempFile("sotto", ".bin").apply { deleteOnExit() }
+        every { fileDrop.hasPartial(any()) } returns false
+        coEvery { link.answer(any()) } returns "answer-sdp"
+        coEvery { link.offer() } returns "offer-sdp"
+
+        repo = MessageRepositoryImpl(
+            messageDao = messageDao,
+            conversationDao = conversationDao,
+            contactDao = contactDao,
+            apiService = apiService,
+            cryptoEngine = cryptoEngine,
+            keyManager = keyManager,
+            pqcProvider = pqcProvider,
+            sessionResetSender = mockk<SessionResetSender>(relaxed = true),
+            notificationManager = mockk<ChatNotificationManager>(relaxed = true),
+            keyVerifier = mockk<ContactKeyVerifier>(relaxed = true),
+            settingsRepository = javax.inject.Provider { settings },
+            blockedUserDao = blockedUserDao,
+            contactNames = mockk<ContactNameStore>(relaxed = true),
+            mediaStore = mockk(relaxed = true),
+            fileDrop = fileDrop,
+            transfers = transfers,
+            context = mockk<Context>(relaxed = true),
+            groups = javax.inject.Provider { mockk<GroupRepositoryImpl>(relaxed = true) },
+            resend = mockk(relaxed = true),
+            backgroundOffers = mockk(relaxed = true),
+            receiveRetries = ReceiveRetries.inMemory(),
+        )
+    }
+
+    @After
+    fun tearDown() = unmockkAll()
+
+    private fun setState(id: String, state: String) {
+        rows.computeIfPresent(id) { _, r -> r.copy(mediaState = state) }
+    }
+
+    private fun b64(bytes: ByteArray) = java.util.Base64.getEncoder().encodeToString(bytes)
+
+    /** Messages waiting on the relay for this phone; each one's body names its plaintext. */
+    private val inbox = mutableListOf<String>()
+    private val plaintexts = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** [plaintext] arriving from the contact through the relay, as message [id]. */
+    private suspend fun receive(id: String, plaintext: String) {
+        plaintexts[id] = plaintext
+        synchronized(inbox) { inbox += id }
+        repo.fetchPendingAndWait()
+    }
+
+    private fun takeInbox(): List<PendingMessageDto> = synchronized(inbox) {
+        inbox.map { id ->
+            PendingMessageDto(
+                messageId = id, senderId = "peer",
+                encryptedBody = b64(id.toByteArray()), nonce = b64("""{"dh":"x"}""".toByteArray()),
+                signature = b64(ByteArray(64)), pqcSignature = b64(ByteArray(8)), timestamp = 1_000L,
+            )
+        }.also { inbox.clear() }
+    }
+
+    /** A wait inside the direct link that runs out, as the real one does (withTimeout). */
+    private suspend fun waitThatRunsOut(ms: Long): Nothing = withTimeout(ms) { awaitCancellation() }
+
+    /** The store fallback happened: uploaded, and the contact told where it is. */
+    private fun assertWentToStore() {
+        coVerify { apiService.reserveAttachment(any()) }
+        assertTrue("the contact hears where the file is: $sent", sent.any { it == FileUpdatePayload.encode(token, storeId) })
+        assertEquals("sent", rows["f1"]?.mediaState)
+    }
+
+    /** Starts sending f1 and hands its message the contact's OFFER, as their phone would. */
+    private suspend fun TestScope.sendUntilOffered(): kotlinx.coroutines.Job {
+        rows["f1"] = outgoing
+        val job = launch { repo.finishSend("f1") }
+        runCurrent()
+        assertEquals("direct", rows["f1"]?.mediaState)
+        receive("o1", DirectPayload.encode(token, DirectPayload.Kind.OFFER, "offer-sdp"))
+        return job
+    }
+
+    // ── The sender ──────────────────────────────────────────────────────────
+
+    @Test
+    fun `a direct connection that never opens sends the file through the store`() = runTest {
+        coEvery { link.awaitOpen(any()) } coAnswers { waitThatRunsOut(firstArg()) }
+
+        val job = sendUntilOffered()
+        advanceUntilIdle()
+
+        assertTrue("the send finished, it wasn't stopped", job.isCompleted && !job.isCancelled)
+        assertWentToStore()
+        verify { link.close() }
+    }
+
+    @Test
+    fun `a contact whose DONE doesn't come in time gets the file through the store`() = runTest {
+        val job = sendUntilOffered()
+        advanceUntilIdle()
+
+        assertTrue(job.isCompleted && !job.isCancelled)
+        coVerify { fileDrop.sendDirect("f1", link) }
+        assertWentToStore()
+    }
+
+    @Test
+    fun `a send stopped for real stays stopped, for its job to run again`() = runTest {
+        coEvery { link.awaitOpen(any()) } coAnswers { awaitCancellation() }
+
+        val job = sendUntilOffered()
+        runCurrent()
+        job.cancel()
+        advanceUntilIdle()
+
+        assertTrue(job.isCancelled)
+        coVerify(exactly = 0) { apiService.reserveAttachment(any()) }
+        assertEquals("direct", rows["f1"]?.mediaState)
+    }
+
+    @Test
+    fun `a DONE in time marks the file delivered, with nothing uploaded`() = runTest {
+        coEvery { fileDrop.sendDirect("f1", link) } coAnswers {
+            receive("d1", DirectPayload.encode(token, DirectPayload.Kind.DONE))
+        }
+
+        val job = sendUntilOffered()
+        advanceUntilIdle()
+
+        assertTrue(job.isCompleted && !job.isCancelled)
+        assertEquals("received", rows["f1"]?.mediaState)
+        coVerify(exactly = 0) { apiService.reserveAttachment(any()) }
+    }
+
+    // ── Late words from the contact ─────────────────────────────────────────
+
+    @Test
+    fun `a DONE that comes after the wait ran out still marks the file delivered`() = runTest {
+        rows["f1"] = outgoing.copy(state = MessageState.DELIVERED.name, mediaState = "sent", attachmentId = storeId)
+        coEvery { messageDao.getOutgoingFilesNotReceived("peer") } returns listOf("other", "f1")
+
+        receive("d1", DirectPayload.encode(token, DirectPayload.Kind.DONE))
+
+        assertEquals("received", rows["f1"]?.mediaState)
+        coVerify(exactly = 0) { messageDao.setMediaState("other", any()) }
+    }
+
+    @Test
+    fun `a DONE that comes while the fallback uploads wins, so the store copy is deleted, not announced`() = runTest {
+        rows["f1"] = outgoing.copy(state = MessageState.DELIVERED.name, mediaState = "direct")
+        coEvery { messageDao.getOutgoingFilesNotReceived("peer") } returns listOf("f1")
+        coEvery { fileDrop.upload(any(), any()) } coAnswers {
+            receive("d1", DirectPayload.encode(token, DirectPayload.Kind.DONE))
+        }
+
+        repo.finishSend("f1")
+
+        assertEquals("received", rows["f1"]?.mediaState)
+        coVerify { apiService.deleteAttachment(storeId) }
+        assertTrue("the contact isn't sent to the store: $sent", sent.none { it == FileUpdatePayload.encode(token, storeId) })
+    }
+
+    @Test
+    fun `a late NO for a file no job is taking starts its upload, once`() = runTest {
+        rows["f1"] = outgoing.copy(state = MessageState.DELIVERED.name, mediaState = "direct")
+        coEvery { messageDao.getOutgoingFilesNotReceived("peer") } returns listOf("f1")
+        every { transfers.isQueued("f1", true) } returns false
+
+        receive("n1", DirectPayload.encode(token, DirectPayload.Kind.NO))
+        verify(exactly = 1) { transfers.upload("f1") }
+
+        every { transfers.isQueued("f1", true) } returns true
+        receive("n2", DirectPayload.encode(token, DirectPayload.Kind.NO))
+        verify(exactly = 1) { transfers.upload("f1") }
+    }
+
+    // ── The receiver ────────────────────────────────────────────────────────
+
+    @Test
+    fun `a receiver whose answer doesn't come says NO and ends normally`() = runTest {
+        rows["r1"] = incoming
+
+        repo.receiveDirect("r1") // no ANSWER ever comes
+
+        assertTrue("the sender hears NO: $sent", sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.NO)))
+        verify { link.close() }
+    }
+
+    @Test
+    fun `a receiver whose connection never opens says NO`() = runTest {
+        rows["r1"] = incoming
+        coEvery { link.awaitOpen(any()) } coAnswers { waitThatRunsOut(firstArg()) }
+        coEvery { link.offer() } coAnswers {
+            backgroundScope.launch { receive("a1", DirectPayload.encode("r1", DirectPayload.Kind.ANSWER, "answer-sdp")) }
+            "offer-sdp"
+        }
+
+        repo.receiveDirect("r1")
+
+        coVerify { link.acceptAnswer("answer-sdp") }
+        assertTrue(sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.NO)))
+        coVerify(exactly = 0) { fileDrop.receiveDirect(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a store copy of a file that already came directly is deleted, and the sender hears we have it`() = runTest {
+        rows["r1"] = incoming.copy(mediaState = "ready")
+
+        receive("u1", FileUpdatePayload.encode("r1", storeId))
+
+        coVerify { apiService.deleteAttachment(storeId) }
+        assertTrue(sent.contains(FileUpdatePayload.encodeGot("r1")))
+        assertEquals("ready", rows["r1"]?.mediaState)
+    }
+
+    // ── After a restart ─────────────────────────────────────────────────────
+
+    @Test
+    fun `at startup a file no job is taking goes to the store, or shows as not sent if it's gone`() = runTest {
+        val stuck = outgoing.copy(id = "s1", state = MessageState.DELIVERED.name, mediaState = "direct")
+        val owned = stuck.copy(id = "s2")
+        val lost = stuck.copy(id = "s3")
+        listOf(stuck, owned, lost).forEach { rows[it.id] = it }
+        coEvery { messageDao.getSendingMessages() } returns emptyList()
+        coEvery { messageDao.getDownloadingMessages() } returns emptyList()
+        coEvery { messageDao.getSendingGroupMessages() } returns emptyList()
+        coEvery { messageDao.getOutgoingFilesUnderway() } returns listOf(stuck, owned, lost)
+        every { transfers.isQueued(any(), true) } returns false
+        every { transfers.isQueued("s2", true) } returns true
+        every { fileDrop.hasFile(any()) } returns true
+        every { fileDrop.hasFile("s3") } returns false
+
+        repo.failInterruptedSends()
+
+        verify { transfers.upload("s1") }
+        verify(exactly = 0) { transfers.upload("s2") }
+        verify(exactly = 0) { transfers.upload("s3") }
+        assertEquals("unsent", rows["s3"]?.mediaState)
+        assertEquals("direct", rows["s2"]?.mediaState)
+        // The message itself stays as it was: only the file is marked.
+        coVerify(exactly = 0) { messageDao.updateState(any(), any()) }
+    }
+}
