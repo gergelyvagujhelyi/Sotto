@@ -290,6 +290,9 @@ class DirectFileTransferTest {
 
         assertEquals("received", rows["f1"]?.mediaState)
         coVerify(exactly = 0) { messageDao.setMediaState("other", any()) }
+        // An upload to the store that may have started meanwhile is stopped.
+        verify { transfers.cancelUpload("f1") }
+        verify(exactly = 0) { transfers.cancelUpload("other") }
     }
 
     @Test
@@ -304,6 +307,7 @@ class DirectFileTransferTest {
 
         assertEquals("received", rows["f1"]?.mediaState)
         coVerify { apiService.deleteAttachment(storeId) }
+        assertEquals("the row doesn't keep the deleted copy's id", null, rows["f1"]?.attachmentId)
         assertTrue("the contact isn't sent to the store: $sent", sent.none { it == FileUpdatePayload.encode(token, storeId) })
     }
 

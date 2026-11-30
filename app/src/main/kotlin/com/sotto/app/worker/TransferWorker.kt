@@ -142,6 +142,11 @@ class FileTransfers @Inject constructor(
     fun upload(messageId: String) = enqueue(messageId, up = true)
     fun download(messageId: String) = enqueue(messageId, up = false)
 
+    /** Stops this message's upload, queued or running (its file got there another way). */
+    fun cancelUpload(messageId: String) {
+        WorkManager.getInstance(context).cancelUniqueWork(TransferWorker.workName(messageId, up = true))
+    }
+
     /** Takes a file offered phone to phone (a direct transfer). */
     fun receiveDirect(messageId: String) = enqueue(messageId, up = false, direct = true)
 

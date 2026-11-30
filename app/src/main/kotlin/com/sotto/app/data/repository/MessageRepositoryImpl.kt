@@ -450,6 +450,7 @@ class MessageRepositoryImpl @Inject constructor(
         // Unsent while it went up, or confirmed directly meanwhile: it isn't kept for anyone.
         if (isUnsentNow(entity.id) || hasReceived(entity.id)) {
             runCatching { apiService.deleteAttachment(id) }
+            messageDao.setAttachmentId(entity.id, null)
             return
         }
         sendUnstored(entity.recipientId, com.sotto.app.domain.model.FileUpdatePayload.encode(token, id))
@@ -527,6 +528,9 @@ class MessageRepositoryImpl @Inject constructor(
                 // They checked every segment: it's on their phone, whatever our side did meanwhile.
                 val ours = ourFileNotReceived(sender, me, fileKey) ?: return
                 messageDao.setMediaState(ours, com.sotto.app.domain.model.FileState.RECEIVED.wire)
+                // An upload to the store started meanwhile isn't needed: stop it (the relay
+                // drops a reservation left unfinished).
+                transfers.cancelUpload(ours)
             }
             com.sotto.app.domain.model.DirectPayload.Kind.NO -> {
                 // Still offered directly with no job left to take it to the store: start one.

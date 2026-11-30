@@ -138,18 +138,27 @@ class DirectLink(context: Context, stunUrls: List<String>) {
                 onProgress(sent)
             }
         }
-        // Everything handed over before the caller says it's done.
-        awaitQueuedAtMost(dc, 0)
+        // Everything handed over before the caller says it's done, within a minute. A channel
+        // the other phone closed meanwhile isn't a failure here: its DONE (or not) decides.
+        awaitQueuedAtMost(dc, 0, drain = true)
     }
 
-    /** Waits until at most [limit] bytes are queued; fails if the channel closes or the queue stalls. */
-    private suspend fun awaitQueuedAtMost(dc: DataChannel, limit: Long) {
+    /**
+     * Waits until at most [limit] bytes are queued; fails if the channel closes or the queue
+     * stalls. The final [drain] also has a limit in all ([DRAIN_MS]) and ends at a closed channel.
+     */
+    private suspend fun awaitQueuedAtMost(dc: DataChannel, limit: Long, drain: Boolean = false) {
         var lowest = dc.bufferedAmount()
-        var movedAt = System.nanoTime()
+        val startedAt = System.nanoTime()
+        var movedAt = startedAt
         while (true) {
             val queued = dc.bufferedAmount()
             if (queued <= limit) return
-            if (dc.state() != DataChannel.State.OPEN) error("Channel closed")
+            if (dc.state() != DataChannel.State.OPEN) {
+                if (drain) return
+                error("Channel closed")
+            }
+            if (drain && System.nanoTime() - startedAt > DRAIN_MS * 1_000_000) error("Not sent within ${DRAIN_MS / 1000} s")
             if (queued < lowest) {
                 lowest = queued
                 movedAt = System.nanoTime()
@@ -238,5 +247,7 @@ class DirectLink(context: Context, stunUrls: List<String>) {
         const val CHUNK_TIMEOUT_MS = 20_000L
         /** How long the send queue may stand still before the direct way counts as failed. */
         const val STALL_MS = 30_000L
+        /** The longest the last queued bytes may take to go out. */
+        const val DRAIN_MS = 60_000L
     }
 }
