@@ -30,7 +30,8 @@ import javax.inject.Singleton
  * messages as delivered over a socket nobody reads and holds back the push that would wake
  * the phone. So without the background connection the socket closes shortly after the app
  * leaves the screen, before the freeze, and the relay pushes right away. A push opens it
- * again (FcmService) for as long as the work takes; a call keeps it open.
+ * again (FcmService) for as long as the work takes; a call keeps it open, and so does a file
+ * transfer that may go phone to phone (ActiveTransfers): its handshake comes over the socket.
  *
  * When the phone's network changes (Wi-Fi to mobile, or back after none), a socket that is
  * kept moves to the new network at once. The old one is tied to the old network, which may
@@ -43,6 +44,7 @@ class RelayConnectionPolicy @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val callManager: Lazy<CallManager>,
     private val networkMonitor: DefaultNetworkMonitor,
+    private val activeTransfers: ActiveTransfers,
 ) : Application.ActivityLifecycleCallbacks {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var startedActivities = 0
@@ -77,6 +79,18 @@ class RelayConnectionPolicy @Inject constructor(
             }
         }
         scope.launch {
+            activeTransfers.count.map { it > 0 }.distinctUntilChanged().collect { busy ->
+                webSocketClient.transferActive = busy
+                if (busy) {
+                    cancelClose()
+                    // Off screen the socket is usually closed: open it for the transfer's handshake.
+                    webSocketClient.connectUnlessWorking()
+                } else {
+                    scheduleClose(AWAY_GRACE_MS)
+                }
+            }
+        }
+        scope.launch {
             val tracker = NetworkChangeTracker()
             networkMonitor.defaultNetwork.collect { network ->
                 val event = tracker.update(network)
@@ -93,6 +107,7 @@ class RelayConnectionPolicy @Inject constructor(
         onScreen = startedActivities > 0,
         backgroundConnectionOn = backgroundConnectionOn,
         callActive = callManager.get().callState.value != null,
+        transferActive = activeTransfers.count.value > 0,
     )
 
     private fun scheduleClose(delayMs: Long) {
@@ -146,6 +161,9 @@ class RelayConnectionPolicy @Inject constructor(
 internal fun reconnectAfter(event: NetworkEvent): Boolean =
     event == NetworkEvent.SWITCHED || event == NetworkEvent.RESTORED
 
-/** The relay socket stays open while the app is on screen, the background connection is on, or a call runs. */
-internal fun keepRelaySocket(onScreen: Boolean, backgroundConnectionOn: Boolean, callActive: Boolean): Boolean =
-    onScreen || backgroundConnectionOn || callActive
+/**
+ * The relay socket stays open while the app is on screen, the background connection is on, a call
+ * runs, or a file transfer that may go phone to phone runs.
+ */
+internal fun keepRelaySocket(onScreen: Boolean, backgroundConnectionOn: Boolean, callActive: Boolean, transferActive: Boolean = false): Boolean =
+    onScreen || backgroundConnectionOn || callActive || transferActive

@@ -43,6 +43,7 @@ class TransferWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val messageRepository: MessageRepository,
+    private val activeTransfers: com.sotto.app.connection.ActiveTransfers,
 ) : CoroutineWorker(context, params) {
 
     private val messageId get() = inputData.getString(KEY_MESSAGE).orEmpty()
@@ -66,8 +67,10 @@ class TransferWorker @AssistedInject constructor(
         }
         try {
             when {
-                direct -> messageRepository.receiveDirect(messageId)
-                upload -> messageRepository.finishSend(messageId)
+                // A send may go phone to phone, and a direct receive is one: their handshake comes
+                // over the relay socket, which stays open meanwhile (ActiveTransfers).
+                direct -> activeTransfers.during { messageRepository.receiveDirect(messageId) }
+                upload -> activeTransfers.during { messageRepository.finishSend(messageId) }
                 else -> messageRepository.downloadFile(messageId)
             }
             Result.success()

@@ -8,10 +8,13 @@ import org.junit.Test
 class RelayConnectionPolicyTest {
     @Test
     fun `the socket closes only when nothing needs it`() {
-        for (onScreen in listOf(true, false)) for (background in listOf(true, false)) for (call in listOf(true, false)) {
-            assertEquals(onScreen || background || call, keepRelaySocket(onScreen, background, call))
+        val both = listOf(true, false)
+        for (onScreen in both) for (background in both) for (call in both) for (transfer in both) {
+            assertEquals(onScreen || background || call || transfer, keepRelaySocket(onScreen, background, call, transfer))
         }
-        assertEquals(false, keepRelaySocket(onScreen = false, backgroundConnectionOn = false, callActive = false))
+        assertEquals(false, keepRelaySocket(onScreen = false, backgroundConnectionOn = false, callActive = false, transferActive = false))
+        // A file transfer off screen keeps it, for the contact's handshake replies.
+        assertEquals(true, keepRelaySocket(onScreen = false, backgroundConnectionOn = false, callActive = false, transferActive = true))
     }
 
     @Test

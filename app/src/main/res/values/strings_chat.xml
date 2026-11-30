@@ -99,6 +99,7 @@
 
     <!-- Unsending (ADR-36) -->
     <string name="chat_unsend">Unsend</string>
+    <string name="chat_copied">Message copied</string>
     <string name="chat_unsend_title">Unsend this message?</string>
     <string name="chat_unsend_body">It goes from your phone and from %1$s\'s. They may have seen or saved it already.</string>
     <string name="chat_unsend_body_group">It goes from the phone of everyone in the group. Some may have seen or saved it already.</string>

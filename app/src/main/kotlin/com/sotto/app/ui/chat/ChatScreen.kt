@@ -2,6 +2,8 @@ package com.sotto.app.ui.chat
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -111,6 +113,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -118,6 +121,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -1522,6 +1526,8 @@ private fun ChatRowItem(
             val time = remember(row.time) { row.time.clockTime() }
             // In a group the user left, nobody can be told: Unsend isn't offered.
             val unsendable = message.canUnsend && group?.canSend != false
+            // What Copy in the held message's menu takes: its text, or a photo's or file's caption.
+            val copyText = message.plaintext.trim().takeIf { message.canReply && it.isNotEmpty() }
             when {
                 message.state.isGroupEvent -> GroupEventItem(
                     message = message,
@@ -1551,6 +1557,8 @@ private fun ChatRowItem(
                     }
                 }
                 val haptics = LocalHapticFeedback.current
+                val clipboard = LocalClipboardManager.current
+                val context = LocalContext.current
                 val react = { emoji: String ->
                     picking = false
                     pickingMore = false
@@ -1646,7 +1654,7 @@ private fun ChatRowItem(
                         onAnimateInDone = onAnimateInDone,
                         hidden = hidden,
                         onBubblePlaced = onBubblePlaced,
-                        onLongClick = if (message.canReact || unsendable) {
+                        onLongClick = if (message.canReact || unsendable || copyText != null) {
                             {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 picking = true
@@ -1692,6 +1700,17 @@ private fun ChatRowItem(
                                         }
                                     } else {
                                         null
+                                    },
+                                    onCopy = copyText?.let { text ->
+                                        {
+                                            picking = false
+                                            pickingMore = false
+                                            clipboard.setText(AnnotatedString(text))
+                                            // Android 13+ confirms copies itself.
+                                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                                                Toast.makeText(context, R.string.chat_copied, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
                                     },
                                 )
                             }
