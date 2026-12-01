@@ -81,6 +81,8 @@ class PushTokenRepositoryImpl @Inject constructor(
         }
     }
 
+    override fun registeredThisRun(): Boolean = registered.any()
+
     override suspend fun registeredWithRelay(): Boolean =
         context.pushDataStore.data.first()[installationIdKey] != null
 
@@ -122,6 +124,9 @@ internal class PushRegistrationMemo {
     private var registered: Pair<String, String>? = null
 
     fun isRegistered(userId: String, installationId: String) = registered == (userId to installationId)
+
+    /** Something was registered in this process. */
+    fun any() = registered != null
 
     fun remember(userId: String, installationId: String) {
         registered = userId to installationId

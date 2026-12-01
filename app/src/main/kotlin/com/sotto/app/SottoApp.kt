@@ -52,6 +52,7 @@ class SottoApp : Application(), Configuration.Provider {
     @Inject lateinit var callManager: com.sotto.app.call.CallManager
     @Inject lateinit var backgroundConnection: com.sotto.app.connection.BackgroundConnection
     @Inject lateinit var relayConnectionPolicy: com.sotto.app.connection.RelayConnectionPolicy
+    @Inject lateinit var expirySweeper: com.sotto.app.data.cleanup.ExpirySweeper
     @Inject lateinit var relayConfig: com.sotto.app.connection.RelayConfig
     @Inject lateinit var keyManager: com.sotto.app.crypto.KeyManager
 
@@ -94,8 +95,6 @@ class SottoApp : Application(), Configuration.Provider {
             }
         }
 
-        scheduleSyncWorker()
-
         // Connect WebSocket for real-time delivery (no-op if using mock backend)
         webSocketClient.connect()
         // Keep it connected while the app is closed, if the user turned that on.
@@ -106,7 +105,14 @@ class SottoApp : Application(), Configuration.Provider {
         appScope.launch {
             // Sends interrupted by a process death can't complete; make them retryable.
             try { messageRepository.failInterruptedSends() } catch (_: Exception) {}
-            pushTokenRepository.syncPushRegistration()
+            try {
+                pushTokenRepository.syncPushRegistration()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+            // After that: its interval depends on whether the relay can push to this phone.
+            scheduleSyncWorker()
         }
 
         // Failed messages go again by themselves (AutoResend): now, and whenever the relay is
@@ -118,14 +124,9 @@ class SottoApp : Application(), Configuration.Provider {
             }
         }
 
-        // Disappearing messages: delete expired rows while the app is alive
-        // (SyncWorker also does it, but only every 15+ minutes).
-        appScope.launch {
-            while (true) {
-                try { messageRepository.deleteExpiredMessages() } catch (_: Exception) {}
-                kotlinx.coroutines.delay(30_000)
-            }
-        }
+        // Disappearing messages and the history limit, while the app is alive: when the next
+        // message is due, hourly, and on coming on screen (ExpirySweeper; SyncWorker sweeps too).
+        appScope.launch { expirySweeper.run(relayConnectionPolicy.onScreen) }
     }
 
     private fun scheduleSyncWorker() {
@@ -133,15 +134,21 @@ class SottoApp : Application(), Configuration.Provider {
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
+        // A safety net (pushes and the socket bring messages): each run wakes the radio for a
+        // signed fetch. Hourly once this start registered the phone for push with the relay (it
+        // did just before); every 15 minutes (the least Android allows) otherwise, for which this
+        // may be the only way in. Each start sets it again.
+        val withPush = relayConfig.canPush && pushTokenRepository.registeredThisRun()
         val syncRequest = PeriodicWorkRequestBuilder<SyncWorker>(
-            15, TimeUnit.MINUTES,
+            if (withPush) 60L else 15L, TimeUnit.MINUTES,
         )
             .setConstraints(constraints)
             .build()
 
+        // UPDATE, not KEEP: a phone's existing schedule takes the new interval.
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(
             "message_sync",
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             syncRequest,
         )
     }

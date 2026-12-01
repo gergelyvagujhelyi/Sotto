@@ -33,7 +33,7 @@ import com.sotto.app.ui.theme.Aurora
 
 /**
  * The app's text field: a filled capsule that lights up with the spectrum ring
- * while focused. With an [errorMessage] it keeps a red outline (also while
+ * while focused (turning while typing). With an [errorMessage] it keeps a red outline (also while
  * focused) and reports the error to accessibility services.
  */
 @Composable
@@ -66,6 +66,8 @@ fun AuroraTextField(
         fill = if (aurora.isDark) colors.surfaceContainerHigh else colors.surfaceContainerLowest,
         idleBorder = if (errorMessage != null) colors.error else aurora.glassBorder,
         modifier = modifier,
+        // Turns while typing, then holds still: a focused field left alone draws nothing.
+        spinKey = value,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             BasicTextField(

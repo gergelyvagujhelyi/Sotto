@@ -48,6 +48,10 @@ class RelayConnectionPolicy @Inject constructor(
 ) : Application.ActivityLifecycleCallbacks {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var startedActivities = 0
+
+    private val _onScreen = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** Sotto is on screen (an activity of it is started). */
+    val onScreen: kotlinx.coroutines.flow.StateFlow<Boolean> = _onScreen
     private var started = false
     private var closeJob: Job? = null
 
@@ -127,6 +131,7 @@ class RelayConnectionPolicy @Inject constructor(
     override fun onActivityStarted(activity: Activity) {
         startedActivities++
         if (startedActivities == 1) {
+            _onScreen.value = true
             webSocketClient.onScreen = true
             cancelClose()
             // Connect, or cut short a long wait from the background (connected or connecting: no-op).
@@ -137,6 +142,7 @@ class RelayConnectionPolicy @Inject constructor(
     override fun onActivityStopped(activity: Activity) {
         startedActivities = (startedActivities - 1).coerceAtLeast(0)
         if (startedActivities == 0) {
+            _onScreen.value = false
             webSocketClient.onScreen = false
             scheduleClose(AWAY_GRACE_MS)
         }

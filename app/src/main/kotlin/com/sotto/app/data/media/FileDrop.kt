@@ -50,6 +50,10 @@ class FileDrop @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     private val mediaDir: File get() = File(context.filesDir, "media").apply { mkdirs() }
+
+    private val _openedCopies = MutableStateFlow(0L)
+    /** Changes each time a copy for opening is made, so ExpirySweeper can time its removal. */
+    val openedCopies: StateFlow<Long> = _openedCopies.asStateFlow()
     private val openDir: File get() = File(context.cacheDir, OPEN_DIR).apply { mkdirs() }
 
     private val _progress = MutableStateFlow<Map<String, Float>>(emptyMap())
@@ -384,6 +388,7 @@ class FileDrop @Inject constructor(
             dir.deleteRecursively()
             throw e
         }
+        _openedCopies.update { it + 1 }
         out
     }
 
@@ -393,6 +398,10 @@ class FileDrop @Inject constructor(
     }.getOrDefault(false)
 
     fun hasFile(messageId: String): Boolean = runCatching { fileFor(messageId).isFile }.getOrDefault(false)
+
+    /** When the oldest decrypted copy made for opening is due to go (wall clock); null if there's none. */
+    fun nextOpenedDue(maxAgeMs: Long = OPENED_MAX_AGE_MS): Long? =
+        File(context.cacheDir, OPEN_DIR).listFiles()?.minOfOrNull { it.lastModified() }?.plus(maxAgeMs)
 
     /** Removes decrypted copies made for opening, once they're older than [maxAgeMs]. */
     fun sweepOpened(maxAgeMs: Long = OPENED_MAX_AGE_MS) {

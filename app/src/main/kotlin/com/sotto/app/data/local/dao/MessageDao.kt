@@ -219,6 +219,13 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE timestamp < :beforeTimestamp")
     suspend fun deleteAllOlderThan(beforeTimestamp: Long): Int
 
+    /** When the next disappearing message is due (the earliest expiresAt), or null if none is waiting. */
+    @Query("SELECT MIN(expiresAt) FROM messages WHERE expiresAt IS NOT NULL")
+    fun observeNextExpiry(): Flow<Long?>
+
+    @Query("SELECT MIN(expiresAt) FROM messages WHERE expiresAt IS NOT NULL")
+    suspend fun nextExpiry(): Long?
+
     @Query("DELETE FROM messages WHERE expiresAt IS NOT NULL AND expiresAt < :now")
     suspend fun deleteExpired(now: Long): Int
 

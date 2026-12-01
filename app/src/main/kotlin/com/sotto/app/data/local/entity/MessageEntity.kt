@@ -9,6 +9,8 @@ import androidx.room.PrimaryKey
     indices = [
         Index("conversationId", "timestamp"),
         Index("state"),
+        // The next disappearing message (ExpirySweeper asks after every change).
+        Index("expiresAt"),
     ],
 )
 data class MessageEntity(
