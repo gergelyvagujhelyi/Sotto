@@ -48,6 +48,7 @@ import com.sotto.app.group.GroupSignatures
 import com.sotto.app.group.RosterMember
 import com.sotto.app.group.RosterRules
 import com.sotto.app.worker.FileTransfers
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -291,7 +292,13 @@ class GroupRepositoryImpl @Inject constructor(
 
     // ── Sending messages ──────────────────────────────────────────────────
 
-    override suspend fun sendText(groupId: String, text: String, replyTo: Message?) = withContext(NonCancellable) {
+    /**
+     * Where the sends run: off the main thread, as sealing a copy for every member would hold up
+     * the chat. Tests keep them on their own thread, where the fakes are.
+     */
+    internal var sendContext: kotlin.coroutines.CoroutineContext = Dispatchers.IO
+
+    override suspend fun sendText(groupId: String, text: String, replyTo: Message?) = withContext(NonCancellable + sendContext) {
         val body = text.trim()
         require(body.isNotEmpty()) { "Empty message" }
         val row = newOwnRow(groupId, body, replyTo)
@@ -307,7 +314,7 @@ class GroupRepositoryImpl @Inject constructor(
         caption: String,
         replyTo: Message?,
         hdBytes: ByteArray?,
-    ) = withContext(NonCancellable) {
+    ) = withContext(NonCancellable + sendContext) {
         require(bytes.isNotEmpty() && bytes.size <= MediaPayload.MAX_BYTES) { "Media too large" }
         require(hdBytes == null || (media.kind == MediaKind.PHOTO && hdBytes.size <= MediaPayload.HD_MAX_BYTES)) { "Bad HD copy" }
         val base = newOwnRow(groupId, caption, replyTo)
@@ -331,7 +338,7 @@ class GroupRepositoryImpl @Inject constructor(
         if (hdKey != null) transfers.upload(row.id) else fanOut(row)
     }
 
-    override suspend fun sendFile(groupId: String, uri: android.net.Uri, caption: String, replyTo: Message?) = withContext(NonCancellable) {
+    override suspend fun sendFile(groupId: String, uri: android.net.Uri, caption: String, replyTo: Message?) = withContext(NonCancellable + sendContext) {
         val base = newOwnRow(groupId, caption, replyTo)
         val file = fileDrop.encrypt(uri, base.id, MessageRepositoryImpl.MAX_FILE_BYTES)
         val row = base.copy(

@@ -132,7 +132,7 @@ class GroupRepositoryTest {
             fileDrop = fileDrop,
             transfers = transfers,
             receipts = { mockk(relaxed = true) },
-        )
+        ).apply { sendContext = kotlin.coroutines.EmptyCoroutineContext }
 
         /** Makes [other] a contact of this phone (added and accepted). */
         fun knows(other: String, inPerson: Boolean = true) {

@@ -244,6 +244,18 @@ object DatabaseModule {
         }
     }
 
+    /**
+     * v18→v19: no schema change. Messages no longer keep their encrypted envelope (nothing
+     * read it back), so the ones stored so far are emptied: the chat loads its whole history
+     * on every change, and a photo or voice message's envelope held the photo or recording a
+     * second time. The file keeps its size (SQLite reuses the freed pages); only loading gets lighter.
+     */
+    internal val MIGRATION_18_19 = object : Migration(18, 19) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("UPDATE messages SET encryptedBody = X'', nonce = X'' WHERE length(encryptedBody) > 0 OR length(nonce) > 0")
+        }
+    }
+
     /** The group tables as Room creates them at version 17 (schemas/17.json). */
     internal val GROUP_TABLES_17 = listOf(
         "CREATE TABLE IF NOT EXISTS `groups` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `adminId` TEXT NOT NULL, " +
@@ -307,7 +319,7 @@ object DatabaseModule {
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
             MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
             MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17,
-            MIGRATION_17_18,
+            MIGRATION_17_18, MIGRATION_18_19,
         )
 
     @Provides

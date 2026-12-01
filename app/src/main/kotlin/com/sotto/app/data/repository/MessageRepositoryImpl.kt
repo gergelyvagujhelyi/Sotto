@@ -41,9 +41,11 @@ import com.sotto.app.notification.ChatNotificationManager
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.resolve
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -185,23 +187,26 @@ class MessageRepositoryImpl @Inject constructor(
         }
     }
 
+    /** Mapped off the main thread: every change (a send makes two) maps the whole chat again. */
     override fun getMessages(conversationId: String): Flow<List<Message>> {
         return messageDao.getMessagesForConversation(conversationId).map { entities ->
-            entities.map { it.toDomain(keyManager.getUserId() ?: "") }
-        }
+            entities.map { it.toDomain() }
+        }.flowOn(Dispatchers.Default)
     }
 
     /**
      * Not cancellable once started: leaving the chat cancels the caller's scope,
      * which would otherwise strand the message in SENDING (the FAILED update in the
-     * catch is itself a suspend call) after the ratchet already advanced.
+     * catch is itself a suspend call) after the ratchet already advanced. Off the main
+     * thread: encrypting, signing and saving the session would otherwise hold up the chat
+     * (the sent text's flight into its bubble waited on it).
      */
     override suspend fun sendMessage(
         conversationId: String,
         recipientId: String,
         plaintext: String,
         replyTo: Message?,
-    ): Message = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+    ): Message = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
         sendMessageInternal(conversationId, recipientId, plaintext, replyTo)
     }
 
@@ -214,7 +219,7 @@ class MessageRepositoryImpl @Inject constructor(
         caption: String,
         replyTo: Message?,
         hdBytes: ByteArray?,
-    ): Message = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+    ): Message = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
         require(bytes.isNotEmpty() && bytes.size <= MediaPayload.MAX_BYTES) { "Media too large" }
         require(hdBytes == null || (media.kind == MediaKind.PHOTO && hdBytes.size <= MediaPayload.HD_MAX_BYTES)) { "Bad HD copy" }
         sendMessageInternal(conversationId, recipientId, caption, replyTo, media, bytes, hdBytes = hdBytes)
@@ -244,7 +249,7 @@ class MessageRepositoryImpl @Inject constructor(
         uri: android.net.Uri,
         caption: String,
         replyTo: Message?,
-    ): Message = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+    ): Message = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
         val messageId = UUID.randomUUID().toString()
         val file = fileDrop.encrypt(uri, messageId, MAX_FILE_BYTES)
         try {
@@ -350,7 +355,6 @@ class MessageRepositoryImpl @Inject constructor(
         val ready = entity
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
             val envelope = encryptFor(ready.recipientId, payload.toByteArray(Charsets.UTF_8))
-            messageDao.updateEncryptedBody(messageId, envelope.ciphertext, envelope.nonce)
             val sigPayload = buildMessageSigPayload(me, ready.recipientId, envelope.nonce, envelope.ciphertext)
             val response = apiService.sendMessage(
                 SendMessageRequest(
@@ -757,7 +761,7 @@ class MessageRepositoryImpl @Inject constructor(
         // A file (or HD copy) goes up in the background; the message follows when it's there.
         if (usesStore(entity)) {
             transfers.upload(messageId)
-            return entity.toDomain(senderId)
+            return entity.toDomain()
         }
 
         val envelope = try {
@@ -768,8 +772,8 @@ class MessageRepositoryImpl @Inject constructor(
             throw e
         }
 
-        // Update the stored message with the encrypted payload
-        messageDao.updateEncryptedBody(messageId, envelope.ciphertext, envelope.nonce)
+        // The envelope isn't kept: nothing reads it back (a resend encrypts anew), and the
+        // chat loads every row of its history again on each change.
 
         try {
             // Sign the envelope for recipient verification. A signing failure fails
@@ -793,7 +797,7 @@ class MessageRepositoryImpl @Inject constructor(
 
             updateConversationPreview(conversationId, recipientId, entity.preview(context), response.timestamp)
 
-            return entity.toDomain(senderId).copy(
+            return entity.toDomain().copy(
                 state = MessageState.SENT,
                 plaintext = plaintext,
             )
@@ -1329,8 +1333,7 @@ class MessageRepositoryImpl @Inject constructor(
         } catch (_: IllegalArgumentException) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo",
                 "Rejecting message with invalid Base64 from ${dto.senderId.take(8)}")
-            storeRejected(dto.messageId, dto.senderId, localUserId,
-                EncryptedEnvelope(ciphertext = ByteArray(0), nonce = ByteArray(0)), dto.timestamp)
+            storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp)
             receivedIds.add(dto.messageId)
             return
         }
@@ -1338,7 +1341,7 @@ class MessageRepositoryImpl @Inject constructor(
         // Signatures are mandatory.
         if (dto.signature.isEmpty()) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Rejecting unsigned message from ${dto.senderId.take(8)}")
-            storeRejected(dto.messageId, dto.senderId, localUserId, envelope, dto.timestamp)
+            storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp)
             receivedIds.add(dto.messageId)
             return
         }
@@ -1370,7 +1373,7 @@ class MessageRepositoryImpl @Inject constructor(
                 is KeyCheck.Mismatch -> {
                     if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo",
                         "Rejecting message: unverifiable key change for ${dto.senderId.take(8)} (${check.reason})")
-                    storeRejected(dto.messageId, dto.senderId, localUserId, envelope, dto.timestamp)
+                    storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp)
                     receivedIds.add(dto.messageId)
                     return
                 }
@@ -1378,7 +1381,7 @@ class MessageRepositoryImpl @Inject constructor(
                     // The sender's account no longer exists, so its keys can never be
                     // fetched and the message can never be verified. Drop (ACK) it, or
                     // it is re-fetched (and blocks the queue) until the server TTL.
-                    if (contact != null) storeRejected(dto.messageId, dto.senderId, localUserId, envelope, dto.timestamp)
+                    if (contact != null) storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp)
                     receivedIds.add(dto.messageId)
                     return
                 }
@@ -1401,7 +1404,7 @@ class MessageRepositoryImpl @Inject constructor(
                 val misses = receiveRetries.bump(pqcKey(dto.messageId))
                 if (misses >= MAX_PQC_SIG_MISS_RETRIES) {
                     receiveRetries.clear(pqcKey(dto.messageId))
-                    storeRejected(dto.messageId, dto.senderId, localUserId, envelope, dto.timestamp)
+                    storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp)
                     receivedIds.add(dto.messageId)
                 }
                 return
@@ -1410,7 +1413,7 @@ class MessageRepositoryImpl @Inject constructor(
                 // Forged or corrupted. This is an authentication failure, not a
                 // session problem: never count it toward a session reset.
                 if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Signature verification failed for ${dto.messageId}")
-                storeRejected(dto.messageId, dto.senderId, localUserId, envelope, dto.timestamp)
+                storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp)
                 receivedIds.add(dto.messageId)
                 return
             }
@@ -1434,7 +1437,7 @@ class MessageRepositoryImpl @Inject constructor(
             return
         } catch (e: Exception) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.e("MessageRepo", "Decrypt failed from ${dto.senderId}: ${e.message}", e)
-            countDecryptFailure(dto.messageId, dto.senderId, localUserId, envelope, dto.timestamp, receivedIds)
+            countDecryptFailure(dto.messageId, dto.senderId, localUserId, dto.timestamp, receivedIds)
             return
         }
         // A message that went through: its earlier tries, if any, are forgotten.
@@ -1553,8 +1556,9 @@ class MessageRepositoryImpl @Inject constructor(
             conversationId = conversationId,
             senderId = dto.senderId,
             recipientId = localUserId,
-            encryptedBody = envelope.ciphertext,
-            nonce = envelope.nonce,
+            // Not the envelope: the text is kept, and a photo or voice message would be in it twice.
+            encryptedBody = ByteArray(0),
+            nonce = ByteArray(0),
             plaintext = messageText,
             state = MessageState.DELIVERED.name,
             timestamp = dto.timestamp,
@@ -1770,7 +1774,6 @@ class MessageRepositoryImpl @Inject constructor(
         messageId: String,
         senderId: String,
         localUserId: String,
-        envelope: EncryptedEnvelope,
         timestamp: Long,
         receivedIds: MutableList<String>,
     ) {
@@ -1787,8 +1790,8 @@ class MessageRepositoryImpl @Inject constructor(
                 conversationId = conversationId,
                 senderId = senderId,
                 recipientId = localUserId,
-                encryptedBody = envelope.ciphertext,
-                nonce = envelope.nonce,
+                encryptedBody = ByteArray(0),
+                nonce = ByteArray(0),
                 plaintext = "",
                 state = MessageState.DECRYPT_FAILED.name,
                 timestamp = timestamp,
@@ -1819,7 +1822,6 @@ class MessageRepositoryImpl @Inject constructor(
         messageId: String,
         senderId: String,
         localUserId: String,
-        envelope: EncryptedEnvelope,
         timestamp: Long,
     ) {
         // A member known only through a group: dropped without opening a 1:1 chat for it.
@@ -1830,8 +1832,8 @@ class MessageRepositoryImpl @Inject constructor(
             conversationId = conversationId,
             senderId = senderId,
             recipientId = localUserId,
-            encryptedBody = envelope.ciphertext,
-            nonce = envelope.nonce,
+            encryptedBody = ByteArray(0),
+            nonce = ByteArray(0),
             plaintext = "",
             state = MessageState.REJECTED.name,
             timestamp = timestamp,
@@ -2083,7 +2085,7 @@ internal fun reactionNotificationText(emoji: String, original: String): UiText {
     }
 }
 
-private fun MessageEntity.toDomain(localUserId: String): Message {
+private fun MessageEntity.toDomain(): Message {
     return Message(
         id = id,
         conversationId = conversationId,
