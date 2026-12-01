@@ -20,4 +20,7 @@ interface PushTokenRepository {
 
     /** This device told the relay its push ID (Settings > Diagnostics). */
     suspend fun registeredWithRelay(): Boolean = false
+
+    /** This run of the app registered this device's push ID with the relay (it succeeded just now). */
+    fun registeredThisRun(): Boolean = false
 }

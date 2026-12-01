@@ -6,6 +6,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -57,8 +58,12 @@ import kotlin.math.sin
 
 /**
  * A filled [shape] that, while [active], is ringed by a slowly turning spectrum
- * with a soft halo — the focused-input glow. Idle it is a plain hairline, and the
- * rotation only runs while active, so an idle field costs no frames.
+ * with a soft halo — the focused-input glow. Idle it is a plain hairline.
+ *
+ * With a [spinKey] (a text field's text) the ring turns only for [SPIN_LINGER_MS] after
+ * it becomes active or the key changes, then glides to a stop: a turning ring redraws
+ * the screen every frame, and a focused field left alone (the chat's, while reading)
+ * drew 60 frames a second for nothing. Without one it turns all the time while active.
  */
 @Composable
 fun GlowingOutline(
@@ -67,19 +72,28 @@ fun GlowingOutline(
     fill: Color,
     idleBorder: Color,
     modifier: Modifier = Modifier,
+    spinKey: Any? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val spectrum = Aurora.colors.spectrum
     val glow = animateFloatAsState(if (active) 1f else 0f, tween(400), label = "glow")
     val angle = remember { Animatable(0f) }
-    LaunchedEffect(active) {
+    LaunchedEffect(active, spinKey) {
         // With animations turned off (duration scale 0) every turn would finish in a
         // single frame and the loop would redraw nonstop; the ring stays still then.
         val animationsOn = (coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f) > 0f
-        if (active && animationsOn) {
+        if (!active || !animationsOn) return@LaunchedEffect
+        if (spinKey == null) {
             while (true) {
-                angle.animateTo(angle.value + 360f, tween(6_000, easing = LinearEasing))
+                angle.animateTo(angle.value + 360f, tween(SPIN_TURN_MS, easing = LinearEasing))
             }
+        } else {
+            // At the usual speed for a moment (a keystroke starts it over), then slowing to a stop.
+            angle.animateTo(
+                angle.value + 360f * SPIN_LINGER_MS / SPIN_TURN_MS,
+                tween(SPIN_LINGER_MS, easing = LinearEasing),
+            )
+            angle.animateDecay(360f * 1_000f / SPIN_TURN_MS, exponentialDecay())
         }
     }
     Box(
@@ -112,6 +126,12 @@ fun GlowingOutline(
         content = content,
     )
 }
+
+/** One turn of [GlowingOutline]'s ring. */
+private const val SPIN_TURN_MS = 6_000
+
+/** How long [GlowingOutline]'s ring keeps turning after its [spinKey][GlowingOutline] last changed. */
+internal const val SPIN_LINGER_MS = 2_000
 
 /**
  * A softly breathing glass sphere with coloured light swirling inside it, for

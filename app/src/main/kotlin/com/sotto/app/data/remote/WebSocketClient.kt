@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,10 +71,10 @@ class WebSocketClient @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true }
 
+    // No WebSocket-level pings: the app's own ping (connectWebSocket) is the one keepalive. Both
+    // ran, every 30 s and every 25 s, each waking the radio on its own.
     private val client = HttpClient(OkHttp) {
-        install(WebSockets) {
-            pingIntervalMillis = 30_000
-        }
+        install(WebSockets)
         engine {
             config {
                 // Give up on a dead route (a network that just went away) after 5 s, not 10.
@@ -106,9 +107,17 @@ class WebSocketClient @Inject constructor(
     @Volatile
     private var loopGeneration = 0
 
-    /** Sotto is on screen (RelayConnectionPolicy): reconnect attempts wait at most ON_SCREEN_MAX_RECONNECT_DELAY. */
+    /**
+     * Sotto is on screen (RelayConnectionPolicy): reconnect attempts wait at most
+     * ON_SCREEN_MAX_RECONNECT_DELAY, and the socket is pinged often ([pingIntervalMs]), starting now.
+     */
     @Volatile
     var onScreen = false
+        set(value) {
+            val was = field
+            field = value
+            if (value && !was) pingNow.trySend(Unit)
+        }
 
     /**
      * A call is going on (RelayConnectionPolicy): every session that signed in starts the
@@ -116,10 +125,32 @@ class WebSocketClient @Inject constructor(
      */
     @Volatile
     var callActive = false
+        set(value) {
+            val was = field
+            field = value
+            if (value && !was) pingNow.trySend(Unit)
+        }
 
     /** A file transfer runs (RelayConnectionPolicy): reconnects wait no longer than on screen. */
     @Volatile
     var transferActive = false
+        set(value) {
+            val was = field
+            field = value
+            if (value && !was) pingNow.trySend(Unit)
+        }
+
+    /**
+     * The ping interval the open socket is on: an answered ping (or the sign-in) is never older
+     * than this plus [PONG_TIMEOUT_MS], so [isLive] and [connectUnlessWorking] measure quiet
+     * against it. It changes only once a ping has been answered: coming on screen after minutes
+     * on the background interval pings at once rather than taking the quiet socket for dead.
+     */
+    @Volatile
+    private var pingEveryMs = ACTIVE_PING_MS
+
+    /** Ping now (and go to the short interval if the ping is answered): see [onScreen]. */
+    private val pingNow = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
     /** When connection attempts started (elapsedRealtime), the last hour's: Settings > Diagnostics. */
     private val attempts = ArrayDeque<Long>()
@@ -196,10 +227,11 @@ class WebSocketClient @Inject constructor(
     }
 
     /**
-     * Whether the socket is open and the relay spoke on it lately (a pong comes every 25 s). The
+     * Whether the socket is open and the relay spoke on it lately (it answers every ping). The
      * relay then announces every new message on it, so a screen needn't poll for them.
      */
-    fun isLive(): Boolean = socketIsLive(socketState, SystemClock.elapsedRealtime() - lastFrameAt)
+    fun isLive(): Boolean =
+        socketIsLive(socketState, SystemClock.elapsedRealtime() - lastFrameAt, quietLimitMs(pingEveryMs))
 
     /**
      * Connect, unless a connection is being made right now or is open and the relay has spoken on
@@ -212,7 +244,7 @@ class WebSocketClient @Inject constructor(
     fun connectUnlessWorking() {
         val now = SystemClock.elapsedRealtime()
         if (connectionJob?.isActive == true &&
-            !shouldReconnect(socketState, now - socketStateSince, now - lastFrameAt)
+            !shouldReconnect(socketState, now - socketStateSince, now - lastFrameAt, quietLimitMs(pingEveryMs))
         ) return
         ensureConnected()
     }
@@ -283,6 +315,8 @@ class WebSocketClient @Inject constructor(
             // few seconds, and the messages being sent were stuck behind the handshakes.
             if (generation == loopGeneration) sessionOpenedAt = SystemClock.elapsedRealtime()
             lastFrameAt = SystemClock.elapsedRealtime()
+            if (generation == loopGeneration) pingEveryMs = pingIntervalMs(onScreen, callActive, transferActive)
+            pingNow.tryReceive() // asked for before this sign-in, which answers it
             markState(generation, SocketState.OPEN)
             _sessionEpoch.value += 1
 
@@ -301,15 +335,39 @@ class WebSocketClient @Inject constructor(
                 }
             }
 
-            // Start ping job
+            // The one keepalive: it keeps the relay (and nginx, and the network's NAT) from
+            // closing a quiet socket, and finds a dead one. Every 30 s while someone may be
+            // waiting on the socket, every 2 minutes when it only keeps the background connection;
+            // a ping goes out every [pingIntervalMs], counted from the one before.
+            val session = this
             val pingJob = launch {
+                // The first ping comes one interval after the sign-in (which the relay answered).
+                var wait = pingIntervalMs(onScreen, callActive, transferActive)
                 while (isActive) {
-                    delay(25_000)
+                    kotlinx.coroutines.withTimeoutOrNull(wait) { pingNow.receive() }
+                    val sentAt = SystemClock.elapsedRealtime()
                     try {
                         send("""{"type":"ping"}""")
                     } catch (_: Exception) {
                         break
                     }
+                    delay(PONG_TIMEOUT_MS)
+                    if (lastFrameAt < sentAt) {
+                        // The relay answers at once: no answer means the socket is dead (a network
+                        // that went away, a NAT that forgot it). The loop connects again.
+                        if (BuildConfig.DEBUG) Log.w(TAG, "No answer to a ping: reconnecting")
+                        // Ending the read loop ends the session at once; cancelling the session
+                        // alone left the reader waiting for OkHttp's 60 s close timeout.
+                        session.incoming.cancel(kotlinx.coroutines.CancellationException("No answer to a ping"))
+                        session.cancel(kotlinx.coroutines.CancellationException("No answer to a ping"))
+                        break
+                    }
+                    // Answered: asks made while it was on its way are answered too, and the
+                    // interval may change now (not before: see [pingEveryMs]).
+                    pingNow.tryReceive()
+                    val every = pingIntervalMs(onScreen, callActive, transferActive)
+                    if (generation == loopGeneration) pingEveryMs = every
+                    wait = every - PONG_TIMEOUT_MS
                 }
             }
 
@@ -394,26 +452,52 @@ internal enum class SocketState { IDLE, CONNECTING, OPEN }
 /** A connect that takes longer than this is presumed stuck (TCP gives up after 5 s; TLS and the sign-in normally take a second or two more). */
 internal const val CONNECT_GRACE_MS = 10_000L
 
+/** The ping interval while someone may be waiting on the socket: on screen, in a call, during a file transfer. */
+internal const val ACTIVE_PING_MS = 30_000L
+
 /**
- * An open socket the relay has sent nothing on for this long is presumed dead. The app pings every
- * 25 s and the relay answers, so a live socket is never quiet this long; a frozen app's is, and so
- * is one on a network route that went away.
+ * The ping interval when the socket only keeps the background connection. Each ping wakes the
+ * radio, which then stays up for seconds; but a socket the network dropped without a word is
+ * only found at the next ping, and until then messages announced on it wait (a phone without
+ * push has nothing else). Well under the relay's 5 minutes for a quiet socket
+ * (WS_IDLE_TIMEOUT_SECONDS) and nginx's 10.
  */
-internal const val QUIET_MS = 35_000L
+internal const val BACKGROUND_PING_MS = 120_000L
+
+/**
+ * The relay answers a ping at once; a socket that hasn't answered within this long is dead. As
+ * long as OkHttp's own pings allowed (they were every 30 s): a slow uplink can take seconds.
+ */
+internal const val PONG_TIMEOUT_MS = 20_000L
+
+/** How often to ping: see [ACTIVE_PING_MS] and [BACKGROUND_PING_MS]. */
+internal fun pingIntervalMs(onScreen: Boolean, callActive: Boolean, transferActive: Boolean): Long =
+    if (onScreen || callActive || transferActive) ACTIVE_PING_MS else BACKGROUND_PING_MS
+
+/**
+ * An open socket the relay has sent nothing on for this long, pinging every [pingEveryMs], is
+ * presumed dead: a live one answers every ping within [PONG_TIMEOUT_MS] (and one that doesn't
+ * is closed by then); the second [PONG_TIMEOUT_MS] is room for a timer that fires late. A frozen
+ * app's socket is quiet that long, and so is one on a network route that went away.
+ */
+internal fun quietLimitMs(pingEveryMs: Long): Long = pingEveryMs + 2 * PONG_TIMEOUT_MS
+
+/** The quiet limit on screen: [quietLimitMs] of [ACTIVE_PING_MS]. */
+internal const val QUIET_MS = ACTIVE_PING_MS + 2 * PONG_TIMEOUT_MS
 
 /** Whether a screen may skip its poll: see [WebSocketClient.isLive]. */
-internal fun socketIsLive(state: SocketState, sinceFrameMs: Long): Boolean =
-    state == SocketState.OPEN && sinceFrameMs <= QUIET_MS
+internal fun socketIsLive(state: SocketState, sinceFrameMs: Long, quietMs: Long = QUIET_MS): Boolean =
+    state == SocketState.OPEN && sinceFrameMs <= quietMs
 
 /**
  * Whether [WebSocketClient.connectUnlessWorking] should replace the current connection: always
  * while waiting out a retry delay, a connect that has taken over [CONNECT_GRACE_MS], and an open
- * socket that has been quiet for over [QUIET_MS].
+ * socket that has been quiet for over [quietMs].
  */
-internal fun shouldReconnect(state: SocketState, sinceStateMs: Long, sinceFrameMs: Long): Boolean = when (state) {
+internal fun shouldReconnect(state: SocketState, sinceStateMs: Long, sinceFrameMs: Long, quietMs: Long = QUIET_MS): Boolean = when (state) {
     SocketState.IDLE -> true
     SocketState.CONNECTING -> sinceStateMs > CONNECT_GRACE_MS
-    SocketState.OPEN -> sinceFrameMs > QUIET_MS
+    SocketState.OPEN -> sinceFrameMs > quietMs
 }
 
 /**
