@@ -152,6 +152,31 @@ class DatabaseMigrationTest {
     }
 
     @Test
+    fun `18 to 19 empties the stored envelopes and keeps everything else of a message`() {
+        val conn = databaseAt(18)
+        conn.createStatement().use { st ->
+            st.execute("DELETE FROM messages")
+            st.execute(
+                "INSERT INTO messages (id, conversationId, senderId, recipientId, encryptedBody, nonce, plaintext, state, timestamp, " +
+                    "expiresAt, isOutgoing, replyToOwn, mediaDurationMs, mediaWidth, mediaHeight, mediaSize, thumbnail) " +
+                    "VALUES ('m1', 'c1', 'me', 'astrid', x'aabbcc', x'dd', 'Hej', 'SENT', 42, NULL, 1, 0, 0, 0, 0, 0, x'0102')",
+            )
+        }
+        migrate(conn, 18)
+        conn.createStatement().use { st ->
+            st.executeQuery("SELECT length(encryptedBody), length(nonce), plaintext, state, thumbnail FROM messages WHERE id = 'm1'").use {
+                assertTrue(it.next())
+                assertEquals(0, it.getInt(1))
+                assertEquals(0, it.getInt(2))
+                assertEquals("Hej", it.getString(3))
+                assertEquals("SENT", it.getString(4))
+                assertArrayEquals(byteArrayOf(1, 2), it.getBytes(5))
+            }
+        }
+        conn.close()
+    }
+
+    @Test
     fun `16 to 17 keeps chats, messages and contacts as they were, and starts with no groups`() {
         val conn = databaseAt(16)
         conn.createStatement().use { st ->

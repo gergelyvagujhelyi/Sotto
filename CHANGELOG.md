@@ -4,6 +4,10 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.7.34 — 2026-12-01
+
+- **A sent message flies into place without the pause** — After tapping Send, the text sat over the message box for a moment before it moved up into its bubble, longest in a long chat. Two things held it up. Encrypting and signing the message ran on the thread that draws the screen, so the screen stood still meanwhile (in groups too, for every member's copy). And each message on the phone also kept the encrypted copy it was sent or received as, which nothing ever read again; a photo or voice message travels inside that copy, so it was on the phone twice. Every change to a chat (a send made three) loaded the whole history again, copies included. Sending now runs in the background, messages no longer keep that copy, and the update empties the ones kept so far (the database file keeps its size; the space is reused for new messages).
+
 ## 0.7.33 — 2026-11-30
 
 - **Copy a message** — Hold a message and tap Copy (under the reactions) to copy its text; for a photo or file, its caption. Android 13 and newer show what was copied; older Android says "Message copied".
