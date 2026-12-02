@@ -271,7 +271,8 @@ fun AddContactContent(
 ) {
     // Filters the contacts; while it holds text only the matches show.
     var query by rememberSaveable { mutableStateOf("") }
-    val searching = query.isNotBlank()
+    // Only while the field is there to clear it (removing the last contact takes it away).
+    val searching = contacts.isNotEmpty() && query.isNotBlank()
     val shownContacts = remember(contacts, query) {
         val q = query.trim()
         if (q.isEmpty()) contacts else contacts.filter { it.displayName.contains(q, ignoreCase = true) }
@@ -293,11 +294,19 @@ fun AddContactContent(
     var tapping by rememberSaveable { mutableStateOf(false) }
     // A tap that ended in an error: close the dialog, so the error under it shows.
     LaunchedEffect(state) { if (state is AddContactState.Error) tapping = false }
+    // Adding someone shows its progress and errors with the ways to add, which a search hides:
+    // the search gives way.
+    LaunchedEffect(state) { if (state is AddContactState.Loading || state is AddContactState.Error) query = "" }
     // A share code arriving (from an invite link) opens the field with it, once; the user can
     // still close it afterwards.
     var entering by rememberSaveable { mutableStateOf(false) }
     val hasCode = shareCodeInput.isNotBlank()
-    LaunchedEffect(hasCode) { if (hasCode) entering = true }
+    LaunchedEffect(hasCode) {
+        if (hasCode) {
+            entering = true
+            query = ""
+        }
+    }
     val canSubmit = shareCodeInput.isNotBlank() && state !is AddContactState.Loading
     // Gives the bar its solid colour once content scrolls under it.
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()

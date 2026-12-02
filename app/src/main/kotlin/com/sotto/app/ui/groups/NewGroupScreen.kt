@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -137,7 +138,8 @@ class NewGroupViewModel @Inject constructor(
     /** Adding to this group, or null for a new one. */
     val groupId: String? = savedStateHandle.get<String>("groupId")?.takeIf { it.isNotBlank() && it != "new" }
 
-    val candidates: StateFlow<List<GroupCandidate>> = combine(
+    /** Null until the contacts have loaded (so "no contacts" doesn't flash up first). */
+    val candidates: StateFlow<List<GroupCandidate>?> = combine(
         identityRepository.getContacts(),
         conversationRepository.getConversations(),
         conversationRepository.getBlockedUsers(),
@@ -149,7 +151,7 @@ class NewGroupViewModel @Inject constructor(
         contacts.filter { it.userId in accepted && it.userId !in blockedIds && it.userId !in inGroup }
             .map { GroupCandidate(it.userId, it.displayName, it.trust) }
             .sortedBy { it.name.lowercase() }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
@@ -174,16 +176,25 @@ class NewGroupViewModel @Inject constructor(
         _title.value = value.take(GroupRoster.MAX_TITLE)
     }
 
+    /**
+     * The picks that can still be added, in the order they were picked: someone removed or
+     * blocked since (or added to the group meanwhile) drops out, the way the screen drops them.
+     */
+    private fun stillPicked(): Set<String> {
+        val ids = candidates.value.orEmpty().mapTo(HashSet()) { it.userId }
+        return _selected.value.filterTo(LinkedHashSet()) { it in ids }
+    }
+
     /** Picks or unpicks someone; the set keeps the order they were picked in (the strip shows it). */
     fun toggle(userId: String) {
-        val now = _selected.value
+        val now = stillPicked()
         _selected.value = if (userId in now) now - userId else if (now.size < MAX_PICKS) now + userId else now
     }
 
     /** Creates the group (or invites to it); [onDone] gets its id. */
     fun create(onDone: (String) -> Unit) {
         if (_busy.value) return
-        val picked = _selected.value.toList()
+        val picked = stillPicked().toList()
         if (picked.isEmpty()) return
         _busy.value = true
         _error.value = null
@@ -242,7 +253,8 @@ fun NewGroupScreen(
 @Composable
 fun NewGroupContent(
     adding: Boolean,
-    candidates: List<GroupCandidate>,
+    /** Null while loading. */
+    candidates: List<GroupCandidate>?,
     query: String,
     onQueryChange: (String) -> Unit,
     selected: Set<String>,
@@ -259,7 +271,7 @@ fun NewGroupContent(
     BackHandler(enabled = step == GroupStep.NAME) { step = GroupStep.PICK }
     // The picked people in the order they were picked; someone who stops being a candidate
     // (removed or blocked meanwhile) drops out.
-    val byId = remember(candidates) { candidates.associateBy { it.userId } }
+    val byId = remember(candidates) { candidates.orEmpty().associateBy { it.userId } }
     val picked = remember(selected, byId) { selected.mapNotNull { byId[it] } }
 
     AuroraBackground(Modifier.fillMaxSize(), style = AuroraStyle.Subtle) {
@@ -292,7 +304,7 @@ fun NewGroupContent(
             floatingActionButton = {
                 // Step one moves on with the FAB once someone is picked (adding members invites).
                 AnimatedVisibility(
-                    visible = step == GroupStep.PICK && picked.isNotEmpty() && candidates.isNotEmpty(),
+                    visible = step == GroupStep.PICK && picked.isNotEmpty(),
                     enter = scaleIn() + fadeIn(),
                     exit = scaleOut() + fadeOut(),
                 ) {
@@ -301,6 +313,7 @@ fun NewGroupContent(
                             text = stringResource(R.string.group_invite_action),
                             icon = Icons.Rounded.Check,
                             expanded = true,
+                            loading = busy,
                             onClick = { if (!busy) onCreate() },
                             modifier = Modifier.imePadding(),
                         )
@@ -354,7 +367,7 @@ fun NewGroupContent(
 
 @Composable
 private fun PickStep(
-    candidates: List<GroupCandidate>,
+    candidates: List<GroupCandidate>?,
     picked: List<GroupCandidate>,
     query: String,
     onQueryChange: (String) -> Unit,
@@ -362,6 +375,8 @@ private fun PickStep(
     onToggle: (String) -> Unit,
     error: String?,
 ) {
+    // Still loading: nothing yet, rather than "no contacts" for a moment.
+    if (candidates == null) return
     if (candidates.isEmpty()) {
         EmptyState(
             icon = Icons.Rounded.Groups,
@@ -374,7 +389,8 @@ private fun PickStep(
         val q = query.trim()
         if (q.isEmpty()) candidates else candidates.filter { it.name.contains(q, ignoreCase = true) }
     }
-    val full = selected.size >= MAX_PICKS
+    // Counts only who can still be added, like the strip and the view model do.
+    val full = picked.size >= MAX_PICKS
     // A new search (or a cleared one) starts from the top: the list would otherwise keep the
     // row it showed first, hiding everyone above it once the search is cleared.
     val listState = rememberLazyListState()
@@ -479,8 +495,14 @@ private fun NameStep(
 ) {
     val canCreate = title.isNotBlank() && picked.isNotEmpty() && !busy
     val focus = remember { FocusRequester() }
-    // The keyboard comes up for the name right away.
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    // The keyboard comes up for the name right away. The field may not be laid out yet on the
+    // first frame (the step is still sliding in, inside a lazy list): try again on the next few.
+    LaunchedEffect(Unit) {
+        repeat(5) {
+            withFrameNanos { }
+            if (runCatching { focus.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
     Column(
         Modifier
             .fillMaxSize()
