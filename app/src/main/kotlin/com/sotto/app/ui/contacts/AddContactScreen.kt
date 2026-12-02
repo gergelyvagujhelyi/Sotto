@@ -295,17 +295,25 @@ fun AddContactContent(
     // A tap that ended in an error: close the dialog, so the error under it shows.
     LaunchedEffect(state) { if (state is AddContactState.Error) tapping = false }
     // Adding someone shows its progress and errors with the ways to add, which a search hides:
-    // the search gives way.
-    LaunchedEffect(state) { if (state is AddContactState.Loading || state is AddContactState.Error) query = "" }
+    // the search gives way when adding starts or fails. Only on a change: the state is still
+    // there when the screen is recreated (a rotation), and the search typed since then stays.
+    var seenState by remember { mutableStateOf(state) }
+    LaunchedEffect(state) {
+        if (state != seenState) {
+            seenState = state
+            if (state is AddContactState.Loading || state is AddContactState.Error) query = ""
+        }
+    }
     // A share code arriving (from an invite link) opens the field with it, once; the user can
     // still close it afterwards.
     var entering by rememberSaveable { mutableStateOf(false) }
     val hasCode = shareCodeInput.isNotBlank()
+    // Likewise a code arriving clears the search, but not a code already there on recreation.
+    var hadCode by remember { mutableStateOf(hasCode) }
     LaunchedEffect(hasCode) {
-        if (hasCode) {
-            entering = true
-            query = ""
-        }
+        if (hasCode) entering = true
+        if (hasCode && !hadCode) query = ""
+        hadCode = hasCode
     }
     val canSubmit = shareCodeInput.isNotBlank() && state !is AddContactState.Loading
     // Gives the bar its solid colour once content scrolls under it.

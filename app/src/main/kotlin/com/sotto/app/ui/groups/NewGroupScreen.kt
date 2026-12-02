@@ -129,7 +129,7 @@ private enum class GroupStep { PICK, NAME }
  */
 @HiltViewModel
 class NewGroupViewModel @Inject constructor(
-    savedStateHandle: SavedStateHandle,
+    private val savedStateHandle: SavedStateHandle,
     identityRepository: IdentityRepository,
     conversationRepository: ConversationRepository,
     private val groups: GroupRepository,
@@ -160,10 +160,14 @@ class NewGroupViewModel @Inject constructor(
         _query.value = value
     }
 
-    private val _title = MutableStateFlow("")
+    // The name and the picks outlive the process (the step the screen is on does too): kept in
+    // the saved state, so Android ending Sotto in the background doesn't empty the naming step.
+    private val _title = MutableStateFlow(savedStateHandle.get<String>(KEY_TITLE).orEmpty())
     val title: StateFlow<String> = _title.asStateFlow()
 
-    private val _selected = MutableStateFlow<Set<String>>(emptySet())
+    private val _selected = MutableStateFlow<Set<String>>(
+        savedStateHandle.get<ArrayList<String>>(KEY_PICKED)?.toCollection(LinkedHashSet()) ?: emptySet(),
+    )
     val selected: StateFlow<Set<String>> = _selected.asStateFlow()
 
     private val _busy = MutableStateFlow(false)
@@ -174,6 +178,7 @@ class NewGroupViewModel @Inject constructor(
 
     fun setTitle(value: String) {
         _title.value = value.take(GroupRoster.MAX_TITLE)
+        savedStateHandle[KEY_TITLE] = _title.value
     }
 
     /**
@@ -187,8 +192,18 @@ class NewGroupViewModel @Inject constructor(
 
     /** Picks or unpicks someone; the set keeps the order they were picked in (the strip shows it). */
     fun toggle(userId: String) {
+        // The invite or group under way goes to who was picked when it started.
+        if (_busy.value) return
         val now = stillPicked()
         _selected.value = if (userId in now) now - userId else if (now.size < MAX_PICKS) now + userId else now
+        savedStateHandle[KEY_PICKED] = ArrayList(_selected.value)
+        // An error was about the picks before.
+        _error.value = null
+    }
+
+    private companion object {
+        const val KEY_TITLE = "newGroupTitle"
+        const val KEY_PICKED = "newGroupPicked"
     }
 
     /** Creates the group (or invites to it); [onDone] gets its id. */
@@ -208,7 +223,8 @@ class NewGroupViewModel @Inject constructor(
                 }
                 onDone(id)
             } catch (e: Exception) {
-                _error.value = UiText.res(R.string.group_error_create)
+                // Inviting to a group that exists isn't creating one.
+                _error.value = UiText.res(if (groupId != null) R.string.group_error_change else R.string.group_error_create)
             } finally {
                 _busy.value = false
             }
@@ -273,6 +289,10 @@ fun NewGroupContent(
     // (removed or blocked meanwhile) drops out.
     val byId = remember(candidates) { candidates.orEmpty().associateBy { it.userId } }
     val picked = remember(selected, byId) { selected.mapNotNull { byId[it] } }
+    // Naming a group nobody is in any more (all removed or blocked meanwhile): back to picking.
+    LaunchedEffect(step, candidates, picked.isEmpty()) {
+        if (step == GroupStep.NAME && candidates != null && picked.isEmpty()) step = GroupStep.PICK
+    }
 
     AuroraBackground(Modifier.fillMaxSize(), style = AuroraStyle.Subtle) {
         Scaffold(
@@ -349,6 +369,7 @@ fun NewGroupContent(
                         onQueryChange = onQueryChange,
                         selected = selected,
                         onToggle = onToggle,
+                        busy = busy,
                         error = if (adding) error else null,
                     )
                     GroupStep.NAME -> NameStep(
@@ -373,6 +394,8 @@ private fun PickStep(
     onQueryChange: (String) -> Unit,
     selected: Set<String>,
     onToggle: (String) -> Unit,
+    /** An invite is under way: the picks stay as they are. */
+    busy: Boolean,
     error: String?,
 ) {
     // Still loading: nothing yet, rather than "no contacts" for a moment.
@@ -403,7 +426,7 @@ private fun PickStep(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(picked, key = { "p:${it.userId}" }) { c ->
-                    PickedChip(c, onRemove = { onToggle(c.userId) }, modifier = Modifier.animateItem())
+                    PickedChip(c, enabled = !busy, onRemove = { onToggle(c.userId) }, modifier = Modifier.animateItem())
                 }
             }
         }
@@ -457,12 +480,14 @@ private fun PickStep(
                     )
                 }
             }
-            items(shown, key = { it.userId }) { c ->
+            // Namespaced: user ids come from the relay, and one equal to a fixed key here
+            // ("none", "hint") would crash the list (duplicate key).
+            items(shown, key = { "c:${it.userId}" }) { c ->
                 val checked = c.userId in selected
                 CandidateRow(
                     candidate = c,
                     checked = checked,
-                    enabled = checked || !full,
+                    enabled = !busy && (checked || !full),
                     onToggle = {
                         onToggle(c.userId)
                         // Found by searching and picked: back to everyone, for the next one.
@@ -625,13 +650,13 @@ private fun NewGroupAvatar(title: String) {
 
 /** Someone in the picked strip: their face with a small ✕, and their first name. */
 @Composable
-private fun PickedChip(candidate: GroupCandidate, onRemove: () -> Unit, modifier: Modifier = Modifier) {
+private fun PickedChip(candidate: GroupCandidate, enabled: Boolean, onRemove: () -> Unit, modifier: Modifier = Modifier) {
     val label = stringResource(R.string.group_unpick, candidate.name)
     Column(
         modifier = modifier
             .width(60.dp)
             .clip(MaterialTheme.shapes.medium)
-            .clickable(onClickLabel = label, onClick = onRemove)
+            .clickable(enabled = enabled, onClickLabel = label, onClick = onRemove)
             .semantics(mergeDescendants = true) { contentDescription = label },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

@@ -11,11 +11,15 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -56,14 +60,53 @@ class NewGroupViewModelTest {
 
     @Test
     fun `candidates are null until the contacts have loaded`() {
+        val contacts = MutableSharedFlow<List<Contact>>()
+        every { identities.getContacts() } returns contacts
         val vm = viewModel()
+        val collecting = CoroutineScope(Dispatchers.Main).launch { vm.candidates.collect { } }
+
         assertNull(vm.candidates.value)
+        runBlocking { contacts.emit(listOf(contact("u-ebba", "Ebba"))) }
+        assertEquals(listOf("u-ebba"), vm.candidates.value!!.map { it.userId })
+        collecting.cancel()
+    }
+
+    @Test
+    fun `the picks and the name come back after the process is recreated`() {
+        val saved = SavedStateHandle(mapOf("groupId" to "new"))
+        val first = NewGroupViewModel(saved, identities, conversations, groups)
+        val collecting = CoroutineScope(Dispatchers.Main).launch { first.candidates.collect { } }
+        first.toggle("u-ebba")
+        first.toggle("u-axel")
+        first.setTitle("Fika")
+        collecting.cancel()
+
+        val again = NewGroupViewModel(saved, identities, conversations, groups)
+        assertEquals(listOf("u-ebba", "u-axel"), again.selected.value.toList())
+        assertEquals("Fika", again.title.value)
+    }
+
+    @Test
+    fun `picks don't change while the group is being made`() {
+        val gate = CompletableDeferred<String>()
+        coEvery { groups.createGroup(any(), any()) } coAnswers { gate.await() }
+        val vm = viewModel()
+        val collecting = CoroutineScope(Dispatchers.Main).launch { vm.candidates.collect { } }
+        vm.toggle("u-ebba")
+        vm.setTitle("Fika")
+        vm.create { }
+
+        vm.toggle("u-ebba")
+        vm.toggle("u-axel")
+        assertEquals(setOf("u-ebba"), vm.selected.value)
+        gate.complete("g-1")
+        collecting.cancel()
     }
 
     @Test
     fun `someone blocked after being picked is not put in the group`() {
         val vm = viewModel()
-        val collecting = kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch { vm.candidates.collect { } }
+        val collecting = CoroutineScope(Dispatchers.Main).launch { vm.candidates.collect { } }
         vm.toggle("u-axel")
         vm.toggle("u-ebba")
         vm.setTitle("Fika")
