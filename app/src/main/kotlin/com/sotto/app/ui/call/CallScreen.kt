@@ -135,6 +135,11 @@ fun CallScreen(
 ) {
     val context = LocalContext.current
     val callState by viewModel.callState.collectAsState()
+    // The call as last seen, shown once it's gone: CallManager forgets an ended call 2 s after
+    // it ends, while this screen may still be on its way out (it closes after 1.5 s, and the
+    // closing animation can run past 2 s on a slow phone). The name turned to "Unknown" then.
+    var lastCall by remember { mutableStateOf(callState) }
+    LaunchedEffect(callState) { if (callState != null) lastCall = callState }
     val callError by viewModel.callError.collectAsState()
     val encryptionInfo by viewModel.encryptionInfo.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -233,7 +238,7 @@ fun CallScreen(
     }
 
     CallContent(
-        callState = callState,
+        callState = callState ?: lastCall,
         encryptionInfo = encryptionInfo,
         snackbarHostState = snackbarHostState,
         onAccept = {
