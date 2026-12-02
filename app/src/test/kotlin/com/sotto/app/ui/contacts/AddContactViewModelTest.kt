@@ -16,6 +16,7 @@ import io.mockk.just
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -46,8 +47,19 @@ class AddContactViewModelTest {
         coEvery { identities.getMyName() } returns "Me"
     }
 
+    /** The view models a test made: see [tearDown]. */
+    private val made = mutableListOf<AddContactViewModel>()
+
     @After
-    fun tearDown() = Dispatchers.resetMain()
+    fun tearDown() {
+        // Each view model reads the user's in-person code on a real IO thread as it starts, and
+        // comes back to Main with it. Coming back after resetMain failed, and the exception
+        // surfaced in whichever test ran next (seen in CI). Wait for it before resetting Main.
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.withTimeout(5_000) { made.forEach { vm -> vm.myCode.first { it != null } } }
+        }
+        Dispatchers.resetMain()
+    }
 
     private val verifier = mockk<com.sotto.app.crypto.InPersonVerifier>()
     private val myCode = com.sotto.app.crypto.InPersonCode("aaaaaaaaaaaaaaaa", ByteArray(32) { 1 })
@@ -63,7 +75,7 @@ class AddContactViewModelTest {
 
     private fun viewModel(): AddContactViewModel {
         every { verifier.myCode() } returns myCode
-        return AddContactViewModel(addContact, conversations, identities, sendMyName, verifier)
+        return AddContactViewModel(addContact, conversations, identities, sendMyName, verifier).also { made += it }
     }
 
     @Test
