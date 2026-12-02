@@ -185,4 +185,61 @@ class NewGroupViewModelTest {
         gate.complete(Unit)
         collecting.cancel()
     }
+
+    private fun members(count: Int) = List(count) { n -> mockk<com.sotto.app.domain.model.GroupMember> { every { userId } returns "u-member-$n" } }
+
+    @Test
+    fun `a new group can have everyone but the user picked`() {
+        assertEquals(MAX_PICKS, viewModel().room.value)
+    }
+
+    @Test
+    fun `adding members counts the people already in the group`() {
+        // The user and 30 others: room for one more.
+        every { groups.observeMembers("g-1") } returns MutableStateFlow(members(com.sotto.app.group.GroupRoster.MAX_MEMBERS - 1))
+        val vm = NewGroupViewModel(SavedStateHandle(mapOf("groupId" to "g-1")), identities, conversations, groups)
+        val collecting = CoroutineScope(Dispatchers.Main).launch { vm.candidates.collect { } }
+
+        assertEquals(1, vm.room.value)
+        vm.toggle("u-axel")
+        vm.toggle("u-ebba")
+        assertEquals(setOf("u-axel"), vm.selected.value)
+        // Taking one out makes room again.
+        vm.toggle("u-axel")
+        vm.toggle("u-ebba")
+        assertEquals(setOf("u-ebba"), vm.selected.value)
+        collecting.cancel()
+    }
+
+    @Test
+    fun `a full group has no room`() {
+        every { groups.observeMembers("g-1") } returns MutableStateFlow(members(com.sotto.app.group.GroupRoster.MAX_MEMBERS))
+        val vm = NewGroupViewModel(SavedStateHandle(mapOf("groupId" to "g-1")), identities, conversations, groups)
+        val collecting = CoroutineScope(Dispatchers.Main).launch { vm.candidates.collect { } }
+
+        assertEquals(0, vm.room.value)
+        vm.toggle("u-axel")
+        assertEquals(emptySet<String>(), vm.selected.value)
+        collecting.cancel()
+    }
+
+    @Test
+    fun `the room stays as it was while the invite is made`() {
+        val joined = MutableStateFlow(members(3))
+        every { groups.observeMembers("g-1") } returns joined
+        val gate = CompletableDeferred<Unit>()
+        coEvery { groups.invite("g-1", listOf("u-ebba")) } coAnswers {
+            // The repository records them as members before the relay has answered.
+            joined.value = members(4)
+            gate.await()
+        }
+        val vm = NewGroupViewModel(SavedStateHandle(mapOf("groupId" to "g-1")), identities, conversations, groups)
+        val collecting = CoroutineScope(Dispatchers.Main).launch { vm.candidates.collect { } }
+        vm.toggle("u-ebba")
+        vm.create { }
+
+        assertEquals(com.sotto.app.group.GroupRoster.MAX_MEMBERS - 3, vm.room.value)
+        gate.complete(Unit)
+        collecting.cancel()
+    }
 }

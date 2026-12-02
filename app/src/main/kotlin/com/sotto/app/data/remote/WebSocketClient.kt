@@ -301,7 +301,11 @@ class WebSocketClient @Inject constructor(
                 put("token", token)
             }.toString())
 
-            val authResponse = (incoming.receive() as? Frame.Text)?.readText()
+            // The relay answers the sign-in at once. Without an answer the session would wait
+            // for good (nothing pings it before the sign-in): a failed try instead, retried.
+            val answer = kotlinx.coroutines.withTimeoutOrNull(PONG_TIMEOUT_MS) { incoming.receive() }
+                ?: throw java.io.IOException("No answer to the sign-in")
+            val authResponse = (answer as? Frame.Text)?.readText()
             val authMsg = json.parseToJsonElement(authResponse ?: "{}").jsonObject
             if (authMsg["type"]?.jsonPrimitive?.content != "auth_ok") {
                 if (BuildConfig.DEBUG) Log.w(TAG, "WebSocket auth failed")
