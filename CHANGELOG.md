@@ -5,6 +5,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 ## Unreleased
 
 - **Call tones, like in a phone call** — Calling someone used to be silent until they answered. Now, while the call is on its way, a soft tone repeats every two seconds; once the other phone rings, you hear a ringback, two rings and a pause. Both phones hear two short notes going up when the call connects and the same notes going down when it ends. When the other person declines, or is in another call, you hear three short beeps. The tones play in the earpiece, or wherever the call's sound goes (the speaker, a headset), at the call volume; the other person doesn't hear them. Sotto made them itself, so they need no sound files. A call that only rang on your phone, or that you declined, stays quiet when it ends. Since the call's sound starts when you call, music on the phone now pauses then, not when the other person answers. The sounds you chose in Settings (message, group, call ringtone) stay as they are: an incoming call rings with your ringtone, as before.
+- **The call screen keeps the name as it closes** — After a call ended, the other person's name could turn to "Unknown" for a moment just before the call screen closed: the call was already forgotten while the screen was still on its way out, as on slower phones. It now shows the call as it last was until it's gone.
 
 ## 0.7.37 — 2026-12-02
 
