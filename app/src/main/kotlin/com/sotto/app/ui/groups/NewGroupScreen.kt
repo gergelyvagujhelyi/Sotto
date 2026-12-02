@@ -110,6 +110,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -117,7 +118,7 @@ import javax.inject.Inject
 /** Someone who can be added to a group: an accepted contact, not blocked. */
 data class GroupCandidate(val userId: String, val name: String, val trust: ContactTrust)
 
-/** How many people the user can pick: a group holds [GroupRoster.MAX_MEMBERS], the user included. */
+/** How many people the user can pick for a new group: it holds [GroupRoster.MAX_MEMBERS], the user included. */
 const val MAX_PICKS = GroupRoster.MAX_MEMBERS - 1
 
 /** The two steps of a new group: who's in it, then its name. Adding members has only the first. */
@@ -166,6 +167,21 @@ class NewGroupViewModel @Inject constructor(
     }.combine(held) { list, held -> held ?: list }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    /** [room] as it was when the invite started being made, like [held]; null otherwise. */
+    private val heldRoom = MutableStateFlow<Int?>(null)
+
+    /**
+     * How many more people fit: [MAX_PICKS] for a new group; for one that exists, what its
+     * roster leaves of [GroupRoster.MAX_MEMBERS] (the user and anyone who left are on it too,
+     * as the invite counts them). Nothing fits until the members have loaded. Watched for as
+     * long as the screen lives, not only while it's drawn: [toggle] reads it.
+     */
+    val room: StateFlow<Int> = (
+        if (groupId != null) groups.observeMembers(groupId).map { (GroupRoster.MAX_MEMBERS - it.size).coerceIn(0, MAX_PICKS) }
+        else kotlinx.coroutines.flow.flowOf(MAX_PICKS)
+        ).combine(heldRoom) { room, held -> held ?: room }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, if (groupId != null) 0 else MAX_PICKS)
+
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
 
@@ -205,7 +221,7 @@ class NewGroupViewModel @Inject constructor(
         // The invite or group under way goes to who was picked when it started.
         if (_busy.value) return
         val now = stillPicked()
-        _selected.value = if (userId in now) now - userId else if (now.size < MAX_PICKS) now + userId else now
+        _selected.value = if (userId in now) now - userId else if (now.size < room.value) now + userId else now
         savedStateHandle[KEY_PICKED] = ArrayList(_selected.value)
         // An error was about the picks before.
         _error.value = null
@@ -220,8 +236,10 @@ class NewGroupViewModel @Inject constructor(
     fun create(onDone: (String) -> Unit) {
         if (_busy.value) return
         val picked = stillPicked().toList()
-        if (picked.isEmpty()) return
+        // More than fit (see the screen's button) would only fail at the relay's member check.
+        if (picked.isEmpty() || picked.size > room.value) return
         held.value = candidates.value
+        heldRoom.value = room.value
         _busy.value = true
         _error.value = null
         viewModelScope.launch {
@@ -239,6 +257,7 @@ class NewGroupViewModel @Inject constructor(
                 // Back to the list as it is. (After it worked the screen is leaving: the list
                 // stays held, so it doesn't change under the closing screen.)
                 held.value = null
+                heldRoom.value = null
             } finally {
                 _busy.value = false
             }
@@ -258,6 +277,7 @@ fun NewGroupScreen(
     val selected by viewModel.selected.collectAsState()
     val busy by viewModel.busy.collectAsState()
     val error by viewModel.error.collectAsState()
+    val room by viewModel.room.collectAsState()
     NewGroupContent(
         adding = viewModel.groupId != null,
         candidates = candidates,
@@ -271,6 +291,7 @@ fun NewGroupScreen(
         error = error?.asString(),
         onBack = onBack,
         onCreate = { viewModel.create(onCreated) },
+        maxPicks = room,
     )
 }
 
@@ -295,6 +316,8 @@ fun NewGroupContent(
     error: String?,
     onBack: () -> Unit,
     onCreate: () -> Unit,
+    /** How many can be picked: fewer when adding to a group that has members already. */
+    maxPicks: Int = MAX_PICKS,
     startOnName: Boolean = false,
 ) {
     var step by rememberSaveable { mutableStateOf(if (startOnName && !adding) GroupStep.NAME else GroupStep.PICK) }
@@ -321,7 +344,7 @@ fun NewGroupContent(
                                 text = when {
                                     step == GroupStep.NAME -> stringResource(R.string.group_name_step)
                                     picked.isEmpty() -> stringResource(R.string.group_pick_who)
-                                    else -> pluralStringResource(R.plurals.group_picked_of, picked.size, picked.size, MAX_PICKS)
+                                    else -> pluralStringResource(R.plurals.group_picked_of, picked.size, picked.size, maxPicks)
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -336,9 +359,11 @@ fun NewGroupContent(
                 )
             },
             floatingActionButton = {
-                // Step one moves on with the FAB once someone is picked (adding members invites).
+                // Step one moves on with the FAB once someone is picked (adding members invites),
+                // and as long as they fit: picks restored after Android ended Sotto, or a group
+                // that grew meanwhile, can be more than that ("5 of 3 picked": take some out).
                 AnimatedVisibility(
-                    visible = step == GroupStep.PICK && picked.isNotEmpty(),
+                    visible = step == GroupStep.PICK && picked.isNotEmpty() && picked.size <= maxPicks,
                     enter = scaleIn() + fadeIn(),
                     exit = scaleOut() + fadeOut(),
                 ) {
@@ -383,6 +408,7 @@ fun NewGroupContent(
                         onQueryChange = onQueryChange,
                         selected = selected,
                         onToggle = onToggle,
+                        maxPicks = maxPicks,
                         busy = busy,
                         error = if (adding) error else null,
                     )
@@ -408,6 +434,7 @@ private fun PickStep(
     onQueryChange: (String) -> Unit,
     selected: Set<String>,
     onToggle: (String) -> Unit,
+    maxPicks: Int,
     /** An invite is under way: the picks stay as they are. */
     busy: Boolean,
     error: String?,
@@ -427,7 +454,7 @@ private fun PickStep(
         if (q.isEmpty()) candidates else candidates.filter { it.name.contains(q, ignoreCase = true) }
     }
     // Counts only who can still be added, like the strip and the view model do.
-    val full = picked.size >= MAX_PICKS
+    val full = picked.size >= maxPicks
     // A new search (or a cleared one) starts from the top: the list would otherwise keep the
     // row it showed first, hiding everyone above it once the search is cleared.
     val listState = rememberLazyListState()
