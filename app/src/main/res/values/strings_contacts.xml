@@ -11,6 +11,9 @@
 
     <!-- New chat -->
     <string name="contacts_new_chat_title">New chat</string>
+    <string name="contacts_new_group_subtitle">Chat with up to %1$d of your contacts at once.</string>
+    <string name="contacts_search_hint">Search contacts</string>
+    <string name="contacts_no_match">No contact matches “%1$s”</string>
     <string name="contacts_add_someone">Add someone</string>
     <string name="contacts_way_tap_title">Tap phones</string>
     <string name="contacts_way_tap_subtitle">Both open New chat and hold the phones back to back.</string>

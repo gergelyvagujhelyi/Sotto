@@ -3,6 +3,7 @@ package com.sotto.app.ui.contacts
 import android.app.Activity
 import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,13 +21,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Nfc
@@ -34,6 +39,7 @@ import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -57,6 +63,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -108,6 +115,8 @@ fun AddContactScreen(
     /** Their request came in while our code was on screen: open Scan to answer it. */
     scanBackRequest: Boolean = false,
     onScanBackRequestHandled: () -> Unit = {},
+    /** Starts a group instead (its own two-step screen). */
+    onNewGroup: () -> Unit = {},
     viewModel: AddContactViewModel = hiltViewModel(),
 ) {
     val shareCodeInput by viewModel.shareCodeInput.collectAsState()
@@ -116,6 +125,7 @@ fun AddContactScreen(
     val contacts by viewModel.contacts.collectAsState()
     val hasMyName by viewModel.hasMyName.collectAsState()
     val myCode by viewModel.myCode.collectAsState()
+    val query by viewModel.query.collectAsState()
     // Two phones held together here add each other, verified in person.
     com.sotto.app.nfc.InPersonNfcEffect(myCode)
     // The QR code exchange (Scan | My code), on this screen; null shows the list.
@@ -203,6 +213,7 @@ fun AddContactScreen(
         val code = prefilledShareCode ?: return@LaunchedEffect
         onPrefilledShareCodeHandled()
         viewModel.updateShareCode(code)
+        viewModel.setQuery("")
     }
 
     qrTab?.let { tab ->
@@ -238,6 +249,9 @@ fun AddContactScreen(
         showNameHint = !hasMyName,
         onRemoveContact = { viewModel.removeContact(it.userId) },
         onOpenChat = viewModel::openChat,
+        onNewGroup = onNewGroup,
+        query = query,
+        onQueryChange = viewModel::setQuery,
     )
 }
 
@@ -256,7 +270,18 @@ fun AddContactContent(
     onRemoveContact: (Contact) -> Unit = {},
     /** Opens the chat with someone already added. */
     onOpenChat: (Contact) -> Unit = {},
+    /** Null: no "New group" row (design previews that leave it out). */
+    onNewGroup: (() -> Unit)? = null,
+    /** Filters the contacts; while it holds text only the matches show. */
+    query: String = "",
+    onQueryChange: (String) -> Unit = {},
 ) {
+    // Only while the field is there to clear it (removing the last contact takes it away).
+    val searching = contacts.isNotEmpty() && query.isNotBlank()
+    val shownContacts = remember(contacts, query) {
+        val q = query.trim()
+        if (q.isEmpty()) contacts else contacts.filter { it.displayName.contains(q, ignoreCase = true) }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     var removing by remember { mutableStateOf<Contact?>(null) }
     val nfcContext = LocalContext.current
@@ -278,7 +303,13 @@ fun AddContactContent(
     // still close it afterwards.
     var entering by rememberSaveable { mutableStateOf(false) }
     val hasCode = shareCodeInput.isNotBlank()
-    LaunchedEffect(hasCode) { if (hasCode) entering = true }
+    // Only when a code arrives, not again for one already there when the screen is recreated
+    // (a rotation), which would reopen a field the user closed.
+    var hadCode by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(hasCode) {
+        if (hasCode && !hadCode) entering = true
+        hadCode = hasCode
+    }
     val canSubmit = shareCodeInput.isNotBlank() && state !is AddContactState.Loading
     // Gives the bar its solid colour once content scrolls under it.
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
@@ -320,8 +351,22 @@ fun AddContactContent(
                     bottom = padding.calculateBottomPadding() + 24.dp,
                 ),
             ) {
+                // Search first, once there's someone to find. The item is always there: the
+                // contacts load just after the screen opens, and an item added above the first
+                // one shown then would open scrolled past it, the field under the top bar.
+                item(key = "search") {
+                    if (contacts.isNotEmpty()) {
+                        ContactSearchField(query, onQueryChange = onQueryChange)
+                    }
+                }
+                // A group is the other way to start a chat: one entry point for both.
+                if (onNewGroup != null && !searching) {
+                    item(key = "new_group") {
+                        NewGroupRow(onClick = onNewGroup, modifier = Modifier.padding(top = 12.dp))
+                    }
+                }
                 // How to add someone: the two in-person ways first, since only they verify.
-                item(key = "ways") {
+                if (!searching) item(key = "ways") {
                     SectionLabel(stringResource(R.string.contacts_add_someone), Modifier.padding(start = 4.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         val busy = state is AddContactState.Loading
@@ -406,14 +451,24 @@ fun AddContactContent(
                 }
 
                 // People already added: tap to open the chat.
-                if (contacts.isNotEmpty()) {
+                if (searching && shownContacts.isEmpty()) {
+                    item(key = "no_match") {
+                        Text(
+                            stringResource(R.string.contacts_no_match, query.trim()),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 20.dp),
+                        )
+                    }
+                }
+                if (shownContacts.isNotEmpty()) {
                     item(key = "contacts_header") {
                         SectionLabel(
                             stringResource(R.string.contacts_your_contacts),
-                            Modifier.padding(start = 4.dp, top = 16.dp),
+                            Modifier.padding(start = 4.dp, top = if (searching) 4.dp else 16.dp),
                             trailing = {
                                 Text(
-                                    contacts.size.toString(),
+                                    shownContacts.size.toString(),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -422,18 +477,18 @@ fun AddContactContent(
                     }
                     // Namespaced: user ids come from the relay, and one equal to a fixed
                     // key above would crash the list (duplicate key) on every open.
-                    itemsIndexed(contacts, key = { _, contact -> "contact:${contact.userId}" }) { index, contact ->
+                    itemsIndexed(shownContacts, key = { _, contact -> "contact:${contact.userId}" }) { index, contact ->
                         ContactRow(
                             contact,
                             first = index == 0,
-                            last = index == contacts.lastIndex,
+                            last = index == shownContacts.lastIndex,
                             onOpen = { onOpenChat(contact) },
                             onRemove = { removing = contact },
                         )
                     }
                 }
 
-                item(key = "my_code") {
+                if (!searching) item(key = "my_code") {
                     Spacer(Modifier.height(16.dp))
                     MyShareCodeCard(myShareCode, snackbarHostState, showNameHint)
                 }
@@ -663,6 +718,72 @@ private fun ContactRow(contact: Contact, first: Boolean, last: Boolean, onOpen: 
                     )
                 }
             }
+        }
+    }
+}
+
+/** Filters the contact list by name. */
+@Composable
+private fun ContactSearchField(query: String, onQueryChange: (String) -> Unit) {
+    AuroraTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        placeholder = stringResource(R.string.contacts_search_hint),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        minHeight = 48.dp,
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+        trailing = {
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.common_clear))
+                }
+            } else {
+                Icon(
+                    Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 16.dp),
+                )
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+/** "New group": a gradient disc with the group mark, its own card above the ways to add someone. */
+@Composable
+private fun NewGroupRow(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    GlassCard(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(26.dp),
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(Aurora.colors.brand)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Groups, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.group_new), style = MaterialTheme.typography.titleSmall)
+                Text(
+                    stringResource(R.string.contacts_new_group_subtitle, com.sotto.app.ui.groups.MAX_PICKS),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

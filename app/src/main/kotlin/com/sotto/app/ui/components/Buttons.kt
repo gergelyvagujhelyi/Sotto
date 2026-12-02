@@ -197,6 +197,8 @@ fun GradientFab(
     expanded: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Shows a spinner in place of the icon (the action is under way). */
+    loading: Boolean = false,
 ) {
     val aurora = Aurora.colors
     val shape = RoundedCornerShape(22.dp)
@@ -215,12 +217,20 @@ fun GradientFab(
             .padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = if (expanded) null else text,
-            tint = Color.White,
-            modifier = Modifier.size(24.dp),
-        )
+        if (loading) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(24.dp),
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = if (expanded) null else text,
+                tint = Color.White,
+                modifier = Modifier.size(24.dp),
+            )
+        }
         AnimatedVisibility(
             visible = expanded,
             enter = fadeIn() + expandHorizontally(),

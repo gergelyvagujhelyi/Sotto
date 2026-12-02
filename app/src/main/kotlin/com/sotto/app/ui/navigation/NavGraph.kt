@@ -164,7 +164,6 @@ fun ChatNavGraph(
                     navController.navigate(Routes.chat(conversationId, contactId))
                 },
                 onGroupClick = { groupId -> navController.navigate(Routes.group(groupId)) },
-                onNewGroup = { navController.navigate(Routes.groupPick()) { launchSingleTop = true } },
                 onInvitationClick = { groupId -> navController.navigate(Routes.groupDetails(groupId)) },
                 onAddContact = {
                     navController.navigate(Routes.ADD_CONTACT)
@@ -352,6 +351,7 @@ fun ChatNavGraph(
                 onPrefilledShareCodeHandled = { entry.savedStateHandle[PREFILLED_SHARE_CODE_KEY] = null },
                 scanBackRequest = scanBackRequest,
                 onScanBackRequestHandled = { entry.savedStateHandle[com.sotto.app.ui.contacts.LiveQrWatch.SCAN_BACK_REQUEST_KEY] = false },
+                onNewGroup = { navController.navigate(Routes.groupPick()) { launchSingleTop = true } },
             )
         }
 

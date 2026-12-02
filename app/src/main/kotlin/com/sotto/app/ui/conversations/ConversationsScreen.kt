@@ -20,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -77,7 +76,6 @@ fun ConversationsScreen(
     onAddContact: () -> Unit,
     onSettings: () -> Unit,
     onGroupClick: (groupId: String) -> Unit = {},
-    onNewGroup: () -> Unit = {},
     onInvitationClick: (groupId: String) -> Unit = {},
     viewModel: ConversationsViewModel = hiltViewModel(),
 ) {
@@ -117,7 +115,6 @@ fun ConversationsScreen(
         groups = groups,
         groupInvitations = invitations,
         onGroupClick = onGroupClick,
-        onNewGroup = onNewGroup,
         onInvitationClick = onInvitationClick,
         onAcceptInvitation = viewModel::acceptInvitation,
         onRejectInvitation = viewModel::rejectInvitation,
@@ -159,8 +156,6 @@ fun ConversationsContent(
     groups: List<Group> = emptyList(),
     groupInvitations: List<Group> = emptyList(),
     onGroupClick: (groupId: String) -> Unit = {},
-    /** Null: no "new group" button (design previews). */
-    onNewGroup: (() -> Unit)? = null,
     onInvitationClick: (groupId: String) -> Unit = {},
     onAcceptInvitation: (groupId: String) -> Unit = {},
     onRejectInvitation: (groupId: String) -> Unit = {},
@@ -190,18 +185,14 @@ fun ConversationsContent(
                     title = stringResource(R.string.conversations_title),
                     scrollBehavior = scrollBehavior,
                     actions = {
-                        if (onNewGroup != null) {
-                            GlassIconButton(Icons.Rounded.GroupAdd, contentDescription = stringResource(R.string.group_new), onClick = onNewGroup)
-                            Spacer(Modifier.width(8.dp))
-                        }
                         GlassIconButton(Icons.Rounded.Settings, contentDescription = stringResource(R.string.common_settings), onClick = onSettings)
                         Spacer(Modifier.width(8.dp))
                     },
                 )
             },
             floatingActionButton = {
-                // Always shown: it is the only way to add a contact, and the empty
-                // state may be scrolled or squeezed (landscape, split screen).
+                // Always shown: it is the only way to start a chat or a group and to add a
+                // contact, and the empty state may be scrolled or squeezed (landscape, split screen).
                 GradientFab(
                     text = stringResource(R.string.conversations_new_chat),
                     icon = Icons.Rounded.Edit,

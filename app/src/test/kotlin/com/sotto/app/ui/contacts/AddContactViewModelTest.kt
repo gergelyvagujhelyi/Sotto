@@ -213,4 +213,15 @@ class AddContactViewModelTest {
         back.addInPerson(theirCode, viaQr = true, scannedBack = true)
         assertEquals(false, (back.state.value as AddContactState.Success).swapRoles)
     }
+
+    @Test
+    fun `adding someone that fails clears the contact search, so its error shows`() {
+        val vm = viewModel()
+        vm.setQuery("eb")
+        vm.updateShareCode("not a code")
+        vm.submitShareCode()
+
+        assertTrue(vm.state.value is AddContactState.Error)
+        assertEquals("", vm.query.value)
+    }
 }

@@ -1,24 +1,50 @@
 package com.sotto.app.ui.groups
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -28,13 +54,30 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -54,11 +97,13 @@ import com.sotto.app.ui.components.AuroraTextField
 import com.sotto.app.ui.components.EmptyState
 import com.sotto.app.ui.components.GradientAvatar
 import com.sotto.app.ui.components.GradientButton
+import com.sotto.app.ui.components.GradientFab
 import com.sotto.app.ui.components.SectionLabel
 import com.sotto.app.ui.components.TrustIcon
 import com.sotto.app.ui.components.trustLabel
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.asString
+import com.sotto.app.ui.theme.Aurora
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -72,13 +117,19 @@ import javax.inject.Inject
 /** Someone who can be added to a group: an accepted contact, not blocked. */
 data class GroupCandidate(val userId: String, val name: String, val trust: ContactTrust)
 
+/** How many people the user can pick: a group holds [GroupRoster.MAX_MEMBERS], the user included. */
+const val MAX_PICKS = GroupRoster.MAX_MEMBERS - 1
+
+/** The two steps of a new group: who's in it, then its name. Adding members has only the first. */
+private enum class GroupStep { PICK, NAME }
+
 /**
  * Picks contacts for a new group (with a name), or, with a `groupId`, more members for one the
  * user runs. Only the user's own accepted contacts can be added: the admin vouches for each.
  */
 @HiltViewModel
 class NewGroupViewModel @Inject constructor(
-    savedStateHandle: SavedStateHandle,
+    private val savedStateHandle: SavedStateHandle,
     identityRepository: IdentityRepository,
     conversationRepository: ConversationRepository,
     private val groups: GroupRepository,
@@ -87,7 +138,20 @@ class NewGroupViewModel @Inject constructor(
     /** Adding to this group, or null for a new one. */
     val groupId: String? = savedStateHandle.get<String>("groupId")?.takeIf { it.isNotBlank() && it != "new" }
 
-    val candidates: StateFlow<List<GroupCandidate>> = combine(
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    /** The list as it was when the group or invite started being made; null otherwise. */
+    private val held = MutableStateFlow<List<GroupCandidate>?>(null)
+
+    /**
+     * Null until the contacts have loaded (so "no contacts" doesn't flash up first). [held]
+     * while the group or invite is being made: the people being invited count as members from
+     * the start, and would otherwise drop out of the list (and the Invite button with them)
+     * before it's done. Kept here rather than in the flow, which starts over when the screen
+     * stops watching it for a while (the user away in another app).
+     */
+    val candidates: StateFlow<List<GroupCandidate>?> = combine(
         identityRepository.getContacts(),
         conversationRepository.getConversations(),
         conversationRepository.getBlockedUsers(),
@@ -99,34 +163,65 @@ class NewGroupViewModel @Inject constructor(
         contacts.filter { it.userId in accepted && it.userId !in blockedIds && it.userId !in inGroup }
             .map { GroupCandidate(it.userId, it.displayName, it.trust) }
             .sortedBy { it.name.lowercase() }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.combine(held) { list, held -> held ?: list }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    private val _title = MutableStateFlow("")
+    private val _query = MutableStateFlow("")
+    val query: StateFlow<String> = _query.asStateFlow()
+
+    fun setQuery(value: String) {
+        _query.value = value
+    }
+
+    // The name and the picks outlive the process (the step the screen is on does too): kept in
+    // the saved state, so Android ending Sotto in the background doesn't empty the naming step.
+    private val _title = MutableStateFlow(savedStateHandle.get<String>(KEY_TITLE).orEmpty())
     val title: StateFlow<String> = _title.asStateFlow()
 
-    private val _selected = MutableStateFlow<Set<String>>(emptySet())
+    private val _selected = MutableStateFlow<Set<String>>(
+        savedStateHandle.get<ArrayList<String>>(KEY_PICKED)?.toCollection(LinkedHashSet()) ?: emptySet(),
+    )
     val selected: StateFlow<Set<String>> = _selected.asStateFlow()
-
-    private val _busy = MutableStateFlow(false)
-    val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     private val _error = MutableStateFlow<UiText?>(null)
     val error: StateFlow<UiText?> = _error.asStateFlow()
 
     fun setTitle(value: String) {
         _title.value = value.take(GroupRoster.MAX_TITLE)
+        savedStateHandle[KEY_TITLE] = _title.value
     }
 
+    /**
+     * The picks that can still be added, in the order they were picked: someone removed or
+     * blocked since (or added to the group meanwhile) drops out, the way the screen drops them.
+     */
+    private fun stillPicked(): Set<String> {
+        val ids = candidates.value.orEmpty().mapTo(HashSet()) { it.userId }
+        return _selected.value.filterTo(LinkedHashSet()) { it in ids }
+    }
+
+    /** Picks or unpicks someone; the set keeps the order they were picked in (the strip shows it). */
     fun toggle(userId: String) {
-        val now = _selected.value
-        _selected.value = if (userId in now) now - userId else if (now.size < GroupRoster.MAX_MEMBERS - 1) now + userId else now
+        // The invite or group under way goes to who was picked when it started.
+        if (_busy.value) return
+        val now = stillPicked()
+        _selected.value = if (userId in now) now - userId else if (now.size < MAX_PICKS) now + userId else now
+        savedStateHandle[KEY_PICKED] = ArrayList(_selected.value)
+        // An error was about the picks before.
+        _error.value = null
+    }
+
+    private companion object {
+        const val KEY_TITLE = "newGroupTitle"
+        const val KEY_PICKED = "newGroupPicked"
     }
 
     /** Creates the group (or invites to it); [onDone] gets its id. */
     fun create(onDone: (String) -> Unit) {
         if (_busy.value) return
-        val picked = _selected.value.toList()
+        val picked = stillPicked().toList()
         if (picked.isEmpty()) return
+        held.value = candidates.value
         _busy.value = true
         _error.value = null
         viewModelScope.launch {
@@ -139,7 +234,11 @@ class NewGroupViewModel @Inject constructor(
                 }
                 onDone(id)
             } catch (e: Exception) {
-                _error.value = UiText.res(R.string.group_error_create)
+                // Inviting to a group that exists isn't creating one.
+                _error.value = UiText.res(if (groupId != null) R.string.group_error_change else R.string.group_error_create)
+                // Back to the list as it is. (After it worked the screen is leaving: the list
+                // stays held, so it doesn't change under the closing screen.)
+                held.value = null
             } finally {
                 _busy.value = false
             }
@@ -147,7 +246,6 @@ class NewGroupViewModel @Inject constructor(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewGroupScreen(
     onBack: () -> Unit,
@@ -155,11 +253,60 @@ fun NewGroupScreen(
     viewModel: NewGroupViewModel = hiltViewModel(),
 ) {
     val candidates by viewModel.candidates.collectAsState()
+    val query by viewModel.query.collectAsState()
     val title by viewModel.title.collectAsState()
     val selected by viewModel.selected.collectAsState()
     val busy by viewModel.busy.collectAsState()
     val error by viewModel.error.collectAsState()
-    val adding = viewModel.groupId != null
+    NewGroupContent(
+        adding = viewModel.groupId != null,
+        candidates = candidates,
+        query = query,
+        onQueryChange = viewModel::setQuery,
+        selected = selected,
+        onToggle = viewModel::toggle,
+        title = title,
+        onTitleChange = viewModel::setTitle,
+        busy = busy,
+        error = error?.asString(),
+        onBack = onBack,
+        onCreate = { viewModel.create(onCreated) },
+    )
+}
+
+/**
+ * A new group in two steps, like most messengers: pick people (search, a strip of who's
+ * picked so far), then name it. Adding members to a group stops after the first step.
+ * [startOnName] opens on the second step (design previews).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NewGroupContent(
+    adding: Boolean,
+    /** Null while loading. */
+    candidates: List<GroupCandidate>?,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    selected: Set<String>,
+    onToggle: (String) -> Unit,
+    title: String,
+    onTitleChange: (String) -> Unit,
+    busy: Boolean,
+    error: String?,
+    onBack: () -> Unit,
+    onCreate: () -> Unit,
+    startOnName: Boolean = false,
+) {
+    var step by rememberSaveable { mutableStateOf(if (startOnName && !adding) GroupStep.NAME else GroupStep.PICK) }
+    BackHandler(enabled = step == GroupStep.NAME) { step = GroupStep.PICK }
+    // The picked people in the order they were picked; someone who stops being a candidate
+    // (removed or blocked meanwhile) drops out.
+    val byId = remember(candidates) { candidates.orEmpty().associateBy { it.userId } }
+    val picked = remember(selected, byId) { selected.mapNotNull { byId[it] } }
+    // Naming a group nobody is in any more (all removed or blocked meanwhile): back to picking.
+    LaunchedEffect(step, candidates, picked.isEmpty()) {
+        if (step == GroupStep.NAME && candidates != null && picked.isEmpty()) step = GroupStep.PICK
+    }
 
     AuroraBackground(Modifier.fillMaxSize(), style = AuroraStyle.Subtle) {
         Scaffold(
@@ -167,92 +314,425 @@ fun NewGroupScreen(
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                    title = { Text(stringResource(if (adding) R.string.group_add_members else R.string.group_new)) },
+                    title = {
+                        Column {
+                            Text(stringResource(if (adding) R.string.group_add_members else R.string.group_new))
+                            Text(
+                                text = when {
+                                    step == GroupStep.NAME -> stringResource(R.string.group_name_step)
+                                    picked.isEmpty() -> stringResource(R.string.group_pick_who)
+                                    else -> pluralStringResource(R.plurals.group_picked_of, picked.size, picked.size, MAX_PICKS)
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = { if (step == GroupStep.NAME) step = GroupStep.PICK else onBack() }) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.common_back))
                         }
                     },
                 )
             },
-        ) { padding ->
-            Column(
-                Modifier
-                    .padding(padding)
-                    .fillMaxSize()
-                    .imePadding(),
-            ) {
-                if (!adding) {
-                    AuroraTextField(
-                        value = title,
-                        onValueChange = viewModel::setTitle,
-                        placeholder = stringResource(R.string.group_name_hint),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-                Text(
-                    text = stringResource(R.string.group_pick_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                )
-                if (candidates.isEmpty()) {
-                    EmptyState(
-                        icon = Icons.Rounded.Groups,
-                        title = stringResource(R.string.group_no_contacts_title),
-                        subtitle = stringResource(R.string.group_no_contacts_body),
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    SectionLabel(
-                        pluralStringResource(R.plurals.group_selected_count, selected.size, selected.size),
-                    )
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = 16.dp),
-                    ) {
-                        items(candidates, key = { it.userId }) { c ->
-                            CandidateRow(c, checked = c.userId in selected, onToggle = { viewModel.toggle(c.userId) })
-                        }
+            floatingActionButton = {
+                // Step one moves on with the FAB once someone is picked (adding members invites).
+                AnimatedVisibility(
+                    visible = step == GroupStep.PICK && picked.isNotEmpty(),
+                    enter = scaleIn() + fadeIn(),
+                    exit = scaleOut() + fadeOut(),
+                ) {
+                    if (adding) {
+                        GradientFab(
+                            text = stringResource(R.string.group_invite_action),
+                            icon = Icons.Rounded.Check,
+                            expanded = true,
+                            loading = busy,
+                            onClick = { if (!busy) onCreate() },
+                            modifier = Modifier.imePadding(),
+                        )
+                    } else {
+                        GradientFab(
+                            text = stringResource(R.string.group_next),
+                            icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                            expanded = true,
+                            onClick = { step = GroupStep.NAME },
+                            modifier = Modifier.imePadding(),
+                        )
                     }
                 }
-                error?.let {
-                    Text(
-                        it.asString(),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 20.dp),
+            },
+        ) { padding ->
+            AnimatedContent(
+                targetState = step,
+                transitionSpec = {
+                    val forward = targetState == GroupStep.NAME
+                    (slideInHorizontally { if (forward) it / 4 else -it / 4 } + fadeIn()) togetherWith
+                        (slideOutHorizontally { if (forward) -it / 4 else it / 4 } + fadeOut())
+                },
+                label = "groupStep",
+                modifier = Modifier
+                    .padding(padding)
+                    .fillMaxSize(),
+            ) { current ->
+                when (current) {
+                    GroupStep.PICK -> PickStep(
+                        candidates = candidates,
+                        picked = picked,
+                        query = query,
+                        onQueryChange = onQueryChange,
+                        selected = selected,
+                        onToggle = onToggle,
+                        busy = busy,
+                        error = if (adding) error else null,
+                    )
+                    GroupStep.NAME -> NameStep(
+                        title = title,
+                        onTitleChange = onTitleChange,
+                        picked = picked,
+                        busy = busy,
+                        error = error,
+                        onCreate = onCreate,
                     )
                 }
-                GradientButton(
-                    text = stringResource(if (adding) R.string.group_invite_action else R.string.group_create_action),
-                    onClick = { viewModel.create(onCreated) },
-                    enabled = selected.isNotEmpty() && (adding || title.isNotBlank()) && !busy,
-                    loading = busy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp)
-                        .navigationBarsPadding(),
-                )
             }
         }
     }
 }
 
 @Composable
-private fun CandidateRow(candidate: GroupCandidate, checked: Boolean, onToggle: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onToggle)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+private fun PickStep(
+    candidates: List<GroupCandidate>?,
+    picked: List<GroupCandidate>,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    selected: Set<String>,
+    onToggle: (String) -> Unit,
+    /** An invite is under way: the picks stay as they are. */
+    busy: Boolean,
+    error: String?,
+) {
+    // Still loading: nothing yet, rather than "no contacts" for a moment.
+    if (candidates == null) return
+    if (candidates.isEmpty()) {
+        EmptyState(
+            icon = Icons.Rounded.Groups,
+            title = stringResource(R.string.group_no_contacts_title),
+            subtitle = stringResource(R.string.group_no_contacts_body),
+        )
+        return
+    }
+    val shown = remember(candidates, query) {
+        val q = query.trim()
+        if (q.isEmpty()) candidates else candidates.filter { it.name.contains(q, ignoreCase = true) }
+    }
+    // Counts only who can still be added, like the strip and the view model do.
+    val full = picked.size >= MAX_PICKS
+    // A new search (or a cleared one) starts from the top: the list would otherwise keep the
+    // row it showed first, hiding everyone above it once the search is cleared.
+    val listState = rememberLazyListState()
+    LaunchedEffect(query) { listState.scrollToItem(0) }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        // Who's picked so far: tap one to take them out again.
+        AnimatedVisibility(visible = picked.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(picked, key = { "p:${it.userId}" }) { c ->
+                    PickedChip(c, enabled = !busy, onRemove = { onToggle(c.userId) }, modifier = Modifier.animateItem())
+                }
+            }
+        }
+        AuroraTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = stringResource(R.string.contacts_search_hint),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            minHeight = 48.dp,
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            trailing = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.common_clear))
+                    }
+                } else {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(end = 16.dp),
+                    )
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        error?.let {
+            Text(
+                it,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f),
+            // Room for the FAB under the last row.
+            contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp),
+        ) {
+            if (shown.isEmpty()) {
+                item(key = "none") {
+                    Text(
+                        stringResource(R.string.contacts_no_match, query.trim()),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+                    )
+                }
+            }
+            // Namespaced: user ids come from the relay, and one equal to a fixed key here
+            // ("none", "hint") would crash the list (duplicate key).
+            items(shown, key = { "c:${it.userId}" }) { c ->
+                val checked = c.userId in selected
+                CandidateRow(
+                    candidate = c,
+                    checked = checked,
+                    enabled = !busy && (checked || !full),
+                    onToggle = {
+                        onToggle(c.userId)
+                        // Found by searching and picked: back to everyone, for the next one.
+                        if (!checked && query.isNotBlank()) onQueryChange("")
+                    },
+                    modifier = Modifier.animateItem(),
+                )
+            }
+            item(key = "hint") {
+                Text(
+                    text = stringResource(R.string.group_pick_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NameStep(
+    title: String,
+    onTitleChange: (String) -> Unit,
+    picked: List<GroupCandidate>,
+    busy: Boolean,
+    error: String?,
+    onCreate: () -> Unit,
+) {
+    val canCreate = title.isNotBlank() && picked.isNotEmpty() && !busy
+    val focus = remember { FocusRequester() }
+    // The keyboard comes up for the name right away. The field may not be laid out yet on the
+    // first frame (the step is still sliding in, inside a lazy list): try again on the next few.
+    LaunchedEffect(Unit) {
+        repeat(5) {
+            withFrameNanos { }
+            if (runCatching { focus.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .imePadding(),
     ) {
-        GradientAvatar(name = candidate.name, seed = candidate.userId, size = 40.dp)
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            item(key = "name") {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Spacer(Modifier.height(8.dp))
+                    NewGroupAvatar(title)
+                    Spacer(Modifier.height(20.dp))
+                    AuroraTextField(
+                        value = title,
+                        onValueChange = onTitleChange,
+                        placeholder = stringResource(R.string.group_name_hint),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { if (canCreate) onCreate() }),
+                        trailing = {
+                            Text(
+                                "${title.length}/${GroupRoster.MAX_TITLE}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 18.dp),
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focus),
+                    )
+                }
+            }
+            item(key = "members") {
+                SectionLabel(
+                    stringResource(R.string.group_members),
+                    trailing = {
+                        // The user is in it too.
+                        Text(
+                            pluralStringResource(R.plurals.group_member_count, picked.size + 1, picked.size + 1),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                )
+            }
+            item(key = "member-faces") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                ) {
+                    picked.forEach { c -> MemberFace(c) }
+                }
+            }
+            item(key = "hint") {
+                Text(
+                    text = stringResource(R.string.group_pick_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 20.dp),
+                )
+            }
+        }
+        error?.let {
+            Text(
+                it,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 20.dp),
+            )
+        }
+        GradientButton(
+            text = stringResource(R.string.group_create_action),
+            icon = Icons.Rounded.Check,
+            onClick = onCreate,
+            enabled = canCreate,
+            loading = busy,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .navigationBarsPadding(),
+        )
+    }
+}
+
+/**
+ * The new group's mark: its initials once it has a name, the group sign before. In the brand
+ * colours, steady while typing: the list's colours come from the group's id, which it has only
+ * once it's created.
+ */
+@Composable
+private fun NewGroupAvatar(title: String) {
+    val initials = if (title.isBlank()) "" else com.sotto.app.ui.components.initials(title)
+    Box(
+        Modifier
+            .size(96.dp)
+            .clip(CircleShape)
+            .background(Brush.linearGradient(Aurora.colors.brand))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (initials.isEmpty()) {
+            Icon(Icons.Rounded.Groups, contentDescription = null, tint = Color.White, modifier = Modifier.size(44.dp))
+        } else {
+            Text(
+                initials,
+                color = Color.White,
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** Someone in the picked strip: their face with a small ✕, and their first name. */
+@Composable
+private fun PickedChip(candidate: GroupCandidate, enabled: Boolean, onRemove: () -> Unit, modifier: Modifier = Modifier) {
+    val label = stringResource(R.string.group_unpick, candidate.name)
+    Column(
+        modifier = modifier
+            .width(60.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(enabled = enabled, onClickLabel = label, onClick = onRemove)
+            .semantics(mergeDescendants = true) { contentDescription = label },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box {
+            GradientAvatar(name = candidate.name, seed = candidate.userId, size = 52.dp)
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(12.dp))
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            candidate.name.trim().substringBefore(' '),
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** A member on the naming step: face and first name, nothing to tap. */
+@Composable
+private fun MemberFace(candidate: GroupCandidate) {
+    Column(Modifier.width(60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        GradientAvatar(name = candidate.name, seed = candidate.userId, size = 48.dp)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            candidate.name.trim().substringBefore(' '),
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun CandidateRow(
+    candidate: GroupCandidate,
+    checked: Boolean,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .clip(MaterialTheme.shapes.large)
+            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = { onToggle() })
+            .alpha(if (enabled) 1f else 0.45f)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        GradientAvatar(name = candidate.name, seed = candidate.userId, size = 44.dp)
         Column(Modifier.weight(1f)) {
             Text(candidate.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -265,7 +745,32 @@ private fun CandidateRow(candidate: GroupCandidate, checked: Boolean, onToggle: 
                 )
             }
         }
-        Checkbox(checked = checked, onCheckedChange = { onToggle() })
-        Spacer(Modifier.size(4.dp))
+        PickMark(checked)
+    }
+}
+
+/** A round mark: an empty ring, or filled with the brand gradient and a tick once picked. */
+@Composable
+private fun PickMark(checked: Boolean) {
+    val scale by animateFloatAsState(if (checked) 1f else 0f, label = "pickMark")
+    Box(
+        Modifier
+            .size(26.dp)
+            .border(1.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(26.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(CircleShape)
+                .background(Brush.linearGradient(Aurora.colors.brand)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+        }
     }
 }
