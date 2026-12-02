@@ -40,7 +40,8 @@ import java.util.concurrent.TimeUnit
  *
  * A fetch that fails at once (no route, a refused connection, a network that's switching) is
  * tried again in the same run, 2 and 3 s later ([QUICK_RETRY_DELAYS_MS]), while the run is young
- * ([QUICK_TRY_WINDOW_MS]). A try that timed out (30 s for a page of messages) isn't followed by
+ * ([QUICK_TRY_WINDOW_MS]); a try includes the HTTP client's own quick retries, so on a test phone
+ * with the relay refused it was 2 tries in 12 s. A try that timed out (30 s for a page of messages) isn't followed by
  * another: the run ends rather than keep this queue, and Android's quota of urgent work, for
  * another 30 s.
  *
