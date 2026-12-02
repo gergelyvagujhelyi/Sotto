@@ -110,6 +110,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -138,7 +140,15 @@ class NewGroupViewModel @Inject constructor(
     /** Adding to this group, or null for a new one. */
     val groupId: String? = savedStateHandle.get<String>("groupId")?.takeIf { it.isNotBlank() && it != "new" }
 
-    /** Null until the contacts have loaded (so "no contacts" doesn't flash up first). */
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    /**
+     * Null until the contacts have loaded (so "no contacts" doesn't flash up first). Held as it
+     * was while the group or invite is being made: the people being invited count as members
+     * from the start, and would otherwise drop out of the list (and the Invite button with them)
+     * before it's done.
+     */
     val candidates: StateFlow<List<GroupCandidate>?> = combine(
         identityRepository.getContacts(),
         conversationRepository.getConversations(),
@@ -151,7 +161,12 @@ class NewGroupViewModel @Inject constructor(
         contacts.filter { it.userId in accepted && it.userId !in blockedIds && it.userId !in inGroup }
             .map { GroupCandidate(it.userId, it.displayName, it.trust) }
             .sortedBy { it.name.lowercase() }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    }.combine(_busy) { list, busy -> list to busy }
+        .scan<Pair<List<GroupCandidate>, Boolean>, List<GroupCandidate>?>(null) { shown, (list, busy) ->
+            if (busy && shown != null) shown else list
+        }
+        .drop(1)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
@@ -169,9 +184,6 @@ class NewGroupViewModel @Inject constructor(
         savedStateHandle.get<ArrayList<String>>(KEY_PICKED)?.toCollection(LinkedHashSet()) ?: emptySet(),
     )
     val selected: StateFlow<Set<String>> = _selected.asStateFlow()
-
-    private val _busy = MutableStateFlow(false)
-    val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     private val _error = MutableStateFlow<UiText?>(null)
     val error: StateFlow<UiText?> = _error.asStateFlow()

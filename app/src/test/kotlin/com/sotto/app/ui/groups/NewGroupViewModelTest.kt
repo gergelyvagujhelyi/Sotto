@@ -121,4 +121,25 @@ class NewGroupViewModelTest {
         coVerify(exactly = 1) { groups.createGroup("Fika", listOf("u-ebba")) }
         collecting.cancel()
     }
+
+    @Test
+    fun `while inviting, the people being invited stay in the list`() {
+        val members = MutableStateFlow<List<com.sotto.app.domain.model.GroupMember>>(emptyList())
+        every { groups.observeMembers("g-1") } returns members
+        val gate = CompletableDeferred<Unit>()
+        coEvery { groups.invite("g-1", listOf("u-ebba")) } coAnswers {
+            // The repository records them as members before the relay has answered.
+            members.value = listOf(mockk { every { userId } returns "u-ebba" })
+            gate.await()
+        }
+        val vm = NewGroupViewModel(SavedStateHandle(mapOf("groupId" to "g-1")), identities, conversations, groups)
+        val collecting = CoroutineScope(Dispatchers.Main).launch { vm.candidates.collect { } }
+        vm.toggle("u-ebba")
+        vm.create { }
+
+        assertEquals(listOf("u-axel", "u-ebba"), vm.candidates.value!!.map { it.userId })
+        gate.complete(Unit)
+        assertEquals(listOf("u-axel"), vm.candidates.value!!.map { it.userId })
+        collecting.cancel()
+    }
 }
