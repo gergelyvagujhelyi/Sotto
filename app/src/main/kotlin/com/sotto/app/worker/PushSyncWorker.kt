@@ -45,6 +45,10 @@ import java.util.concurrent.TimeUnit
  * If the tries fail, the retries go to a job of their own ([RETRY_WORK_NAME]), backing off from
  * 10 s. They used to wait in this job's queue, from 30 s doubling, and every later push's fetch
  * was queued behind them: messages could wait minutes though their pushes came at once.
+ *
+ * Nothing cancels a retry: one whose messages a later fetch brought in finds nothing waiting, at
+ * the cost of one request. Cancelling it while it fetched stopped it before its confirmation,
+ * so the relay sent those messages again, and dropped any fetch asked for meanwhile.
  */
 @HiltWorker
 class PushSyncWorker @AssistedInject constructor(
@@ -66,19 +70,18 @@ class PushSyncWorker @AssistedInject constructor(
         }
         return when (afterFetch(isRetry, failed = failure != null, runAttemptCount, MAX_RETRIES)) {
             AfterFetch.DONE -> Result.success()
-            AfterFetch.DONE_CANCEL_RETRIES -> {
-                // Everything that was waiting is in: a retry backing off has nothing left to do. One
-                // that's fetching right now is stopped between two messages, which loses nothing.
-                WorkManager.getInstance(applicationContext).cancelUniqueWork(RETRY_WORK_NAME)
-                Result.success()
-            }
             AfterFetch.HAND_TO_RETRY -> {
                 // This job ends, so the next push's fetch doesn't queue behind the backoff.
                 enqueueRetry(applicationContext)
                 Result.success()
             }
             AfterFetch.RETRY_LATER -> Result.retry()
-            AfterFetch.GIVE_UP -> Result.failure()
+            // Ends as a success, not a failure: a failed job would fail the retries queued after it.
+            // The hourly check, the socket or the next push fetches what's left.
+            AfterFetch.GIVE_UP -> {
+                Log.w(TAG, "Push-triggered fetch: giving up after ${runAttemptCount + 1} retry runs")
+                Result.success()
+            }
         }
     }
 
@@ -153,12 +156,13 @@ class PushSyncWorker @AssistedInject constructor(
         }
 
         /**
-         * Kept when one is already waiting or running: a later failure neither stops a retry that's
-         * fetching nor starts its backoff over. A finished one (gave up) is replaced.
+         * Queued after a retry that's waiting or running, with runs of its own: a later failure
+         * neither stops a retry that's fetching nor is lost when that one gives up. Failures
+         * pile up only while the phone's own network fails (the relay sends the pushes).
          */
         private fun enqueueRetry(context: Context) {
             WorkManager.getInstance(context)
-                .enqueueUniqueWork(RETRY_WORK_NAME, ExistingWorkPolicy.KEEP, retryRequest())
+                .enqueueUniqueWork(RETRY_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, retryRequest())
         }
     }
 }
@@ -195,16 +199,15 @@ internal suspend fun fetchWithQuickRetries(
     return failure
 }
 
-internal enum class AfterFetch { DONE, DONE_CANCEL_RETRIES, HAND_TO_RETRY, RETRY_LATER, GIVE_UP }
+internal enum class AfterFetch { DONE, HAND_TO_RETRY, RETRY_LATER, GIVE_UP }
 
 /**
  * What a fetch job does once its tries are over. A push's job never waits out a backoff in its
- * own queue: it hands a failure to the retry job, and its success makes that job unnecessary.
+ * own queue: it hands a failure to the retry job.
  */
 internal fun afterFetch(isRetry: Boolean, failed: Boolean, runAttemptCount: Int, maxRetries: Int): AfterFetch = when {
-    !isRetry && !failed -> AfterFetch.DONE_CANCEL_RETRIES
-    !isRetry -> AfterFetch.HAND_TO_RETRY
     !failed -> AfterFetch.DONE
+    !isRetry -> AfterFetch.HAND_TO_RETRY
     runAttemptCount < maxRetries -> AfterFetch.RETRY_LATER
     else -> AfterFetch.GIVE_UP
 }

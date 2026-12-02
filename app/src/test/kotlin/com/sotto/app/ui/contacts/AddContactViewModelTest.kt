@@ -55,10 +55,13 @@ class AddContactViewModelTest {
         // Each view model reads the user's in-person code on a real IO thread as it starts, and
         // comes back to Main with it. Coming back after resetMain failed, and the exception
         // surfaced in whichever test ran next (seen in CI). Wait for it before resetting Main.
-        kotlinx.coroutines.runBlocking {
-            kotlinx.coroutines.withTimeout(5_000) { made.forEach { vm -> vm.myCode.first { it != null } } }
+        try {
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeout(5_000) { made.forEach { vm -> vm.myCode.first { it != null } } }
+            }
+        } finally {
+            Dispatchers.resetMain()
         }
-        Dispatchers.resetMain()
     }
 
     private val verifier = mockk<com.sotto.app.crypto.InPersonVerifier>()

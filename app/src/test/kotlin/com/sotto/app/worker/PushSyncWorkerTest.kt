@@ -138,8 +138,8 @@ class PushSyncWorkerTest {
     fun `a push's job never waits out a backoff in its own queue`() {
         // Failed: the retries go to their own job, and this one ends.
         assertEquals(AfterFetch.HAND_TO_RETRY, afterFetch(isRetry = false, failed = true, runAttemptCount = 0, maxRetries = 5))
-        // Worked: a retry still waiting has nothing left to fetch.
-        assertEquals(AfterFetch.DONE_CANCEL_RETRIES, afterFetch(isRetry = false, failed = false, runAttemptCount = 0, maxRetries = 5))
+        // Worked: done. A retry still waiting isn't cancelled (it may be fetching); it finds nothing.
+        assertEquals(AfterFetch.DONE, afterFetch(isRetry = false, failed = false, runAttemptCount = 0, maxRetries = 5))
     }
 
     @Test
