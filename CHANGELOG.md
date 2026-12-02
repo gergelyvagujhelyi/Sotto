@@ -4,8 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
-- **Add members counts who's already in the group** — Adding people to a group let you pick 31 of them whatever its size ("1 of 31 picked" in a group of two), and picking more than fit ended in "That didn't work. Try again." after tapping Invite. It now counts the members already in it ("1 of 30 picked" in a group of two) and stops at the last free place.
-- **A sign-in the relay doesn't answer is tried again** — After opening its connection, Sotto waits for the relay to accept its sign-in, and nothing checks that connection before then. If the answer got lost on the way, it kept waiting: no messages or calls arrived over that connection until something replaced it (Sotto coming on screen, a push, making a call, or a change of network), which in the background with the background connection on could take hours. It now gives up after 20 seconds and connects again; on a test phone that lost the answer on purpose, the next try signed in 2 seconds later.
+- **Add members counts who's already in the group** — Adding people to a group let you pick 31 of them whatever its size ("1 of 31 picked" in a group of two), and picking more than fit ended in "That didn't work. Try again." after tapping Invite. It now counts the members already in it ("1 of 30 picked" in a group of two) and stops at the last free place; Invite shows only while the picks fit.
+- **A sign-in the relay doesn't answer is tried again** — After opening its connection, Sotto waits for the relay to accept its sign-in, and nothing checks that connection before then. If the answer got lost on the way, it kept waiting: no messages or calls arrived over that connection until something replaced it (Sotto coming on screen, a push, making a call, or a change of network), which in the background with the background connection on could take hours. It now gives up after 30 seconds and connects again; on a test phone that lost the answer on purpose, the next try signed in 2 seconds later.
 
 ## 0.7.36 — 2026-12-02
 

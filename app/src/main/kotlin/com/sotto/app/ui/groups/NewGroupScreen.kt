@@ -236,7 +236,8 @@ class NewGroupViewModel @Inject constructor(
     fun create(onDone: (String) -> Unit) {
         if (_busy.value) return
         val picked = stillPicked().toList()
-        if (picked.isEmpty()) return
+        // More than fit (see the screen's button) would only fail at the relay's member check.
+        if (picked.isEmpty() || picked.size > room.value) return
         held.value = candidates.value
         heldRoom.value = room.value
         _busy.value = true
@@ -358,9 +359,11 @@ fun NewGroupContent(
                 )
             },
             floatingActionButton = {
-                // Step one moves on with the FAB once someone is picked (adding members invites).
+                // Step one moves on with the FAB once someone is picked (adding members invites),
+                // and as long as they fit: picks restored after Android ended Sotto, or a group
+                // that grew meanwhile, can be more than that ("5 of 3 picked": take some out).
                 AnimatedVisibility(
-                    visible = step == GroupStep.PICK && picked.isNotEmpty(),
+                    visible = step == GroupStep.PICK && picked.isNotEmpty() && picked.size <= maxPicks,
                     enter = scaleIn() + fadeIn(),
                     exit = scaleOut() + fadeOut(),
                 ) {

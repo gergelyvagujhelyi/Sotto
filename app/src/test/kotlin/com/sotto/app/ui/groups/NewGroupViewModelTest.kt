@@ -242,4 +242,22 @@ class NewGroupViewModelTest {
         gate.complete(Unit)
         collecting.cancel()
     }
+
+    @Test
+    fun `picks that no longer fit are not invited`() {
+        // Two picks kept from before Android ended the app; the group has room for one now.
+        every { groups.observeMembers("g-1") } returns MutableStateFlow(members(com.sotto.app.group.GroupRoster.MAX_MEMBERS - 1))
+        val saved = SavedStateHandle(mapOf("groupId" to "g-1", "newGroupPicked" to arrayListOf("u-axel", "u-ebba")))
+        val vm = NewGroupViewModel(saved, identities, conversations, groups)
+        val collecting = CoroutineScope(Dispatchers.Main).launch { vm.candidates.collect { } }
+
+        vm.create { }
+        coVerify(exactly = 0) { groups.invite(any(), any()) }
+        // Taking one out lets the other go.
+        coEvery { groups.invite("g-1", listOf("u-ebba")) } returns Unit
+        vm.toggle("u-axel")
+        vm.create { }
+        coVerify(exactly = 1) { groups.invite("g-1", listOf("u-ebba")) }
+        collecting.cancel()
+    }
 }

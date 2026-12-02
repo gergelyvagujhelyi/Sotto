@@ -301,9 +301,9 @@ class WebSocketClient @Inject constructor(
                 put("token", token)
             }.toString())
 
-            // The relay answers the sign-in at once. Without an answer the session would wait
-            // for good (nothing pings it before the sign-in): a failed try instead, retried.
-            val answer = kotlinx.coroutines.withTimeoutOrNull(PONG_TIMEOUT_MS) { incoming.receive() }
+            // Without an answer the session would wait for good (nothing pings it before the
+            // sign-in): after SIGN_IN_TIMEOUT_MS it's a failed try instead, retried.
+            val answer = kotlinx.coroutines.withTimeoutOrNull(SIGN_IN_TIMEOUT_MS) { incoming.receive() }
                 ?: throw java.io.IOException("No answer to the sign-in")
             val authResponse = (answer as? Frame.Text)?.readText()
             val authMsg = json.parseToJsonElement(authResponse ?: "{}").jsonObject
@@ -473,6 +473,13 @@ internal const val BACKGROUND_PING_MS = 120_000L
  * long as OkHttp's own pings allowed (they were every 30 s): a slow uplink can take seconds.
  */
 internal const val PONG_TIMEOUT_MS = 20_000L
+
+/**
+ * How long a new socket waits for the relay to accept its sign-in. The relay answers at once,
+ * but the token goes up first, and some mobile uplinks stall for a while: longer than a pong's
+ * wait, so a slow but working network still gets in.
+ */
+internal const val SIGN_IN_TIMEOUT_MS = 30_000L
 
 /** How often to ping: see [ACTIVE_PING_MS] and [BACKGROUND_PING_MS]. */
 internal fun pingIntervalMs(onScreen: Boolean, callActive: Boolean, transferActive: Boolean): Long =
