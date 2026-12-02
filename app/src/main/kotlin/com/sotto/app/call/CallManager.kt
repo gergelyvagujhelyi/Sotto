@@ -347,6 +347,10 @@ class CallManager @Inject constructor(
                 endCall(CallStatus.NO_NETWORK, callId)
                 return@launch
             }
+            // The call's audio from the start, like a phone call: the calling tone and the
+            // ringback play in the earpiece (or wherever the user moves the call).
+            requestAudioFocusIfActive(callId)
+            loopToneIfActive(callId, CallTone.CALLING)
             try {
                 callLink.directOffered = offerDirect(directCallsOn(), isTrustedContact(peerId))
                 callLink.qualityOffered = qualityLevel(highQualityCallsOn())
@@ -606,6 +610,7 @@ class CallManager @Inject constructor(
                             return@launch
                         }
                         callLink.answered = true
+                        callSounds.stopLoop()
                         _callState.value = state.copy(status = CallStatus.CONNECTING)
                         // Answered: the no-answer timeout no longer applies (it would
                         // hang up a call answered just before it fired).
@@ -630,6 +635,7 @@ class CallManager @Inject constructor(
                         }
                         if (state.direction == CallDirection.OUTGOING && state.status == CallStatus.CONNECTING && link?.answered != true) {
                             _callState.value = state.copy(status = CallStatus.RINGING)
+                            loopToneIfActive(state.callId, CallTone.RINGBACK)
                             logDebug("Peer confirmed ringing")
                         }
                         return@launch
@@ -1186,6 +1192,7 @@ class CallManager @Inject constructor(
         link?.cancel()
         link = null
         releaseTones()
+        callSounds.stopLoop()
         val engine = webRtcEngine
         webRtcEngine = null
         _pendingOfferPayload = null
@@ -1211,7 +1218,21 @@ class CallManager @Inject constructor(
             keys.receiveKey.fill(0)
         }
         _callSessionKeys.clear()
-        synchronized(audioLock) { abandonAudioFocus() }
+        // The end tone plays in the call's audio, so the audio is let go once it's done. Not for
+        // a call that gives way to the peer's (record = false): that one rings at once.
+        synchronized(audioLock) {
+            val tone = endTone(status, hadCallAudio = record && audioFocusRequest != null)
+            if (tone == null) {
+                abandonAudioFocus()
+            } else {
+                callSounds.play(tone)
+                val heldBy = focusCallId
+                scope.launch {
+                    kotlinx.coroutines.delay(CallToneSynth.durationMs(tone) + END_TONE_GRACE_MS)
+                    synchronized(audioLock) { if (focusCallId == heldBy) abandonAudioFocus() }
+                }
+            }
+        }
         scope.launch(tdlsDispatcher) { tdlsGuard.restoreAll() }
 
         // Dispose WebRTC resources off the main thread to avoid ANR
@@ -1502,6 +1523,8 @@ class CallManager @Inject constructor(
                     reconnecting = false,
                 )
                 if (firstConnect) {
+                    callSounds.stopLoop()
+                    callSounds.play(CallTone.CONNECTED)
                     scheduleCredentialRenewal(callLink)
                     logAudioRateLater(callLink)
                     watchPeer(callLink)
@@ -2320,11 +2343,35 @@ class CallManager @Inject constructor(
         synchronized(audioLock) {
             val st = _callState.value
             if (endCallGuard.get() || st == null || st.callId != callId || st.status in TERMINAL_STATUSES) return
-            requestAudioFocus()
+            requestAudioFocus(callId)
         }
     }
 
-    private fun requestAudioFocus() {
+    /**
+     * Repeat [tone] while [callId] is the live call. Under [audioLock], like endCall()'s stop, so
+     * a tone can't start after its call ended.
+     */
+    private fun loopToneIfActive(callId: String, tone: CallTone) {
+        synchronized(audioLock) {
+            val st = _callState.value
+            if (endCallGuard.get() || st == null || st.callId != callId || st.status in TERMINAL_STATUSES) return
+            callSounds.startLoop(tone)
+        }
+    }
+
+    /**
+     * The call whose audio is held: the caller takes it when the call starts and again on the
+     * answer (kept as it is), and an ended call keeps it while its end tone plays. A new call
+     * takes it over from that one, fresh.
+     */
+    private var focusCallId: String? = null
+
+    private fun requestAudioFocus(callId: String) {
+        if (audioFocusRequest != null) {
+            if (focusCallId == callId) return
+            abandonAudioFocus()
+        }
+        focusCallId = callId
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         if (audioRouter == null) {
             audioRouter = CallAudioRouter(context) { routes, current ->
@@ -2347,6 +2394,8 @@ class CallManager @Inject constructor(
         audioRouter?.stop()
         audioRouter = null
         audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        audioFocusRequest = null
+        focusCallId = null
         audioManager.mode = AudioManager.MODE_NORMAL
     }
 
@@ -2425,6 +2474,8 @@ class CallManager @Inject constructor(
         /** The reconnecting beep: how often, and how loud (of the call volume, 0-100). */
         private const val RECONNECT_TONE_INTERVAL_MS = 2_000L
         private const val RECONNECT_TONE_VOLUME = 70
+        /** The end tone's audio is let go this long after the tone, so its tail isn't cut. */
+        private const val END_TONE_GRACE_MS = 150L
         /** After our network changed: when to start trusting ICE's "connected" again (past its 1 s receiving timeout). */
         private const val RECOVERY_CHECK_DELAY_MS = 1_500L
         private const val RECOVERY_POLL_MS = 500L
@@ -2516,4 +2567,15 @@ internal fun offerVerdict(current: CallState?, ourCallAnswered: Boolean, senderI
         callId < current.callId -> OfferVerdict.TAKE_THEIRS
         else -> OfferVerdict.KEEP_OURS
     }
+}
+
+/**
+ * The tone an ended call plays: none if this side never had the call's audio (an incoming call
+ * that only rang, or was declined here), the busy tone when the other person declined or is
+ * in another call, else the end tone.
+ */
+internal fun endTone(status: CallStatus, hadCallAudio: Boolean): CallTone? = when {
+    !hadCallAudio || !status.isOver -> null
+    status == CallStatus.BUSY || status == CallStatus.REJECTED -> CallTone.BUSY
+    else -> CallTone.ENDED
 }

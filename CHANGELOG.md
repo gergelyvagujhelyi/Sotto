@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Call tones, like in a phone call** — Calling someone used to be silent until they answered. Now, while the call is on its way, a soft tone repeats every two seconds; once the other phone rings, you hear a ringback, two rings and a pause. Both phones hear two short notes going up when the call connects and the same notes going down when it ends. When the other person declines, or is in another call, you hear three short beeps. The tones play in the earpiece, or wherever the call's sound goes (the speaker, a headset), at the call volume; the other person doesn't hear them. Sotto made them itself, so they need no sound files. A call that only rang on your phone, or that you declined, stays quiet when it ends. Since the call's sound starts when you call, music on the phone now pauses then, not when the other person answers.
+
 ## 0.7.37 — 2026-12-02
 
 - **Add members counts who's already in the group** — Adding people to a group let you pick 31 of them whatever its size ("1 of 31 picked" in a group of two), and picking more than fit ended in "That didn't work. Try again." after tapping Invite. It now counts the members already in it ("1 of 30 picked" in a group of two) and stops at the last free place; Invite shows only while the picks fit.
