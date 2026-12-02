@@ -38,17 +38,21 @@ import java.util.concurrent.TimeUnit
  * BootReceiver queues it too, after a reboot or an app update, for the same reason: the app
  * starts in the background, and messages that arrived meanwhile have no push left to wake it.
  *
- * A fetch that fails is tried again in the same run ([QUICK_RETRY_DELAYS_MS]), while the run is
- * young ([QUICK_TRY_WINDOW_MS]). The likely failure is a connection that died while the app was
- * frozen: its request times out (30 s for a page of messages), and OkHttp then pings the connection
- * and stops using it when no answer comes within a second, so a try 2 s later opens a new one.
- * If the tries fail, the retries go to a job of their own ([RETRY_WORK_NAME]), backing off from
- * 10 s. They used to wait in this job's queue, from 30 s doubling, and every later push's fetch
- * was queued behind them: messages could wait minutes though their pushes came at once.
+ * A fetch that fails at once (no route, a refused connection, a network that's switching) is
+ * tried again in the same run, 2 and 3 s later ([QUICK_RETRY_DELAYS_MS]), while the run is young
+ * ([QUICK_TRY_WINDOW_MS]). A try that timed out (30 s for a page of messages) isn't followed by
+ * another: the run ends rather than keep this queue, and Android's quota of urgent work, for
+ * another 30 s.
  *
- * Nothing cancels a retry: one whose messages a later fetch brought in finds nothing waiting, at
- * the cost of one request. Cancelling it while it fetched stopped it before its confirmation,
- * so the relay sent those messages again, and dropped any fetch asked for meanwhile.
+ * If the tries fail, the retries go to a job of their own ([RETRY_WORK_NAME]), 10 s later, then
+ * backing off. They used to wait in this job's queue, from 30 s doubling, and every later push's
+ * fetch was queued behind them: messages could wait minutes though their pushes came at once.
+ * A retry opens a new connection where the old one timed out: OkHttp pings a connection whose
+ * request timed out and stops using it when no answer comes within a second.
+ *
+ * There's one retry job at a time ([enqueueRetry]), and nothing cancels it: one whose messages a
+ * later fetch brought in finds nothing waiting, at the cost of one request. Cancelling it while it
+ * fetched stopped it before its confirmation, so the relay sent those messages again.
  */
 @HiltWorker
 class PushSyncWorker @AssistedInject constructor(
@@ -76,12 +80,9 @@ class PushSyncWorker @AssistedInject constructor(
                 Result.success()
             }
             AfterFetch.RETRY_LATER -> Result.retry()
-            // Ends as a success, not a failure: a failed job would fail the retries queued after it.
-            // The hourly check, the socket or the next push fetches what's left.
-            AfterFetch.GIVE_UP -> {
-                Log.w(TAG, "Push-triggered fetch: giving up after ${runAttemptCount + 1} retry runs")
-                Result.success()
-            }
+            // What's left comes with the next push (which also connects the socket, whose sign-in
+            // fetches) or the hourly check.
+            AfterFetch.GIVE_UP -> Result.failure()
         }
     }
 
@@ -107,18 +108,17 @@ class PushSyncWorker @AssistedInject constructor(
         private const val KEY_RETRY = "retry"
         /**
          * Runs of the retry job after its first, which comes [RETRY_BACKOFF_SECONDS] after the
-         * failure: waits of 10, 20, 40, 80 and 160 s.
+         * failure: after waits of 10, 20, 40, 80 and 160 s, 6 runs over about 5 minutes.
          */
         const val MAX_RETRIES = 5
         const val RETRY_BACKOFF_SECONDS = 10L
-        /** Waits before the second and the third try of one run (over OkHttp's 1 s check, see above). */
+        /** Waits before the second and the third try of one run. */
         val QUICK_RETRY_DELAYS_MS = listOf(2_000L, 3_000L)
         /**
-         * No new try starts later than this into a run: room for one try that timed out (30 s) and
-         * the next. Past it the retry job takes over, so a dead relay doesn't keep this run, and
-         * the pushes queued behind it, for 3 × 30 s.
+         * No new try starts later than this into a run: tries that fail at once get their quick
+         * retries, and after one that timed out (30 s) the retry job takes over.
          */
-        const val QUICK_TRY_WINDOW_MS = 35_000L
+        const val QUICK_TRY_WINDOW_MS = 10_000L
         private const val NOTIFICATION_ID = 0x0BC02
 
         /** One fetch, expedited, run as ordinary work when the app is out of expedited quota. */
@@ -156,13 +156,15 @@ class PushSyncWorker @AssistedInject constructor(
         }
 
         /**
-         * Queued after a retry that's waiting or running, with runs of its own: a later failure
-         * neither stops a retry that's fetching nor is lost when that one gives up. Failures
-         * pile up only while the phone's own network fails (the relay sends the pushes).
+         * One retry job at a time: a failure while one waits is covered by it (its next run starts
+         * later), and failures can't pile up retries while the relay stays out of reach (a VPN that
+         * blocks it while pushes still come). A failure while a retry runs is left to that retry's
+         * further runs; if it ends instead (done, or gave up), to the next push (which also connects
+         * the socket, whose sign-in fetches) or the hourly check. A finished retry is replaced.
          */
         private fun enqueueRetry(context: Context) {
             WorkManager.getInstance(context)
-                .enqueueUniqueWork(RETRY_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, retryRequest())
+                .enqueueUniqueWork(RETRY_WORK_NAME, ExistingWorkPolicy.KEEP, retryRequest())
         }
     }
 }

@@ -47,18 +47,18 @@ internal class PendingFetchGate(private val rerunScope: CoroutineScope) {
      * fetch throws, for the caller to retry.
      */
     suspend fun fetchAndWait(fetch: suspend () -> Unit) {
-        var finished = false
         try {
             do {
                 lock.withLock { fetchUntilNoRequest(fetch) }
                 // A request that came in between the last check and the unlock returned without
                 // fetching, counting on this run: go round for it too.
             } while (requestedAgain)
-            finished = true
-        } finally {
-            // Failed, or stopped (Android stopping the job): a request that came in meanwhile
-            // returned without fetching, counting on this run. Run it here, as fetchOrRequest does.
-            if (!finished && requestedAgain) rerunLater(fetch)
+        } catch (e: CancellationException) {
+            // Stopped (Android stopping the job): a request that came in meanwhile returned
+            // without fetching, counting on this run. Run it here, as fetchOrRequest does. After a
+            // failure the caller tries again itself, and a fetch here would only compete with it.
+            if (requestedAgain) rerunLater(fetch)
+            throw e
         }
     }
 

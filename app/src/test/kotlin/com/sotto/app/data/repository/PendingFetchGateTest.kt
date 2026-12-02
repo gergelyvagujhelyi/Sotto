@@ -153,7 +153,7 @@ class PendingFetchGateTest {
     }
 
     @Test
-    fun `a trigger during a failing fetchAndWait still gets its own fetch`() = runTest {
+    fun `a failing fetchAndWait leaves the trigger to its caller's next try`() = runTest {
         val gate = PendingFetchGate(backgroundScope)
         val firstPass = CompletableDeferred<Unit>()
         var passes = 0
@@ -171,7 +171,10 @@ class PendingFetchGateTest {
         firstPass.complete(Unit)
         failing.join()
         advanceUntilIdle()
+        // No fetch of the gate's own: it would compete with the job's next try.
+        assertEquals(1, passes)
 
+        gate.fetchAndWait(fetch) // the job's next try
         assertEquals(2, passes)
     }
 }

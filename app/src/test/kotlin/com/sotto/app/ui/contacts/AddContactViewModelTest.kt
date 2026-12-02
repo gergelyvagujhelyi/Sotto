@@ -57,7 +57,8 @@ class AddContactViewModelTest {
         // surfaced in whichever test ran next (seen in CI). Wait for it before resetting Main.
         try {
             kotlinx.coroutines.runBlocking {
-                kotlinx.coroutines.withTimeout(5_000) { made.forEach { vm -> vm.myCode.first { it != null } } }
+                // Not a failure if it never comes (a test whose start stops early): only a bound.
+                kotlinx.coroutines.withTimeoutOrNull(5_000) { made.forEach { vm -> vm.myCode.first { it != null } } }
             }
         } finally {
             Dispatchers.resetMain()

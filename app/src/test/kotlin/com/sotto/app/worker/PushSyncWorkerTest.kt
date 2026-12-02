@@ -54,7 +54,7 @@ class PushSyncWorkerTest {
     }
 
     private suspend fun quickTries(clock: FakeClock, fetch: suspend () -> Unit) =
-        fetchWithQuickRetries(listOf(2_000L, 3_000L), 35_000L, { clock.ms }, clock::sleep, fetch)
+        fetchWithQuickRetries(listOf(2_000L, 3_000L), 10_000L, { clock.ms }, clock::sleep, fetch)
 
     @Test
     fun `a fetch that works the first time neither waits nor tries again`() = runTest {
@@ -69,15 +69,15 @@ class PushSyncWorkerTest {
     }
 
     @Test
-    fun `a fetch that timed out on a dead connection is tried again after 2 s, and works`() = runTest {
+    fun `a fetch that failed at once is tried again after 2 s, and works`() = runTest {
         val clock = FakeClock()
         var tries = 0
 
         val failure = quickTries(clock) {
             tries++
             if (tries == 1) {
-                clock.ms += 30_000L // a page's read timeout
-                throw SocketTimeoutException("timeout")
+                clock.ms += 500L
+                throw IOException("connection refused")
             }
         }
 
@@ -103,18 +103,35 @@ class PushSyncWorkerTest {
     }
 
     @Test
-    fun `no try starts past the window, so a dead relay doesn't hold the queue for three timeouts`() = runTest {
+    fun `a try that timed out isn't followed by another in the same run`() = runTest {
         val clock = FakeClock()
         var tries = 0
 
         val failure = quickTries(clock) {
             tries++
-            clock.ms += 30_000L
+            clock.ms += 30_000L // a page's read timeout
             throw SocketTimeoutException("timeout $tries")
         }
 
-        // The second try starts at 32 s (inside 35 s); a third would start at 65 s.
-        assertEquals("timeout 2", failure?.message)
+        // The retry job takes over (on a new connection) instead of a second 30 s here.
+        assertEquals("timeout 1", failure?.message)
+        assertEquals(1, tries)
+        assertEquals(emptyList<Long>(), clock.slept)
+    }
+
+    @Test
+    fun `slow failures get no third try past the window`() = runTest {
+        val clock = FakeClock()
+        var tries = 0
+
+        val failure = quickTries(clock) {
+            tries++
+            clock.ms += 4_000L
+            throw IOException("try $tries")
+        }
+
+        // Second try at 6 s (inside 10 s); a third would start at 13 s.
+        assertEquals("try 2", failure?.message)
         assertEquals(2, tries)
         assertEquals(listOf(2_000L), clock.slept)
     }
