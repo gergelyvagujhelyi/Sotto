@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.7.39 — 2026-12-03
+
 - **A failed fetch after a push no longer holds up the next messages** — When a push wakes Sotto, a background job fetches the waiting messages. If that fetch failed (for example on a connection that went dead while Sotto was paused in the background), Android tried it again only after 30 seconds, then 1, 2, 4 and 8 minutes, and the fetches for newer pushes waited behind it: messages could arrive minutes late though their pushes came at once. Now a fetch that fails at once (no network yet, a refused connection) is tried again in the same job, 2 seconds later and, if the job is still in its first 10 seconds, 3 seconds after that. If those tries fail too, or a try times out, a separate retry job takes over: it tries 10 seconds later, on a new connection, then up to 5 more times after 10, 20, 40, 80 and 160 seconds (longer when Android holds back background work, as while the phone sleeps). A newer push's fetch no longer waits for it. On a test phone cut off from the relay, the retry's fetch went through 3 to 10 seconds after the relay was reachable again (three runs), and a fetch started while a retry was waiting ran at once and took a second.
 
 ## 0.7.38 — 2026-12-02
