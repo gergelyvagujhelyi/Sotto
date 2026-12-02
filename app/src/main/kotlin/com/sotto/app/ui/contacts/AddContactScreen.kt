@@ -339,9 +339,11 @@ fun AddContactContent(
                     bottom = padding.calculateBottomPadding() + 24.dp,
                 ),
             ) {
-                // Search first, once there's someone to find.
-                if (contacts.isNotEmpty()) {
-                    item(key = "search") {
+                // Search first, once there's someone to find. The item is always there: the
+                // contacts load just after the screen opens, and an item added above the first
+                // one shown then would open scrolled past it, the field under the top bar.
+                item(key = "search") {
+                    if (contacts.isNotEmpty()) {
                         ContactSearchField(query, onQueryChange = { query = it })
                     }
                 }
