@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Relay: fewer wake-ups for connected phones** — The relay pinged every phone's open connection every 20 seconds (the server software's default), and each answer woke the phone's radio. It now pings every 60 seconds (`WS_PING_INTERVAL_SECONDS`, and `WS_PING_TIMEOUT_SECONDS` for how long it waits for the answer, 20 seconds). A connection that died without a word is noticed within 80 seconds instead of 40; phones with push get pushed meanwhile, as before.
+
 ## 0.7.35 — 2026-12-02
 
 - **Less battery while a chat is open** — The coloured ring around the message box turned for as long as the box had the cursor, and every turn redrew the screen: 60 times a second while you read a chat with the keyboard up (603 frames in 10 seconds on a test phone, against 21 for the blinking cursor alone now). It now turns while you type and comes to a stop two seconds after the last letter; the same in Sotto's other text fields.

@@ -35,3 +35,16 @@ def test_attachment_settings_reach_the_relay():
         "ATTACHMENT_STORE_LIMIT_BYTES", "ATTACHMENT_MONTHLY_UPLOADS", "ATTACHMENT_PART_BYTES", "ATTACHMENT_TTL_DAYS",
     ):
         assert re.search(rf"\b{name}:\s*\$\{{{name}:-", env), f"docker-compose.yml must forward {name}"
+
+
+def test_websocket_pings_reach_uvicorn_once_a_minute_by_default():
+    # uvicorn's own default (every 20 s) woke each connected phone's radio three times a minute.
+    env = _server_environment()
+    assert re.search(r"WS_PING_INTERVAL_SECONDS:\s*\$\{WS_PING_INTERVAL_SECONDS:-60\}", env)
+    assert re.search(r"WS_PING_TIMEOUT_SECONDS:\s*\$\{WS_PING_TIMEOUT_SECONDS:-20\}", env)
+    dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
+    assert "--ws-ping-interval ${WS_PING_INTERVAL_SECONDS:-60}" in dockerfile
+    assert "--ws-ping-timeout ${WS_PING_TIMEOUT_SECONDS:-20}" in dockerfile
+    # run.py takes them from app.config: the same defaults.
+    from app import config
+    assert (config.WS_PING_INTERVAL_SECONDS, config.WS_PING_TIMEOUT_SECONDS) == (60, 20)

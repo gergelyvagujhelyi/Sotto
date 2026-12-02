@@ -75,6 +75,16 @@ services:
       TURN_SECRET: ${TURN_SECRET:-}
       # How long TURN credentials last (s). Shortened only briefly, to test their renewal.
       TURN_CREDENTIAL_TTL: ${TURN_CREDENTIAL_TTL:-3600}
+      # How often the relay pings each phone's socket (WebSocket level) and how long it waits
+      # for the answer before closing it as dead, in seconds (numbers). Each ping wakes the
+      # phone's radio; uvicorn's default was 20 s. A dead socket is noticed within interval +
+      # timeout. For a phone with push that costs nothing: a call offer not confirmed or a message
+      # not fetched within 3 s is pushed anyway. A phone without push hears of messages and calls
+      # only on its socket, so until then they wait for its own ping (every 2 min in the
+      # background) to find the socket dead and connect again; they're kept, not lost. The pings
+      # also keep the network's NAT from forgetting a quiet socket.
+      WS_PING_INTERVAL_SECONDS: ${WS_PING_INTERVAL_SECONDS:-60}
+      WS_PING_TIMEOUT_SECONDS: ${WS_PING_TIMEOUT_SECONDS:-20}
       # New accounts need a member's invite (the relay's first account doesn't).
       INVITE_ONLY: ${INVITE_ONLY:-true}
       # Key lookups by members only (needs every phone on 0.7.11 or later).
