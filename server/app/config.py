@@ -40,6 +40,10 @@ NEW_ACCOUNTS_PENDING_TOTAL: int = int(os.getenv("NEW_ACCOUNTS_PENDING_TOTAL", "1
 MAX_REQUEST_BODY_BYTES: int = int(os.getenv("MAX_REQUEST_BODY_BYTES", str(2 * 1024 * 1024)))  # 2 MB
 CORS_ORIGINS: list = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
 WS_IDLE_TIMEOUT_SECONDS: int = int(os.getenv("WS_IDLE_TIMEOUT_SECONDS", "300"))  # 5 min
+# uvicorn's WebSocket-level pings (docker-compose.yml explains them); the Dockerfile passes the
+# same two settings to uvicorn's command line, with the same defaults.
+WS_PING_INTERVAL_SECONDS: float = float(os.getenv("WS_PING_INTERVAL_SECONDS", "60"))
+WS_PING_TIMEOUT_SECONDS: float = float(os.getenv("WS_PING_TIMEOUT_SECONDS", "20"))
 # For a phone with no push token (no Google Play services): its socket is its only way to
 # hear of messages and calls, and while it sleeps its pings stop. After 5 minutes it found the
 # socket closed at every wake (each Wi-Fi lease renewal, say) and logged in again, all day long.
