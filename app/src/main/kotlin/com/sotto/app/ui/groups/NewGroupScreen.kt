@@ -110,8 +110,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -143,11 +141,15 @@ class NewGroupViewModel @Inject constructor(
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
+    /** The list as it was when the group or invite started being made; null otherwise. */
+    private val held = MutableStateFlow<List<GroupCandidate>?>(null)
+
     /**
-     * Null until the contacts have loaded (so "no contacts" doesn't flash up first). Held as it
-     * was while the group or invite is being made: the people being invited count as members
-     * from the start, and would otherwise drop out of the list (and the Invite button with them)
-     * before it's done.
+     * Null until the contacts have loaded (so "no contacts" doesn't flash up first). [held]
+     * while the group or invite is being made: the people being invited count as members from
+     * the start, and would otherwise drop out of the list (and the Invite button with them)
+     * before it's done. Kept here rather than in the flow, which starts over when the screen
+     * stops watching it for a while (the user away in another app).
      */
     val candidates: StateFlow<List<GroupCandidate>?> = combine(
         identityRepository.getContacts(),
@@ -161,11 +163,7 @@ class NewGroupViewModel @Inject constructor(
         contacts.filter { it.userId in accepted && it.userId !in blockedIds && it.userId !in inGroup }
             .map { GroupCandidate(it.userId, it.displayName, it.trust) }
             .sortedBy { it.name.lowercase() }
-    }.combine(_busy) { list, busy -> list to busy }
-        .scan<Pair<List<GroupCandidate>, Boolean>, List<GroupCandidate>?>(null) { shown, (list, busy) ->
-            if (busy && shown != null) shown else list
-        }
-        .drop(1)
+    }.combine(held) { list, held -> held ?: list }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _query = MutableStateFlow("")
@@ -223,6 +221,7 @@ class NewGroupViewModel @Inject constructor(
         if (_busy.value) return
         val picked = stillPicked().toList()
         if (picked.isEmpty()) return
+        held.value = candidates.value
         _busy.value = true
         _error.value = null
         viewModelScope.launch {
@@ -237,6 +236,9 @@ class NewGroupViewModel @Inject constructor(
             } catch (e: Exception) {
                 // Inviting to a group that exists isn't creating one.
                 _error.value = UiText.res(if (groupId != null) R.string.group_error_change else R.string.group_error_create)
+                // Back to the list as it is. (After it worked the screen is leaving: the list
+                // stays held, so it doesn't change under the closing screen.)
+                held.value = null
             } finally {
                 _busy.value = false
             }

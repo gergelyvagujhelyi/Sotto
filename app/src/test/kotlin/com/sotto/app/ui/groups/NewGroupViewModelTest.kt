@@ -44,9 +44,11 @@ class NewGroupViewModelTest {
         every { isApproved } returns true
     }
 
+    private val main = UnconfinedTestDispatcher()
+
     @Before
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(main)
         every { identities.getContacts() } returns flowOf(listOf(contact("u-axel", "Axel"), contact("u-ebba", "Ebba")))
         every { conversations.getConversations() } returns flowOf(listOf(chat("u-axel"), chat("u-ebba")))
         every { conversations.getBlockedUsers() } returns blocked
@@ -139,7 +141,48 @@ class NewGroupViewModelTest {
 
         assertEquals(listOf("u-axel", "u-ebba"), vm.candidates.value!!.map { it.userId })
         gate.complete(Unit)
-        assertEquals(listOf("u-axel"), vm.candidates.value!!.map { it.userId })
+        // Done: the screen is closing, and the list doesn't change under it.
+        assertEquals(listOf("u-axel", "u-ebba"), vm.candidates.value!!.map { it.userId })
+        collecting.cancel()
+    }
+
+    @Test
+    fun `an invite that fails lets go of the list`() {
+        val members = MutableStateFlow<List<com.sotto.app.domain.model.GroupMember>>(emptyList())
+        every { groups.observeMembers("g-1") } returns members
+        coEvery { groups.invite("g-1", listOf("u-ebba")) } throws IllegalStateException("full")
+        val vm = NewGroupViewModel(SavedStateHandle(mapOf("groupId" to "g-1")), identities, conversations, groups)
+        val collecting = CoroutineScope(Dispatchers.Main).launch { vm.candidates.collect { } }
+        vm.toggle("u-ebba")
+        vm.create { }
+        members.value = listOf(mockk { every { userId } returns "u-axel" })
+
+        assertEquals(listOf("u-ebba"), vm.candidates.value!!.map { it.userId })
+        assertEquals(setOf("u-ebba"), vm.selected.value)
+        collecting.cancel()
+    }
+
+    @Test
+    fun `the list stays held even after the screen stopped watching it for a while`() {
+        val members = MutableStateFlow<List<com.sotto.app.domain.model.GroupMember>>(emptyList())
+        every { groups.observeMembers("g-1") } returns members
+        val gate = CompletableDeferred<Unit>()
+        coEvery { groups.invite("g-1", listOf("u-ebba")) } coAnswers {
+            members.value = listOf(mockk { every { userId } returns "u-ebba" })
+            gate.await()
+        }
+        val vm = NewGroupViewModel(SavedStateHandle(mapOf("groupId" to "g-1")), identities, conversations, groups)
+        var collecting = CoroutineScope(Dispatchers.Main).launch { vm.candidates.collect { } }
+        vm.toggle("u-ebba")
+        vm.create { }
+
+        // Away in another app for longer than the flow is kept going, then back.
+        collecting.cancel()
+        main.scheduler.advanceTimeBy(10_000)
+        collecting = CoroutineScope(Dispatchers.Main).launch { vm.candidates.collect { } }
+
+        assertEquals(listOf("u-axel", "u-ebba"), vm.candidates.value!!.map { it.userId })
+        gate.complete(Unit)
         collecting.cancel()
     }
 }

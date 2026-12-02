@@ -125,6 +125,7 @@ fun AddContactScreen(
     val contacts by viewModel.contacts.collectAsState()
     val hasMyName by viewModel.hasMyName.collectAsState()
     val myCode by viewModel.myCode.collectAsState()
+    val query by viewModel.query.collectAsState()
     // Two phones held together here add each other, verified in person.
     com.sotto.app.nfc.InPersonNfcEffect(myCode)
     // The QR code exchange (Scan | My code), on this screen; null shows the list.
@@ -212,6 +213,7 @@ fun AddContactScreen(
         val code = prefilledShareCode ?: return@LaunchedEffect
         onPrefilledShareCodeHandled()
         viewModel.updateShareCode(code)
+        viewModel.setQuery("")
     }
 
     qrTab?.let { tab ->
@@ -248,6 +250,8 @@ fun AddContactScreen(
         onRemoveContact = { viewModel.removeContact(it.userId) },
         onOpenChat = viewModel::openChat,
         onNewGroup = onNewGroup,
+        query = query,
+        onQueryChange = viewModel::setQuery,
     )
 }
 
@@ -268,9 +272,10 @@ fun AddContactContent(
     onOpenChat: (Contact) -> Unit = {},
     /** Null: no "New group" row (design previews that leave it out). */
     onNewGroup: (() -> Unit)? = null,
+    /** Filters the contacts; while it holds text only the matches show. */
+    query: String = "",
+    onQueryChange: (String) -> Unit = {},
 ) {
-    // Filters the contacts; while it holds text only the matches show.
-    var query by rememberSaveable { mutableStateOf("") }
     // Only while the field is there to clear it (removing the last contact takes it away).
     val searching = contacts.isNotEmpty() && query.isNotBlank()
     val shownContacts = remember(contacts, query) {
@@ -294,25 +299,15 @@ fun AddContactContent(
     var tapping by rememberSaveable { mutableStateOf(false) }
     // A tap that ended in an error: close the dialog, so the error under it shows.
     LaunchedEffect(state) { if (state is AddContactState.Error) tapping = false }
-    // Adding someone shows its progress and errors with the ways to add, which a search hides:
-    // the search gives way when adding starts or fails. Only on a change: the state is still
-    // there when the screen is recreated (a rotation), and the search typed since then stays.
-    var seenState by remember { mutableStateOf(state) }
-    LaunchedEffect(state) {
-        if (state != seenState) {
-            seenState = state
-            if (state is AddContactState.Loading || state is AddContactState.Error) query = ""
-        }
-    }
     // A share code arriving (from an invite link) opens the field with it, once; the user can
     // still close it afterwards.
     var entering by rememberSaveable { mutableStateOf(false) }
     val hasCode = shareCodeInput.isNotBlank()
-    // Likewise a code arriving clears the search, but not a code already there on recreation.
-    var hadCode by remember { mutableStateOf(hasCode) }
+    // Only when a code arrives, not again for one already there when the screen is recreated
+    // (a rotation), which would reopen a field the user closed.
+    var hadCode by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(hasCode) {
-        if (hasCode) entering = true
-        if (hasCode && !hadCode) query = ""
+        if (hasCode && !hadCode) entering = true
         hadCode = hasCode
     }
     val canSubmit = shareCodeInput.isNotBlank() && state !is AddContactState.Loading
@@ -361,7 +356,7 @@ fun AddContactContent(
                 // one shown then would open scrolled past it, the field under the top bar.
                 item(key = "search") {
                     if (contacts.isNotEmpty()) {
-                        ContactSearchField(query, onQueryChange = { query = it })
+                        ContactSearchField(query, onQueryChange = onQueryChange)
                     }
                 }
                 // A group is the other way to start a chat: one entry point for both.

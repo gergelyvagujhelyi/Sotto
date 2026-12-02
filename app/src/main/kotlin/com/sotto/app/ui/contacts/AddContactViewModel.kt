@@ -42,6 +42,19 @@ class AddContactViewModel @Inject constructor(
     private val _state = MutableStateFlow<AddContactState>(AddContactState.Idle)
     val state: StateFlow<AddContactState> = _state.asStateFlow()
 
+    private val _query = MutableStateFlow("")
+
+    /**
+     * The contact search. Adding someone shows its progress and errors with the ways to add,
+     * which a search hides, so it's cleared when adding starts or fails, or a code is filled in
+     * from an invite link: here, when that happens, whether or not the screen is showing then.
+     */
+    val query: StateFlow<String> = _query.asStateFlow()
+
+    fun setQuery(value: String) {
+        _query.value = value
+    }
+
     private val _myShareCode = MutableStateFlow<String?>(null)
     val myShareCode: StateFlow<String?> = _myShareCode.asStateFlow()
 
@@ -62,6 +75,9 @@ class AddContactViewModel @Inject constructor(
         // Two phones held together on this screen: each adds the other, verified in person.
         viewModelScope.launch {
             com.sotto.app.nfc.InPersonNfc.received.collect { addInPerson(it) }
+        }
+        viewModelScope.launch {
+            _state.collect { if (it is AddContactState.Loading || it is AddContactState.Error) _query.value = "" }
         }
     }
 
