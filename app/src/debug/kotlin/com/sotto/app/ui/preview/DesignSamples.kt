@@ -26,6 +26,7 @@ import com.sotto.app.ui.contacts.RemoveContactDialog
 import com.sotto.app.ui.contacts.ScanQrContent
 import com.sotto.app.ui.contacts.ShareCodeQrDialog
 import com.sotto.app.ui.conversations.ConversationsContent
+import com.sotto.app.ui.groups.NewGroupContent
 import com.sotto.app.ui.onboarding.OnboardingContent
 import com.sotto.app.ui.onboarding.OnboardingState
 import com.sotto.app.ui.settings.EditMyNameDialog
@@ -173,9 +174,25 @@ internal fun DesignSample(name: String) {
             onShareCodeChange = {},
             onSubmit = {},
             onScanQr = {},
+            onNewGroup = {},
         ).also {
             if (name == "add-contact-qr") ShareCodeQrDialog(shareCode = SampleData.SHARE_CODE, onDismiss = {})
         }
+        "new-group-pick", "new-group-name" -> NewGroupContent(
+            adding = false,
+            candidates = SampleData.groupCandidates,
+            query = "",
+            onQueryChange = {},
+            selected = setOf("u-maja", "u-ebba"),
+            onToggle = {},
+            title = if (name == "new-group-name") "Midsommar 2027" else "",
+            onTitleChange = {},
+            busy = false,
+            error = null,
+            onBack = {},
+            onCreate = {},
+            startOnName = name == "new-group-name",
+        )
         "scan-qr", "scan-qr-message", "scan-qr-permission" -> ScanQrContent(
             hasPermission = name != "scan-qr-permission",
             permissionDenied = name == "scan-qr-permission",
@@ -221,6 +238,8 @@ private annotation class ThemePreviews
 @ThemePreviews @Composable private fun MyNameDialogPreview() = SottoTheme { DesignSample("settings-name-dialog") }
 @ThemePreviews @Composable private fun RenameDialogPreview() = SottoTheme { DesignSample("chat-rename-dialog") }
 @ThemePreviews @Composable private fun AddContactPreview() = SottoTheme { DesignSample("add-contact") }
+@ThemePreviews @Composable private fun NewGroupPickPreview() = SottoTheme { DesignSample("new-group-pick") }
+@ThemePreviews @Composable private fun NewGroupNamePreview() = SottoTheme { DesignSample("new-group-name") }
 @ThemePreviews @Composable private fun MyQrDialogPreview() = SottoTheme { DesignSample("add-contact-qr") }
 @ThemePreviews @Composable private fun ScanQrPreview() = SottoTheme { DesignSample("scan-qr-message") }
 @ThemePreviews @Composable private fun ScanQrPermissionPreview() = SottoTheme { DesignSample("scan-qr-permission") }

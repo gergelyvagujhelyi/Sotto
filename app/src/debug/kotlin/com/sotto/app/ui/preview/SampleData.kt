@@ -105,6 +105,14 @@ internal object SampleData {
         contact("u-ebba", "Ebba Holm"),
     )
 
+    val groupCandidates = listOf(
+        com.sotto.app.ui.groups.GroupCandidate("u-axel", "Axel Nyström", com.sotto.app.domain.model.ContactTrust.NONE),
+        com.sotto.app.ui.groups.GroupCandidate("u-ebba", "Ebba Holm", com.sotto.app.domain.model.ContactTrust.IN_PERSON),
+        com.sotto.app.ui.groups.GroupCandidate("u-linnea", "Linnea Berg", com.sotto.app.domain.model.ContactTrust.BY_PHONE),
+        com.sotto.app.ui.groups.GroupCandidate("u-maja", "Maja Sjöberg", com.sotto.app.domain.model.ContactTrust.IN_PERSON),
+        com.sotto.app.ui.groups.GroupCandidate("u-oskar", "Oskar Lund", com.sotto.app.domain.model.ContactTrust.NONE),
+    )
+
     val blockedUsers = listOf(BlockedUser(userId = "u-spam", displayName = "Quick Prize Desk"))
 
     val incomingCall = CallState(

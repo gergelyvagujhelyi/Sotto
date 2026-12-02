@@ -10,6 +10,9 @@
 
     <!-- New chat -->
     <string name="contacts_new_chat_title">Új beszélgetés</string>
+    <string name="contacts_new_group_subtitle">Beszélgess egyszerre legfeljebb %1$d ismerősöddel.</string>
+    <string name="contacts_search_hint">Ismerősök keresése</string>
+    <string name="contacts_no_match">Egy ismerős sem felel meg ennek: „%1$s”</string>
     <string name="contacts_add_someone">Ismerős hozzáadása</string>
     <string name="contacts_way_tap_title">Telefonok összeérintése</string>
     <string name="contacts_way_tap_subtitle">Mindketten nyissátok meg az Új beszélgetést, és érintsétek össze a telefonok hátát.</string>

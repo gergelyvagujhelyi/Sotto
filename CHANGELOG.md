@@ -4,6 +4,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **One button for new chats and groups** — The chat list had two ways in: a "New group" icon at the top and New chat at the bottom. Now there's only New chat. Its screen starts with New group, then the ways to add someone and your contacts, and a search box finds a contact by name. Making a group now takes two steps. First pick who's in it: a search box, a tick on each person you pick, and their faces in a row at the top (tap one to take them out). Then tap Next and give the group a name, with its members shown underneath. Adding members to an existing group only has the first step, and ends with Invite.
 - **Relay: fewer wake-ups for connected phones** — The relay pinged every phone's open connection every 20 seconds (the server software's default), and each answer woke the phone's radio. It now pings every 60 seconds (`WS_PING_INTERVAL_SECONDS`, and `WS_PING_TIMEOUT_SECONDS` for how long it waits for the answer, 20 seconds). A connection that died without a word is noticed within 80 seconds instead of 40; phones with push get pushed meanwhile, as before.
 
 ## 0.7.35 — 2026-12-02

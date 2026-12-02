@@ -14,10 +14,6 @@
         <item quantity="one">%d tag</item>
         <item quantity="other">%d tag</item>
     </plurals>
-    <plurals name="group_selected_count">
-        <item quantity="one">%d kiválasztva</item>
-        <item quantity="other">%d kiválasztva</item>
-    </plurals>
 
     <!-- Létrehozás, hozzáadás -->
     <string name="group_name_hint">A csoport neve</string>
@@ -28,6 +24,14 @@
     <string name="group_no_contacts_title">Nincs kit hozzáadni</string>
     <string name="group_no_contacts_body">Előbb adj hozzá ismerősöket, és fogadd el az üzenetkéréseiket; utána csoportba teheted őket.</string>
     <string name="group_error_create">Nem sikerült létrehozni a csoportot. Próbáld újra.</string>
+    <plurals name="group_picked_of">
+        <item quantity="one">%1$d / %2$d kiválasztva</item>
+        <item quantity="other">%1$d / %2$d kiválasztva</item>
+    </plurals>
+    <string name="group_pick_who">Válaszd ki, kik legyenek benne</string>
+    <string name="group_name_step">Adj nevet a csoportnak</string>
+    <string name="group_next">Tovább</string>
+    <string name="group_unpick">%1$s kivétele</string>
     <string name="group_error_change">Ez nem sikerült. Próbáld újra.</string>
 
     <!-- Meghívók -->

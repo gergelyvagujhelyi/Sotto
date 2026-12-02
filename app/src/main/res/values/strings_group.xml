@@ -14,10 +14,6 @@
         <item quantity="one">%d member</item>
         <item quantity="other">%d members</item>
     </plurals>
-    <plurals name="group_selected_count">
-        <item quantity="one">%d selected</item>
-        <item quantity="other">%d selected</item>
-    </plurals>
 
     <!-- Creating, adding -->
     <string name="group_name_hint">Group name</string>
@@ -28,6 +24,14 @@
     <string name="group_no_contacts_title">No contacts to add</string>
     <string name="group_no_contacts_body">Add contacts first, and accept their requests; then you can put them in a group.</string>
     <string name="group_error_create">The group couldn\'t be created. Try again.</string>
+    <plurals name="group_picked_of">
+        <item quantity="one">%1$d of %2$d picked</item>
+        <item quantity="other">%1$d of %2$d picked</item>
+    </plurals>
+    <string name="group_pick_who">Pick who\'s in it</string>
+    <string name="group_name_step">Name the group</string>
+    <string name="group_next">Next</string>
+    <string name="group_unpick">Take %1$s out</string>
     <string name="group_error_change">That didn\'t work. Try again.</string>
 
     <!-- Invitations -->
