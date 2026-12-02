@@ -1,6 +1,7 @@
 package com.sotto.app.worker
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
@@ -37,9 +38,11 @@ import java.util.concurrent.TimeUnit
  * BootReceiver queues it too, after a reboot or an app update, for the same reason: the app
  * starts in the background, and messages that arrived meanwhile have no push left to wake it.
  *
- * A fetch that fails is tried again in the same run, twice ([QUICK_RETRY_DELAYS_MS]): the likely
- * failure is a connection that died while the app was frozen, and the next try opens a new one.
- * If those fail too, the retries go to a job of their own ([RETRY_WORK_NAME]), backing off from
+ * A fetch that fails is tried again in the same run ([QUICK_RETRY_DELAYS_MS]), while the run is
+ * young ([QUICK_TRY_WINDOW_MS]). The likely failure is a connection that died while the app was
+ * frozen: its request times out (30 s for a page of messages), and OkHttp then pings the connection
+ * and stops using it when no answer comes within a second, so a try 2 s later opens a new one.
+ * If the tries fail, the retries go to a job of their own ([RETRY_WORK_NAME]), backing off from
  * 10 s. They used to wait in this job's queue, from 30 s doubling, and every later push's fetch
  * was queued behind them: messages could wait minutes though their pushes came at once.
  */
@@ -52,7 +55,9 @@ class PushSyncWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         val isRetry = inputData.getBoolean(KEY_RETRY, false)
-        val failure = fetchWithQuickRetries(QUICK_RETRY_DELAYS_MS, { delay(it) }) {
+        val failure = fetchWithQuickRetries(
+            QUICK_RETRY_DELAYS_MS, QUICK_TRY_WINDOW_MS, { SystemClock.elapsedRealtime() }, { delay(it) },
+        ) {
             messageRepository.fetchPendingAndWait()
         }
         if (failure != null) {
@@ -62,7 +67,8 @@ class PushSyncWorker @AssistedInject constructor(
         return when (afterFetch(isRetry, failed = failure != null, runAttemptCount, MAX_RETRIES)) {
             AfterFetch.DONE -> Result.success()
             AfterFetch.DONE_CANCEL_RETRIES -> {
-                // Everything that was waiting is in: a retry still backing off has nothing to do.
+                // Everything that was waiting is in: a retry backing off has nothing left to do. One
+                // that's fetching right now is stopped between two messages, which loses nothing.
                 WorkManager.getInstance(applicationContext).cancelUniqueWork(RETRY_WORK_NAME)
                 Result.success()
             }
@@ -102,14 +108,23 @@ class PushSyncWorker @AssistedInject constructor(
          */
         const val MAX_RETRIES = 5
         const val RETRY_BACKOFF_SECONDS = 10L
-        /** Waits before the second and the third try of one run. */
-        val QUICK_RETRY_DELAYS_MS = listOf(1_000L, 3_000L)
+        /** Waits before the second and the third try of one run (over OkHttp's 1 s check, see above). */
+        val QUICK_RETRY_DELAYS_MS = listOf(2_000L, 3_000L)
+        /**
+         * No new try starts later than this into a run: room for one try that timed out (30 s) and
+         * the next. Past it the retry job takes over, so a dead relay doesn't keep this run, and
+         * the pushes queued behind it, for 3 × 30 s.
+         */
+        const val QUICK_TRY_WINDOW_MS = 35_000L
         private const val NOTIFICATION_ID = 0x0BC02
 
         /** One fetch, expedited, run as ordinary work when the app is out of expedited quota. */
         fun request(): OneTimeWorkRequest = OneTimeWorkRequestBuilder<PushSyncWorker>()
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setConstraints(networkNeeded())
+            // Only a job Android stopped halfway (out of time, no network) waits before running
+            // again: 10 s, not WorkManager's default 30 s, as later pushes queue behind it.
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, RETRY_BACKOFF_SECONDS, TimeUnit.SECONDS)
             .build()
 
         /**
@@ -128,34 +143,46 @@ class PushSyncWorker @AssistedInject constructor(
         /**
          * Queue a fetch for a push. Appended, not kept: a push that arrives while a fetch job
          * runs gets its own fetch after it, so a message that reached the relay after that
-         * job read the list isn't left until the next poll. A job in this queue is always
-         * running or about to: none waits out a backoff here (see the class comment).
+         * job read the list isn't left until the next poll. A failed fetch doesn't wait here
+         * for its retries (see the class comment); only a job Android stopped halfway waits,
+         * 10 s, before it runs again.
          */
         fun enqueue(context: Context) {
             WorkManager.getInstance(context)
                 .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request())
         }
 
-        /** A newer failure starts the retries over, from 10 s. */
+        /**
+         * Kept when one is already waiting or running: a later failure neither stops a retry that's
+         * fetching nor starts its backoff over. A finished one (gave up) is replaced.
+         */
         private fun enqueueRetry(context: Context) {
             WorkManager.getInstance(context)
-                .enqueueUniqueWork(RETRY_WORK_NAME, ExistingWorkPolicy.REPLACE, retryRequest())
+                .enqueueUniqueWork(RETRY_WORK_NAME, ExistingWorkPolicy.KEEP, retryRequest())
         }
     }
 }
 
 /**
- * Run [fetch], and again after each of [delaysMs] while it fails. Returns null once a try
- * succeeds, otherwise the last failure. Cancellation isn't a failure: it ends the job.
+ * Run [fetch], and again after each of [delaysMs] while it fails, as long as the next try would
+ * start within [windowMs] of the first ([now] in ms). Returns null once a try succeeds, otherwise
+ * the last failure. Cancellation isn't a failure: it ends the job.
  */
 internal suspend fun fetchWithQuickRetries(
     delaysMs: List<Long>,
+    windowMs: Long,
+    now: () -> Long,
     sleep: suspend (Long) -> Unit,
     fetch: suspend () -> Unit,
 ): Exception? {
+    val start = now()
     var failure: Exception? = null
     for (attempt in 0..delaysMs.size) {
-        if (attempt > 0) sleep(delaysMs[attempt - 1])
+        if (attempt > 0) {
+            val wait = delaysMs[attempt - 1]
+            if (now() - start + wait > windowMs) break
+            sleep(wait)
+        }
         try {
             fetch()
             return null

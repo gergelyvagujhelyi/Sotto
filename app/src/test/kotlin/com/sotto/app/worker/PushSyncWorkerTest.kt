@@ -28,6 +28,9 @@ class PushSyncWorkerTest {
         assertEquals(NetworkType.CONNECTED, spec.constraints.requiredNetworkType)
         assertEquals(0L, spec.initialDelay)
         assertFalse(spec.input.getBoolean("retry", false))
+        // A job Android stopped halfway runs again after 10 s, not WorkManager's default 30 s.
+        assertEquals(BackoffPolicy.EXPONENTIAL, spec.backoffPolicy)
+        assertEquals(10_000L, spec.backoffDelayDuration)
     }
 
     @Test
@@ -43,54 +46,85 @@ class PushSyncWorkerTest {
         assertFalse(spec.expedited)
     }
 
+    /** A clock that moves only when the code under test sleeps or a try takes time. */
+    private class FakeClock {
+        var ms = 0L
+        val slept = mutableListOf<Long>()
+        suspend fun sleep(wait: Long) { slept += wait; ms += wait }
+    }
+
+    private suspend fun quickTries(clock: FakeClock, fetch: suspend () -> Unit) =
+        fetchWithQuickRetries(listOf(2_000L, 3_000L), 35_000L, { clock.ms }, clock::sleep, fetch)
+
     @Test
     fun `a fetch that works the first time neither waits nor tries again`() = runTest {
-        val slept = mutableListOf<Long>()
+        val clock = FakeClock()
         var tries = 0
 
-        val failure = fetchWithQuickRetries(listOf(1_000L, 3_000L), { slept += it }) { tries++ }
+        val failure = quickTries(clock) { tries++ }
 
         assertNull(failure)
         assertEquals(1, tries)
-        assertEquals(emptyList<Long>(), slept)
+        assertEquals(emptyList<Long>(), clock.slept)
     }
 
     @Test
-    fun `a fetch on a dead connection is tried again after a second, and works`() = runTest {
-        val slept = mutableListOf<Long>()
+    fun `a fetch that timed out on a dead connection is tried again after 2 s, and works`() = runTest {
+        val clock = FakeClock()
         var tries = 0
 
-        val failure = fetchWithQuickRetries(listOf(1_000L, 3_000L), { slept += it }) {
+        val failure = quickTries(clock) {
             tries++
-            if (tries == 1) throw SocketTimeoutException("timeout")
+            if (tries == 1) {
+                clock.ms += 30_000L // a page's read timeout
+                throw SocketTimeoutException("timeout")
+            }
         }
 
         assertNull(failure)
         assertEquals(2, tries)
-        assertEquals(listOf(1_000L), slept)
+        assertEquals(listOf(2_000L), clock.slept)
     }
 
     @Test
-    fun `three failed tries return the last failure`() = runTest {
-        val slept = mutableListOf<Long>()
+    fun `three quick failures return the last one`() = runTest {
+        val clock = FakeClock()
         val last = IOException("third")
         var tries = 0
 
-        val failure = fetchWithQuickRetries(listOf(1_000L, 3_000L), { slept += it }) {
+        val failure = quickTries(clock) {
             tries++
             throw if (tries == 3) last else IOException("try $tries")
         }
 
         assertSame(last, failure)
         assertEquals(3, tries)
-        assertEquals(listOf(1_000L, 3_000L), slept)
+        assertEquals(listOf(2_000L, 3_000L), clock.slept)
+    }
+
+    @Test
+    fun `no try starts past the window, so a dead relay doesn't hold the queue for three timeouts`() = runTest {
+        val clock = FakeClock()
+        var tries = 0
+
+        val failure = quickTries(clock) {
+            tries++
+            clock.ms += 30_000L
+            throw SocketTimeoutException("timeout $tries")
+        }
+
+        // The second try starts at 32 s (inside 35 s); a third would start at 65 s.
+        assertEquals("timeout 2", failure?.message)
+        assertEquals(2, tries)
+        assertEquals(listOf(2_000L), clock.slept)
     }
 
     @Test
     fun `cancellation ends the tries instead of counting as a failure`() = runTest {
+        val clock = FakeClock()
         var tries = 0
         try {
-            fetchWithQuickRetries(listOf(1_000L, 3_000L), {}) {
+            quickTries(clock) {
                 tries++
                 throw CancellationException("job stopped")
             }
