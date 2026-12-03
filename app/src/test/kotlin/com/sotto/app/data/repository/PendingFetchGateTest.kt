@@ -131,4 +131,50 @@ class PendingFetchGateTest {
 
         assertEquals(2, passes)
     }
+
+    @Test
+    fun `a trigger during fetchAndWait still gets its fetch when the job is stopped`() = runTest {
+        val gate = PendingFetchGate(backgroundScope)
+        val firstPass = CompletableDeferred<Unit>()
+        var passes = 0
+        val fetch: suspend () -> Unit = {
+            passes++
+            if (passes == 1) firstPass.await() // the job is stopped here
+        }
+
+        val job = launch { gate.fetchAndWait(fetch) }
+        runCurrent()
+        gate.fetchOrRequest(fetch) // returns without fetching: counts on the running one
+        job.cancel()
+        job.join()
+        advanceUntilIdle()
+
+        assertEquals(2, passes)
+    }
+
+    @Test
+    fun `a failing fetchAndWait leaves the trigger to its caller's next try`() = runTest {
+        val gate = PendingFetchGate(backgroundScope)
+        val firstPass = CompletableDeferred<Unit>()
+        var passes = 0
+        val fetch: suspend () -> Unit = {
+            passes++
+            if (passes == 1) {
+                firstPass.await()
+                throw IllegalStateException("network lost")
+            }
+        }
+
+        val failing = launch { runCatching { gate.fetchAndWait(fetch) } }
+        runCurrent()
+        gate.fetchOrRequest(fetch)
+        firstPass.complete(Unit)
+        failing.join()
+        advanceUntilIdle()
+        // No fetch of the gate's own: it would compete with the job's next try.
+        assertEquals(1, passes)
+
+        gate.fetchAndWait(fetch) // the job's next try
+        assertEquals(2, passes)
+    }
 }

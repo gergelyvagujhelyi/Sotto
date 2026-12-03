@@ -37,16 +37,7 @@ internal class PendingFetchGate(private val rerunScope: CoroutineScope) {
             // A request that came in while this run was failing, being cancelled, or past its
             // last check returned without fetching: run it here, or the message it announced
             // waits for the next poll (up to 15 minutes).
-            if (requestedAgain) {
-                rerunScope.launch {
-                    try {
-                        fetchOrRequest(fetch)
-                    } catch (e: Exception) {
-                        if (e is CancellationException) throw e
-                        // The next trigger or poll fetches again.
-                    }
-                }
-            }
+            if (requestedAgain) rerunLater(fetch)
         }
     }
 
@@ -56,11 +47,30 @@ internal class PendingFetchGate(private val rerunScope: CoroutineScope) {
      * fetch throws, for the caller to retry.
      */
     suspend fun fetchAndWait(fetch: suspend () -> Unit) {
-        do {
-            lock.withLock { fetchUntilNoRequest(fetch) }
-            // A request that came in between the last check and the unlock returned without
-            // fetching, counting on this run: go round for it too.
-        } while (requestedAgain)
+        try {
+            do {
+                lock.withLock { fetchUntilNoRequest(fetch) }
+                // A request that came in between the last check and the unlock returned without
+                // fetching, counting on this run: go round for it too.
+            } while (requestedAgain)
+        } catch (e: CancellationException) {
+            // Stopped (Android stopping the job): a request that came in meanwhile returned
+            // without fetching, counting on this run. Run it here, as fetchOrRequest does. After a
+            // failure the caller tries again itself, and a fetch here would only compete with it.
+            if (requestedAgain) rerunLater(fetch)
+            throw e
+        }
+    }
+
+    private fun rerunLater(fetch: suspend () -> Unit) {
+        rerunScope.launch {
+            try {
+                fetchOrRequest(fetch)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                // The next trigger or poll fetches again.
+            }
+        }
     }
 
     private suspend fun fetchUntilNoRequest(fetch: suspend () -> Unit) {
