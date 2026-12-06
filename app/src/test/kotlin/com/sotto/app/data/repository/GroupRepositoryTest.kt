@@ -63,6 +63,8 @@ class GroupRepositoryTest {
         val notified = mutableListOf<Pair<String, String>>()
         val invitations = mutableListOf<String>()
         var outboxScheduled = 0
+        /** When each copy the relay took was queued (for Diagnostics' slow sends). */
+        val notedSent = mutableListOf<Long>()
         /** Seals per recipient: a retry must not seal a copy again. */
         val seals = mutableMapOf<String, Int>()
         /** Sealing for these finds an endorsed key change (as MessageRepositoryImpl.recordRemoteRotation reports it). */
@@ -113,6 +115,7 @@ class GroupRepositoryTest {
             override suspend fun refreshAfterUnsend(group: GroupEntity, names: Map<String, String>) { refreshed += group.title }
             override fun unsentNote(ours: Boolean) = if (ours) "You unsent a message" else "Unsent a message"
             override fun scheduleOutbox() { outboxScheduled++ }
+            override fun noteSent(createdAt: Long) { notedSent += createdAt }
         }
 
         val fileDrop = mockk<FileDrop>(relaxed = true)
@@ -249,7 +252,10 @@ class GroupRepositoryTest {
     fun `an invitation from someone who isn't an accepted contact is dropped`() = runTest {
         // Dagny doesn't know Bjorn; she invites him anyway.
         dagny.knows("bjorn")
+        val queuedAt = relay.clock
         val id = dagny.repo.createGroup("Spam", listOf("bjorn"))
+        // The relay took the invitation: Diagnostics heard, with when it was queued.
+        assertEquals(listOf(queuedAt), dagny.notedSent)
         bjorn.fetch()
         assertNull(bjorn.group(id))
         assertTrue(bjorn.invitations.isEmpty())

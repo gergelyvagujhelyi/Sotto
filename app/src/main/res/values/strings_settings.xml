@@ -78,6 +78,23 @@
     <!-- %1$d minutes late, noticed at %2$s (date and time) -->
     <string name="diag_late_value">%1$d min late, %2$s</string>
     <string name="diag_none">None</string>
+    <!-- From the user's tap to the relay's answer: 10 s or more -->
+    <string name="diag_slow_send">Last slow send (past week)</string>
+    <!-- %1$s how long (e.g. "45 s"), %2$s date and time -->
+    <string name="diag_slow_send_value">%1$s to reach the relay, %2$s</string>
+    <!-- A message the relay didn't answer within 5 s went again on a fresh connection, which answered -->
+    <string name="diag_second_try">Last send moved to a new connection (past week)</string>
+    <string name="diag_last_push">Last Google push</string>
+    <!-- 30 s or more on the way, or delivered at lower priority than the relay asked -->
+    <string name="diag_late_push">Last late Google push (past week)</string>
+    <!-- %1$s how long from Google to this phone (e.g. "2 s"), %2$s date and time -->
+    <string name="diag_push_value">%1$s on the way, %2$s</string>
+    <string name="diag_push_value_lowered">%1$s on the way, priority lowered, %2$s</string>
+    <!-- %1$s date and time -->
+    <string name="diag_push_lowered_value">Priority lowered, %1$s</string>
+    <string name="diag_seconds">%1$d s</string>
+    <string name="diag_minutes">%1$d min</string>
+    <string name="diag_hours">%1$d h</string>
     <!-- Diagnostics > connection test: 20 TCP connections, then 5 requests, to the relay -->
     <string name="diag_test_run">Test the connection</string>
     <string name="diag_test_again">Test again</string>

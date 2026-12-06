@@ -70,6 +70,7 @@ class MessageSigningAndResetTest {
 
     /** Group packets go here; these tests are about one-to-one messages. */
     private val groupRepo = mockk<GroupRepositoryImpl>(relaxed = true)
+    private val deliveryLog = mockk<com.sotto.app.connection.DeliveryLog>(relaxed = true)
 
     @Before
     fun setUp() {
@@ -124,6 +125,7 @@ class MessageSigningAndResetTest {
             resend = resendScheduler,
             backgroundOffers = backgroundOffers,
             receiveRetries = receiveRetries,
+            deliveryLog = deliveryLog,
         )
 
     @After
@@ -215,6 +217,22 @@ class MessageSigningAndResetTest {
         coVerify(exactly = 0) { apiService.sendMessage(match { it.recipientId == "blocked" }) }
         // Only the blocked one is left, and it doesn't count as waiting.
         assertEquals(false, waiting)
+    }
+
+    @Test
+    fun `Diagnostics times a send from when the user first sent it, a resend included`() = runTest {
+        stubSendableSession()
+        every { keyManager.getUserId() } returns "me"
+        coEvery { apiService.sendMessage(any()) } returns SendMessageResponse("relay-1", 2_000L)
+        val before = System.currentTimeMillis()
+        repo.sendMessage("conv", "peer", "Hej", null)
+        io.mockk.verify(exactly = 1) { deliveryLog.sent(match { it >= before }, any()) }
+
+        val failed = failedText("m2", writtenAt = 1_234L)
+        coEvery { messageDao.getById("m2") } returns failed
+        coEvery { messageDao.claimState("m2", MessageState.FAILED.name, MessageState.SENDING.name) } returns 1
+        repo.retryFailed("m2")
+        io.mockk.verify(exactly = 1) { deliveryLog.sent(1_234L, any()) }
     }
 
     @Test

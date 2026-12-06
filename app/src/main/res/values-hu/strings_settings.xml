@@ -72,6 +72,17 @@
     <string name="diag_late">Utolsó késve érkezett üzenet (elmúlt hét)</string>
     <string name="diag_late_value">%1$d perc késés, %2$s</string>
     <string name="diag_none">Nincs</string>
+    <string name="diag_slow_send">Utolsó lassú küldés (elmúlt hét)</string>
+    <string name="diag_slow_send_value">%1$s a szerverig, %2$s</string>
+    <string name="diag_second_try">Utolsó új kapcsolaton elküldött üzenet (elmúlt hét)</string>
+    <string name="diag_last_push">Utolsó Google push</string>
+    <string name="diag_late_push">Utolsó késve érkezett Google push (elmúlt hét)</string>
+    <string name="diag_push_value">%1$s úton, %2$s</string>
+    <string name="diag_push_value_lowered">%1$s úton, csökkentett prioritással, %2$s</string>
+    <string name="diag_push_lowered_value">Csökkentett prioritással, %1$s</string>
+    <string name="diag_seconds">%1$d mp</string>
+    <string name="diag_minutes">%1$d perc</string>
+    <string name="diag_hours">%1$d óra</string>
     <string name="diag_test_run">Kapcsolat tesztelése</string>
     <string name="diag_test_again">Újra</string>
     <string name="diag_test_running">Tesztelés… %1$d / %2$d</string>

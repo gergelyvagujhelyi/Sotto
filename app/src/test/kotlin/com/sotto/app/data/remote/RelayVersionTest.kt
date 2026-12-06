@@ -43,7 +43,7 @@ class RelayVersionTest {
             }
         }
         val relay = mockk<RelayConfig> { every { baseUrl } returns "http://127.0.0.1:${server.localPort}" }
-        api = KtorApiService(mockk<KeyManager>(relaxed = true), mockk(relaxed = true), relay, appUpdates)
+        api = KtorApiService(mockk<KeyManager>(relaxed = true), mockk(relaxed = true), relay, appUpdates, mockk(relaxed = true))
     }
 
     @After

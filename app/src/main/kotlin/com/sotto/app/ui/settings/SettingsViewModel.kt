@@ -40,6 +40,7 @@ class SettingsViewModel @Inject constructor(
     private val networkMonitor: com.sotto.app.connection.DefaultNetworkMonitor,
     private val pushTokens: com.sotto.app.domain.repository.PushTokenRepository,
     private val backgroundOffers: com.sotto.app.connection.BackgroundOfferStore,
+    private val deliveryLog: com.sotto.app.connection.DeliveryLog,
 ) : ViewModel() {
 
     private val _connectionTest = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
@@ -138,6 +139,10 @@ class SettingsViewModel @Inject constructor(
         val late = backgroundOffers.state.value.takeIf { System.currentTimeMillis() - it.lateAt <= 7L * 24 * 60 * 60 * 1000 }
         fun line(label: Int, value: UiText) = DiagnosticsLine(UiText.res(label), value)
         fun onOff(on: Boolean) = UiText.res(if (on) R.string.diag_on else R.string.diag_off)
+        val dateFormat = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+        // Its file is read from disk the first time: not on the main thread.
+        val log = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { deliveryLog.state() }
+        val delivery = deliveryLines(log, System.currentTimeMillis()) { dateFormat.format(java.util.Date(it)) }
         return listOf(
             line(R.string.diag_version, UiText.Plain("${com.sotto.app.BuildConfig.VERSION_NAME} (${com.sotto.app.BuildConfig.VERSION_CODE})")),
             line(R.string.diag_phone, UiText.Plain("${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}")),
@@ -181,7 +186,7 @@ class SettingsViewModel @Inject constructor(
                     UiText.res(R.string.diag_none)
                 },
             ),
-        )
+        ) + delivery
     }
 
     private val _sounds = MutableStateFlow<Sounds?>(null)

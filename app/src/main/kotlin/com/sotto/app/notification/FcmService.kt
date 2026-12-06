@@ -20,6 +20,7 @@ class FcmService : FirebaseMessagingService() {
 
     @Inject lateinit var pushTokenRepository: PushTokenRepository
     @Inject lateinit var webSocketClient: WebSocketClient
+    @Inject lateinit var deliveryLog: com.sotto.app.connection.DeliveryLog
 
     // Firebase calls these on a background thread and stops the service as soon as
     // they return; work launched into a scope would be cancelled in onDestroy before
@@ -40,6 +41,14 @@ class FcmService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
+
+        // For Settings > Diagnostics: how long Google took, and whether it (or Android) lowered
+        // the relay's high priority, which can hold a push back (a phone dozing, an app whose
+        // pushes showed nothing). Before anything else: the app may be stopped soon after.
+        deliveryLog.push(
+            sentAt = message.sentTime,
+            lowered = message.originalPriority == RemoteMessage.PRIORITY_HIGH && message.priority != RemoteMessage.PRIORITY_HIGH,
+        )
 
         // The push notification is a "wake-up" signal only.
         // We never send message content through FCM — the encrypted envelope

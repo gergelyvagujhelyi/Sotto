@@ -84,6 +84,8 @@ class MessageRepositoryImpl @Inject constructor(
     private val receiveRetries: ReceiveRetries,
     /** Messages that waited long on the relay bring back the offer to run in the background. */
     private val backgroundOffers: com.sotto.app.connection.BackgroundOfferStore,
+    /** Settings > Diagnostics notes a message that took long to reach the relay. */
+    private val deliveryLog: com.sotto.app.connection.DeliveryLog,
 ) : MessageRepository, GroupTransport {
 
     override val fileProgress: kotlinx.coroutines.flow.StateFlow<Map<String, Float>> get() = fileDrop.progress
@@ -794,6 +796,7 @@ class MessageRepositoryImpl @Inject constructor(
                 )
             )
             messageDao.updateStateAndTimestamp(messageId, MessageState.SENT.name, response.timestamp)
+            deliveryLog.sent(entity.timestamp)
 
             updateConversationPreview(conversationId, recipientId, entity.preview(context), response.timestamp)
 
@@ -1050,6 +1053,8 @@ class MessageRepositoryImpl @Inject constructor(
                 )
             )
             messageDao.updateStateAndTimestamp(messageId, MessageState.SENT.name, response.timestamp)
+            // From when the user first sent it: a message that failed and went again was that late.
+            deliveryLog.sent(entity.timestamp)
             // The message now sorts as the newest one (relay timestamp): show it in the list.
             updateConversationPreview(entity.conversationId, entity.recipientId, entity.preview(context), response.timestamp)
         } catch (e: Exception) {

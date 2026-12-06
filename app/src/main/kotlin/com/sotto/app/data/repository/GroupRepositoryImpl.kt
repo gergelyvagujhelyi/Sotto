@@ -557,6 +557,7 @@ class GroupRepositoryImpl @Inject constructor(
             )
             transport.get().post(copy.recipientId, sealed, copy.id)
             groupDao.setSent(copy.id, env.now())
+            env.noteSent(copy.createdAt)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {

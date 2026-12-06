@@ -174,6 +174,7 @@ class DirectFileTransferTest {
             resend = mockk(relaxed = true),
             backgroundOffers = mockk(relaxed = true),
             receiveRetries = ReceiveRetries.inMemory(),
+            deliveryLog = mockk(relaxed = true),
         )
     }
 
