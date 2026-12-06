@@ -73,12 +73,28 @@ class KtorApiService @Inject constructor(
     private val appUpdates: com.sotto.app.update.AppUpdates,
 ) : ApiService, java.io.Closeable {
 
-    private val client = HttpClient(OkHttp) {
+    /** The connections [client] keeps open to the relay (OkHttp reuses one for every request). */
+    private val pool = okhttp3.ConnectionPool()
+    private val client = buildClient(pool)
+
+    /**
+     * The same, on connections of its own: a send that [client]'s connection seems to have
+     * swallowed goes again here, where it can't land on that connection (sendMessage).
+     */
+    private val freshPool = okhttp3.ConnectionPool()
+    private val freshClientLazy = lazy { buildClient(freshPool) }
+    private val freshClient by freshClientLazy
+
+    /** How long a send waits before it also goes on a fresh connection (sendHedgeAfterMs); tests shorten it. */
+    internal var sendHedgeBaseMs = SEND_HEDGE_BASE_MS
+
+    private fun buildClient(connections: okhttp3.ConnectionPool) = HttpClient(OkHttp) {
         engine {
             config {
                 connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                 readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                 writeTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                connectionPool(connections)
             }
         }
         // Per request where a call needs longer than the engine's 10 s (sendMessage).
@@ -137,6 +153,7 @@ class KtorApiService @Inject constructor(
 
     override fun close() {
         client.close()
+        if (freshClientLazy.isInitialized()) freshClient.close()
     }
 
     private companion object {
@@ -147,6 +164,17 @@ class KtorApiService @Inject constructor(
         val RETRY_STATUSES = setOf(500, 502, 503, 504)
         /** How long a message send or fetch may go without progress before it counts as failed. */
         const val SEND_SOCKET_TIMEOUT_MS = 30_000L
+
+        /**
+         * A text message's send that hasn't been answered after this long also goes on a fresh
+         * connection (sendMessage). Sends normally take well under a second; a poor line's
+         * resends take up to about 7 s, so some of those go twice, which costs a few kilobytes.
+         */
+        const val SEND_HEDGE_BASE_MS = 5_000L
+        /** Upload speed (bytes per ms, so 25 KB/s) a large message's hedge waits for on top of the base. */
+        const val SEND_HEDGE_BYTES_PER_MS = 25
+        /** The longest a send waits before its hedge, however large: 30 s would be its timeout. */
+        const val SEND_HEDGE_MAX_MS = 20_000L
 
         /**
          * Requests that do no harm when the relay gets them twice: reads, acks, the push
@@ -232,7 +260,32 @@ class KtorApiService @Inject constructor(
     }
 
     override suspend fun sendMessage(request: SendMessageRequest): SendMessageResponse {
-        val response: HttpResponse = client.post("/v1/messages/send") {
+        // Without a client message id the relay can't tell a second copy from a new message.
+        if (request.clientMessageId.isBlank()) return postMessage(client, request)
+        // A connection that died without a word swallows the send until the 30 s timeout, and
+        // the message then waits for a resend: about a minute in all. After a few seconds it
+        // goes on a fresh connection too, and the first answer counts (the relay keeps one copy).
+        return hedged(
+            afterMs = sendHedgeAfterMs(request),
+            first = { postMessage(client, request) },
+            second = {
+                // An idle connection left from an earlier hedge may have died the same way: a new one.
+                freshPool.evictAll()
+                postMessage(freshClient, request)
+            },
+            // The first connection is suspect: drop it (it's idle now), so later requests open a new one.
+            onSecondWon = { pool.evictAll() },
+        )
+    }
+
+    /** [sendHedgeBaseMs], plus time for a large message (a photo) to go up on a slow line. */
+    private fun sendHedgeAfterMs(request: SendMessageRequest): Long {
+        val bytes = request.encryptedBody.length + request.signature.length + request.pqcSignature.length
+        return (sendHedgeBaseMs + bytes / SEND_HEDGE_BYTES_PER_MS).coerceAtMost(maxOf(sendHedgeBaseMs, SEND_HEDGE_MAX_MS))
+    }
+
+    private suspend fun postMessage(on: HttpClient, request: SendMessageRequest): SendMessageResponse {
+        val response: HttpResponse = on.post("/v1/messages/send") {
             header("Authorization", "Bearer ${authToken()}")
             setBody(request)
             // A send on a poor connection can stall for seconds and still arrive: giving up at
