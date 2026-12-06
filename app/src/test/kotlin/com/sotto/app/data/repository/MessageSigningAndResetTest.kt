@@ -236,6 +236,20 @@ class MessageSigningAndResetTest {
     }
 
     @Test
+    fun `a voice message's upload time isn't a slow send`() = runTest {
+        stubSendableSession()
+        every { keyManager.getUserId() } returns "me"
+        coEvery { apiService.sendMessage(any()) } returns SendMessageResponse("relay-1", 2_000L)
+        val voice = failedText("m4", writtenAt = 1_234L).copy(mediaKind = com.sotto.app.domain.model.MediaKind.VOICE.wire, mediaKey = ByteArray(32))
+        coEvery { messageDao.getById("m4") } returns voice
+        coEvery { mediaStore.load("m4", any()) } returns ByteArray(2_000) { 1 }
+        coEvery { messageDao.claimState("m4", MessageState.FAILED.name, MessageState.SENDING.name) } returns 1
+        repo.retryFailed("m4")
+        coVerify(exactly = 1) { apiService.sendMessage(match { it.clientMessageId == "m4" }) }
+        io.mockk.verify(exactly = 0) { deliveryLog.sent(any(), any()) }
+    }
+
+    @Test
     fun `a failing Ed25519 signature fails the message too, instead of leaving it sending`() = runTest {
         stubSendableSession()
         every { keyManager.sign(any()) } throws IllegalStateException("No signing key available")

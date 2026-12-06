@@ -38,7 +38,13 @@ fun isLatePush(delayMs: Long, lowered: Boolean): Boolean = lowered || delayMs >=
 class DeliveryLog @Inject constructor(@ApplicationContext private val context: Context) {
     private val prefs by lazy { context.getSharedPreferences("delivery_log", Context.MODE_PRIVATE) }
 
-    fun state(): DeliveryLogState = DeliveryLogState(
+    fun state(): DeliveryLogState = try {
+        read()
+    } catch (_: Exception) {
+        DeliveryLogState() // Diagnostics still opens, these lines saying None
+    }
+
+    private fun read() = DeliveryLogState(
         slowSendAt = prefs.getLong(SLOW_SEND_AT, 0),
         slowSendMs = prefs.getLong(SLOW_SEND_MS_KEY, 0),
         secondTryAt = prefs.getLong(SECOND_TRY_AT, 0),
@@ -52,13 +58,13 @@ class DeliveryLog @Inject constructor(@ApplicationContext private val context: C
 
     /**
      * The relay took our message [createdAt] (when the user sent it, on this phone's clock) now:
-     * kept if that took [SLOW_SEND_MS] or more. Both times are this phone's, so its clock being
-     * off doesn't matter.
+     * kept if that took [SLOW_SEND_MS] or more, but not past [MAX_SLOW_SEND_MS]. Both times are
+     * this phone's, so its clock being off doesn't matter.
      */
     @Synchronized
     fun sent(createdAt: Long, now: Long = System.currentTimeMillis()) {
         val took = now - createdAt
-        if (createdAt <= 0 || took < SLOW_SEND_MS) return
+        if (createdAt <= 0 || took < SLOW_SEND_MS || took > MAX_SLOW_SEND_MS) return
         quietly {
             prefs.edit {
                 putLong(SLOW_SEND_AT, now)
@@ -77,12 +83,12 @@ class DeliveryLog @Inject constructor(@ApplicationContext private val context: C
      * A push came now. [sentAt] is when Google says it was sent (its clock, so a phone clock that's
      * off shows here; most phones set theirs from the network); [lowered] if Android or Google
      * delivered it at lower priority than the relay asked for, which may hold it back.
-     * Written at once (commit): Android may stop the app soon after a push.
+     * Written in the background (apply): Android writes it out before it stops the push's service.
      */
     @Synchronized
     fun push(sentAt: Long, lowered: Boolean, now: Long = System.currentTimeMillis()) {
         val delay = pushDelay(sentAt, now)
-        quietly { prefs.edit(commit = true) {
+        quietly { prefs.edit {
             putLong(PUSH_AT, now)
             putLong(PUSH_DELAY, delay)
             putBoolean(PUSH_LOWERED, lowered)
@@ -108,6 +114,11 @@ class DeliveryLog @Inject constructor(@ApplicationContext private val context: C
     companion object {
         /** A message this long from the user's tap to the relay's answer was slow (a working line takes well under 2 s). */
         const val SLOW_SEND_MS = 10_000L
+        /**
+         * Longer than this, the phone was offline or the user tapped an old failed message: not a
+         * slow line, and it would hide the slow send someone asks about.
+         */
+        const val MAX_SLOW_SEND_MS = 60 * 60_000L
         /** A push this long after Google sent it was late (they usually take a second or two). */
         const val LATE_PUSH_MS = 30_000L
         /** Diagnostics shows what happened in the past week. */

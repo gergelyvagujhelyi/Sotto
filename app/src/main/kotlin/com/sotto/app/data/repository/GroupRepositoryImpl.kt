@@ -557,7 +557,9 @@ class GroupRepositoryImpl @Inject constructor(
             )
             transport.get().post(copy.recipientId, sealed, copy.id)
             groupDao.setSent(copy.id, env.now())
-            env.noteSent(copy.createdAt)
+            // A message the user sent, not a copy that waited for the member's keys: that wait
+            // isn't the line's. Control packets (invitations, roster changes) aren't sends of theirs.
+            if (copy.messageId != null && copy.lastError != ERROR_KEYS && copy.lastError != ERROR_NO_KEYS) env.noteSent(copy.createdAt)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {

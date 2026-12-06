@@ -31,6 +31,14 @@ class DeliveryLogTest {
     }
 
     @Test
+    fun `past an hour it wasn't the line - the phone was offline or an old message was tapped`() {
+        log.sent(createdAt = 1_000, now = 1_000 + DeliveryLog.MAX_SLOW_SEND_MS + 1)
+        assertEquals(0L, log.state().slowSendAt)
+        log.sent(createdAt = 1_000, now = 1_000 + DeliveryLog.MAX_SLOW_SEND_MS)
+        assertEquals(DeliveryLog.MAX_SLOW_SEND_MS, log.state().slowSendMs)
+    }
+
+    @Test
     fun `a send without a time is ignored`() {
         log.sent(createdAt = 0, now = 95_000)
         assertEquals(0L, log.state().slowSendAt)
@@ -74,6 +82,7 @@ class DeliveryLogTest {
         broken.sent(createdAt = 1_000, now = 60_000)
         broken.secondTryAnswered(now = 60_000)
         broken.push(sentAt = 1_000, lowered = true, now = 60_000)
+        assertEquals("Diagnostics still opens", DeliveryLogState(), broken.state())
     }
 
     private fun context(prefs: SharedPreferences) = mockk<Context> {

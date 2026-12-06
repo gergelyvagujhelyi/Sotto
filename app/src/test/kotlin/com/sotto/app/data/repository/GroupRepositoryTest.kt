@@ -229,7 +229,11 @@ class GroupRepositoryTest {
         astrid.repo.flushOutbox()
         fetchAll()
         assertEquals(GroupStatus.ACTIVE, bjorn.status(id))
+        // Diagnostics times what the user sent, not the invitation or the roster that went before.
+        assertTrue(astrid.notedSent.isEmpty())
+        val queuedAt = relay.clock
         astrid.repo.sendText(id, "Välkommen!")
+        assertEquals(listOf(queuedAt), astrid.notedSent)
         fetchAll()
         assertEquals(listOf("astrid" to "Välkommen!"), bjorn.texts(id))
     }
@@ -252,10 +256,7 @@ class GroupRepositoryTest {
     fun `an invitation from someone who isn't an accepted contact is dropped`() = runTest {
         // Dagny doesn't know Bjorn; she invites him anyway.
         dagny.knows("bjorn")
-        val queuedAt = relay.clock
         val id = dagny.repo.createGroup("Spam", listOf("bjorn"))
-        // The relay took the invitation: Diagnostics heard, with when it was queued.
-        assertEquals(listOf(queuedAt), dagny.notedSent)
         bjorn.fetch()
         assertNull(bjorn.group(id))
         assertTrue(bjorn.invitations.isEmpty())
