@@ -1,0 +1,79 @@
+package com.sotto.app.data.remote
+
+import com.sotto.app.connection.RelayConfig
+import com.sotto.app.crypto.KeyManager
+import com.sotto.app.data.remote.dto.SendMessageRequest
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
+import okhttp3.Protocol
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.TimeUnit
+
+/**
+ * KtorApiService against an HTTP/2 stand-in, as the relay speaks: every request shares one
+ * connection, so a second try only helps if it gets a connection of its own.
+ */
+class RelayHttp2Test {
+    private val server = MockWebServer().apply { protocols = listOf(Protocol.H2_PRIOR_KNOWLEDGE) }
+    private lateinit var api: KtorApiService
+    private var tokens = 0
+
+    @Before
+    fun setUp() {
+        server.start()
+        relayEngineForTests = { protocols(listOf(Protocol.H2_PRIOR_KNOWLEDGE)) }
+        val keyManager = mockk<KeyManager>(relaxed = true) {
+            every { generateAuthToken(any()) } answers { "token-${++tokens}" }
+        }
+        val relay = mockk<RelayConfig> { every { baseUrl } returns server.url("/").toString().trimEnd('/') }
+        api = KtorApiService(keyManager, mockk(relaxed = true), relay, mockk(relaxed = true))
+        api.sendHedgeAfterMs = 300
+    }
+
+    @After
+    fun tearDown() {
+        api.close()
+        relayEngineForTests = null
+        server.shutdown()
+    }
+
+    private fun ok() = MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json")
+        .setBody("""{"message_id":"r1","timestamp":5}""")
+
+    private fun message(id: String) = SendMessageRequest(recipientId = "peer", encryptedBody = "AA==", nonce = "AA==", clientMessageId = id)
+
+    @Test
+    fun `a second try opens a connection of its own, and later sends stay on it`() = runBlocking {
+        server.enqueue(ok()) // opens the line's connection
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)) // swallowed, as on a dead connection
+        server.enqueue(ok()) // the second try
+        server.enqueue(ok()) // the next send
+
+        api.sendMessage(message("m1"))
+        val started = System.nanoTime()
+        assertEquals(5L, api.sendMessage(message("m2")).timestamp)
+        val tookMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue("answered by the second try, not the 30 s timeout (took $tookMs ms)", tookMs < 5_000)
+        api.sendMessage(message("m3"))
+
+        val warmUp = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val swallowed = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val second = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val next = server.takeRequest(1, TimeUnit.SECONDS)!!
+        // sequenceNumber counts requests on their connection: 0 is a new connection.
+        assertEquals(0, warmUp.sequenceNumber)
+        assertEquals("the swallowed send went on the line's connection", 1, swallowed.sequenceNumber)
+        assertEquals("the second try opened a connection of its own", 0, second.sequenceNumber)
+        assertEquals("the next send went on the connection that answered", 1, next.sequenceNumber)
+        assertNotEquals(swallowed.getHeader("Authorization"), second.getHeader("Authorization"))
+    }
+}

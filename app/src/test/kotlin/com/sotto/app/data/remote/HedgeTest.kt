@@ -84,7 +84,7 @@ class HedgeTest {
     }
 
     @Test
-    fun `when both fail the earlier failure is thrown`() = runTest {
+    fun `when both fail the first try's failure is thrown, as without a hedge`() = runTest {
         try {
             hedged<String>({ delay(5_000) },
                 first = { delay(6_000); throw IOException("timed out") },
@@ -92,8 +92,8 @@ class HedgeTest {
             )
             fail("expected a failure")
         } catch (e: IOException) {
-            // The second try failed first (at 5.5 s), so its failure is the one reported.
-            assertEquals("no route", e.message)
+            // The second try failed first (at 5.5 s), but a hedge mustn't change how a call fails.
+            assertEquals("timed out", e.message)
         }
         assertEquals(6_000, currentTime)
     }

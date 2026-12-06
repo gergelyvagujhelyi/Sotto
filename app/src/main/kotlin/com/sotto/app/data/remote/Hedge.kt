@@ -18,7 +18,8 @@ import kotlinx.coroutines.selects.select
  * later. [second] goes on a fresh connection instead, so it gets through in a second or two.
  *
  * - [first] ending before [waitBeforeSecond] returns, well or not, is the answer, as without a hedge.
- * - Once both run, one failing waits for the other; if both fail, the earlier failure is thrown.
+ * - Once both run, one failing waits for the other; if both fail, [first]'s failure is thrown, as it
+ *   would be without a hedge (the second try mustn't change how a call fails).
  * - [onSecondWon] runs once [first] is cancelled and finished.
  *
  * Each try's outcome is kept in its own Deferred and picked with select, so none can be lost when
@@ -71,5 +72,6 @@ internal suspend fun <T> hedged(
     }
     val laterResult = later.await()
     if (laterResult.isSuccess && later === b) onSecondWon()
-    laterResult.getOrElse { throw earlierResult.exceptionOrNull()!! }
+    if (laterResult.isSuccess) return@coroutineScope laterResult.getOrThrow()
+    throw (if (earlier === a) earlierResult else laterResult).exceptionOrNull()!!
 }
