@@ -121,6 +121,7 @@ jobs:
           } > release-notes.md
 
       - name: Create GitHub Release
+        id: gh_release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.tag }}
@@ -132,20 +133,6 @@ jobs:
             app/build/outputs/apk/release/*.apk
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/bundle/release/*.aab
-
-      # Phones on an older app hear from their relay when this version's app is out: the
-      # relay tells them as soon as this signed call says so. The call is tried again for up
-      # to 10 minutes: the merge's own deploy may still be restarting the relay. The relay
-      # holds the public half of CI_RELEASE_KEY; RELAY_URL is a secret only to keep the host
-      # out of the public logs. Never fails the release.
-      - name: Tell the relay the app is out
-        env:
-          RELAY_URL: ${{ secrets.RELAY_URL }}
-          CI_RELEASE_KEY: ${{ secrets.CI_RELEASE_KEY }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          bash .github/scripts/notify_relay.sh "${TAG#v}" \
-            || echo "::warning::The relay never took the call: phones learn of the release when they next reach it."
 
       - name: Upload to Google Play
         if: ${{ env.GOOGLE_PLAY_JSON != '' }}
@@ -159,3 +146,21 @@ jobs:
           track: production
           status: completed
           changesNotSentForReview: false
+
+      # Phones on an older app hear from their relay when this version's app is out: the
+      # relay tells them as soon as this signed call says so. The call is tried again for up
+      # to 10 minutes: the merge's own deploy may still be restarting the relay. The relay
+      # holds the public half of CI_RELEASE_KEY; RELAY_URL is a secret only to keep the host
+      # out of the public logs. Never fails the release.
+      - name: Tell the relay the app is out
+        # Last, so its wait never holds anything back; only once the release is published.
+        if: ${{ !cancelled() && steps.gh_release.outcome == 'success' }}
+        timeout-minutes: 12
+        continue-on-error: true
+        env:
+          RELAY_URL: ${{ secrets.RELAY_URL }}
+          CI_RELEASE_KEY: ${{ secrets.CI_RELEASE_KEY }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          bash .github/scripts/notify_relay.sh "${TAG#v}" \
+            || echo "::warning::The relay never took the call: phones learn of the release when they next reach it."

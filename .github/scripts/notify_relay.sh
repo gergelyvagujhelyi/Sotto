@@ -3,7 +3,7 @@
 # apps right away (server/app/services/app_release.py). The call is signed with the release
 # workflow's Ed25519 key, CI_RELEASE_KEY (PEM); the relay holds the public half.
 # Env: RELAY_URL, CI_RELEASE_KEY; OPENSSL overrides the openssl binary (it needs 3.x);
-# NOTIFY_TRIES and NOTIFY_WAIT_S (default 40 tries 15 s apart: 10 minutes).
+# NOTIFY_FOR_S (default 600: how long to keep trying) and NOTIFY_WAIT_S (15: between tries).
 #
 # The merge that goes with a release deploys the relay while the tag builds the APK, and the
 # two can finish together: the relay may be restarting (no answer, 502) or still on the older
@@ -15,30 +15,47 @@ if [ -z "${RELAY_URL:-}" ] || [ -z "${CI_RELEASE_KEY:-}" ]; then
   echo "RELAY_URL or CI_RELEASE_KEY not set: the relay will notice the release by itself."
   exit 0
 fi
-tries="${NOTIFY_TRIES:-40}"
+deadline=$(( $(date +%s) + ${NOTIFY_FOR_S:-600} ))
 wait_s="${NOTIFY_WAIT_S:-15}"
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 printf '%s\n' "$CI_RELEASE_KEY" > "$dir/key.pem"
-for try in $(seq 1 "$tries"); do
+try=0
+while :; do
+  try=$((try + 1))
   ts=$(python3 -c 'import time; print(int(time.time() * 1000))')
   printf 'sotto-app-release:%s:%s' "$version" "$ts" > "$dir/payload"
   sig=$("${OPENSSL:-openssl}" pkeyutl -sign -inkey "$dir/key.pem" -rawin -in "$dir/payload" | base64 | tr -d '\n')
-  status=$(curl -sS -m 20 -o "$dir/answer" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  rm -f "$dir/answer"
+  # curl's own messages stay out of the log: they name the relay's host, which RELAY_URL keeps
+  # out of public logs. Its exit code says what went wrong (6 no DNS, 7 refused, 28 timeout, 35/60 TLS).
+  curl_exit=0
+  status=$(curl -s -m 20 -o "$dir/answer" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
     -d "{\"version\":\"$version\",\"ts\":$ts,\"signature\":\"$sig\"}" \
-    "${RELAY_URL%/}/v1/app-release" 2>/dev/null) || status=000
+    "${RELAY_URL%/}/v1/app-release") || curl_exit=$?
+  answer=$(cat "$dir/answer" 2>/dev/null || true)
   case "$status" in
     2??)
-      echo "The relay has it (try $try): $(cat "$dir/answer")"
+      echo "The relay has it (try $try): $answer"
       exit 0 ;;
-    401)
-      # Not the key the relay knows: trying again won't change that.
-      echo "The relay refused the call: $(cat "$dir/answer")" >&2
+    409)
+      # "This relay runs X": waiting helps only while X is older (its deploy is on the way).
+      runs=$(printf '%s' "$answer" | python3 -c 'import json, sys; print(json.load(sys.stdin)["detail"].rsplit(" ", 1)[-1])' 2>/dev/null || true)
+      if [ -n "$runs" ] && [ "$(printf '%s\n%s\n' "$runs" "$version" | sort -V | tail -1)" = "$runs" ]; then
+        echo "The relay runs $runs, not older than $version: it has its own release to tell."
+        exit 0
+      fi ;;
+    000|5??|429) ;;
+    *)
+      # A refused signature (401), a wrong address (404), a rejected call: trying again won't help.
+      echo "The relay refused the call ($status): $answer" >&2
       exit 1 ;;
   esac
-  # 000 (no answer), 5xx (restarting), 409 (its deploy of this version isn't done yet).
-  echo "Try $try of $tries: the relay answered $status; again in $wait_s s."
-  [ "$try" -lt "$tries" ] && sleep "$wait_s"
+  if [ "$status" = 000 ]; then what="no answer (curl exit $curl_exit)"; else what="$status"; fi
+  if [ $(( $(date +%s) + wait_s )) -ge "$deadline" ]; then
+    echo "The relay never took the call (last: $what after $try tries)." >&2
+    exit 1
+  fi
+  echo "Try $try: $what; again in $wait_s s."
+  sleep "$wait_s"
 done
-echo "The relay never took the call." >&2
-exit 1
