@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- The phone's own background colour, the one Material You uses from Android 14. -->
-    <color name="window_background">@android:color/system_background_light</color>
-</resources>
