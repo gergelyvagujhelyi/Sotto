@@ -146,6 +146,30 @@ class RelayRetryTest {
     }
 
     @Test
+    fun `the connections that got through take over from the dead ones`() = runBlocking {
+        api.sendHedgeBaseMs = 300
+        val before = api.currentLine()
+        script += STALL
+        api.sendMessage(message)
+        val after = api.currentLine()
+        assertNotEquals("later requests go on the line that answered", before, after)
+        // The next send goes on it at once, with no second try.
+        api.sendMessage(message.copy(clientMessageId = "m2"))
+        assertEquals(3, auth.size)
+        assertEquals(after, api.currentLine())
+    }
+
+    @Test
+    fun `a first try that answers in the end keeps its line`() = runBlocking {
+        api.sendHedgeBaseMs = 300
+        val before = api.currentLine()
+        script += SLOW // the first try answers after 1 s
+        script += STALL // the second never does
+        assertEquals(5L, api.sendMessage(message).timestamp)
+        assertEquals(before, api.currentLine())
+    }
+
+    @Test
     fun `a slow answer goes twice and counts once`() = runBlocking {
         api.sendHedgeBaseMs = 300
         script += SLOW

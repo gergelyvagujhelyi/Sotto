@@ -54,6 +54,7 @@ import javax.inject.Singleton
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.launch
 
 /**
  * Production API client that communicates with the Python FastAPI relay server.
@@ -73,17 +74,31 @@ class KtorApiService @Inject constructor(
     private val appUpdates: com.sotto.app.update.AppUpdates,
 ) : ApiService, java.io.Closeable {
 
-    /** The connections [client] keeps open to the relay (OkHttp reuses one for every request). */
-    private val pool = okhttp3.ConnectionPool()
-    private val client = buildClient(pool)
-
     /**
-     * The same, on connections of its own: a send that [client]'s connection seems to have
-     * swallowed goes again here, where it can't land on that connection (sendMessage).
+     * A client and the connections it keeps open to the relay. Each has a pool of its own: Ktor
+     * builds every OkHttp engine from one shared prototype, so clients would otherwise share
+     * connections, and a hedge (sendMessage) could land on the very connection it works around.
      */
-    private val freshPool = okhttp3.ConnectionPool()
-    private val freshClientLazy = lazy { buildClient(freshPool) }
-    private val freshClient by freshClientLazy
+    private class Line(val pool: okhttp3.ConnectionPool, val http: HttpClient)
+
+    private fun newLine(): Line = okhttp3.ConnectionPool().let { Line(it, buildClient(it)) }
+
+    /** Guards [line], [spare], [retiring] and [closed]. */
+    private val lines = Any()
+
+    /** What every request goes on. A hedge that wins puts its own line here (promote). */
+    @Volatile private var line = newLine()
+    private val client: HttpClient get() = line.http
+
+    /** Which line requests go on now: tests check that a hedge that got through takes over. */
+    @androidx.annotation.VisibleForTesting
+    internal fun currentLine(): Any = line
+
+    /** Fresh connections for a send whose first try seems swallowed: made when first needed, and anew once one takes over. */
+    private var spare: Line? = null
+    /** Lines a hedge replaced, closed once the requests still on them are over. */
+    private val retiring = mutableListOf<Line>()
+    private var closed = false
 
     /** How long a send waits before it also goes on a fresh connection (sendHedgeAfterMs); tests shorten it. */
     internal var sendHedgeBaseMs = SEND_HEDGE_BASE_MS
@@ -152,8 +167,36 @@ class KtorApiService @Inject constructor(
     }
 
     override fun close() {
-        client.close()
-        if (freshClientLazy.isInitialized()) freshClient.close()
+        val all = synchronized(lines) {
+            closed = true
+            listOfNotNull(line, spare) + retiring
+        }
+        all.forEach { it.http.close() }
+    }
+
+    private fun spareLine(): Line = synchronized(lines) { spare ?: newLine().also { spare = it } }
+
+    /**
+     * [winner] got through where [stuck] didn't: its connections take over. Over HTTP/2 every request
+     * shares one connection, which OkHttp keeps using while any request is still on it, so the old
+     * line can't simply drop it; it's closed once those requests are over (at worst by their 30 s
+     * timeout), and new requests go on [winner] meanwhile.
+     */
+    private fun promote(stuck: Line, winner: Line) {
+        val old = synchronized(lines) {
+            // Another hedge may have moved on already (several sends stuck at once): keep its line.
+            if (closed || line !== stuck) return
+            val old = line
+            line = winner
+            if (spare === winner) spare = null
+            retiring += old
+            old
+        }
+        winner.http.launch {
+            kotlinx.coroutines.delay(RETIRE_AFTER_MS)
+            synchronized(lines) { retiring -= old }
+            old.http.close()
+        }
     }
 
     private companion object {
@@ -175,6 +218,8 @@ class KtorApiService @Inject constructor(
         const val SEND_HEDGE_BYTES_PER_MS = 25
         /** The longest a send waits before its hedge, however large: 30 s would be its timeout. */
         const val SEND_HEDGE_MAX_MS = 20_000L
+        /** When a replaced line closes: after the longest its requests can still run (SEND_SOCKET_TIMEOUT_MS). */
+        const val RETIRE_AFTER_MS = 60_000L
 
         /**
          * Requests that do no harm when the relay gets them twice: reads, acks, the push
@@ -265,16 +310,19 @@ class KtorApiService @Inject constructor(
         // A connection that died without a word swallows the send until the 30 s timeout, and
         // the message then waits for a resend: about a minute in all. After a few seconds it
         // goes on a fresh connection too, and the first answer counts (the relay keeps one copy).
+        val first = line
+        var second: Line? = null
         return hedged(
             afterMs = sendHedgeAfterMs(request),
-            first = { postMessage(client, request) },
+            first = { postMessage(first.http, request) },
             second = {
+                val spare = spareLine().also { second = it }
                 // An idle connection left from an earlier hedge may have died the same way: a new one.
-                freshPool.evictAll()
-                postMessage(freshClient, request)
+                spare.pool.evictAll()
+                postMessage(spare.http, request)
             },
-            // The first connection is suspect: drop it (it's idle now), so later requests open a new one.
-            onSecondWon = { pool.evictAll() },
+            // The first line's connection is suspect: later requests go on the one that got through.
+            onSecondWon = { second?.let { promote(stuck = first, winner = it) } },
         )
     }
 
