@@ -60,7 +60,7 @@ class RelayRetryTest {
                         else -> """{"detail":"down"}"""
                     }
                     s.getOutputStream().write(
-                        ("HTTP/1.1 ${if (status == SLOW) 200 else status} X\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n" +
+                        ("HTTP/1.1 ${if (status < 0) 200 else status} X\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n" +
                             "Connection: close\r\n\r\n$body").toByteArray()
                     )
                 } }
@@ -135,7 +135,7 @@ class RelayRetryTest {
 
     @Test
     fun `a send the relay never answers goes again on a fresh connection`() = runBlocking {
-        api.sendHedgeBaseMs = 300
+        api.sendHedgeAfterMs = 300
         script += STALL
         val started = System.nanoTime()
         assertEquals(5L, api.sendMessage(message).timestamp)
@@ -147,7 +147,7 @@ class RelayRetryTest {
 
     @Test
     fun `the connections that got through take over from the dead ones`() = runBlocking {
-        api.sendHedgeBaseMs = 300
+        api.sendHedgeAfterMs = 300
         val before = api.currentLine()
         script += STALL
         api.sendMessage(message)
@@ -160,8 +160,17 @@ class RelayRetryTest {
     }
 
     @Test
+    fun `a photo is never sent twice - it may still be going up on a slow line`() = runBlocking {
+        api.sendHedgeAfterMs = 300
+        script += SLOW
+        val photo = message.copy(encryptedBody = "A".repeat(200 * 1024))
+        assertEquals(5L, api.sendMessage(photo).timestamp)
+        assertEquals(1, auth.size)
+    }
+
+    @Test
     fun `a first try that answers in the end keeps its line`() = runBlocking {
-        api.sendHedgeBaseMs = 300
+        api.sendHedgeAfterMs = 300
         val before = api.currentLine()
         script += SLOW // the first try answers after 1 s
         script += STALL // the second never does
@@ -171,7 +180,7 @@ class RelayRetryTest {
 
     @Test
     fun `a slow answer goes twice and counts once`() = runBlocking {
-        api.sendHedgeBaseMs = 300
+        api.sendHedgeAfterMs = 300
         script += SLOW
         script += SLOW
         assertEquals(5L, api.sendMessage(message).timestamp)
@@ -180,7 +189,7 @@ class RelayRetryTest {
 
     @Test
     fun `a message without a client id never goes twice - the relay would keep both`() = runBlocking {
-        api.sendHedgeBaseMs = 300
+        api.sendHedgeAfterMs = 300
         script += SLOW
         assertEquals(5L, api.sendMessage(message.copy(clientMessageId = "")).timestamp)
         assertEquals(1, auth.size)

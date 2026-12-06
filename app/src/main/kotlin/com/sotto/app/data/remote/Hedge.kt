@@ -7,27 +7,26 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Runs [first]; if it hasn't ended after [afterMs], runs [second] beside it, and returns whichever
- * succeeds first, cancelling the other. Only for calls that may happen twice (the relay keeps one
- * copy of a message per client message id).
+ * Runs [first]; if it hasn't ended once [waitBeforeSecond] returns, runs [second] beside it, and
+ * returns whichever succeeds first, cancelling the other. Only for calls that may happen twice (the
+ * relay keeps one copy of a message per client message id).
  *
  * A connection can die without a word (a NAT or a home router forgetting it, a phone changing
  * networks): what's sent on it goes nowhere, and only the socket timeout ends the call, 30 s
  * later. [second] goes on a fresh connection instead, so it gets through in a second or two.
  *
- * - [first] ending before [afterMs], well or not, is the answer, as without a hedge.
+ * - [first] ending before [waitBeforeSecond] returns, well or not, is the answer, as without a hedge.
  * - Once both run, one failing waits for the other; if both fail, the earlier failure is thrown.
  * - [onSecondWon] runs once [first] is cancelled and finished.
  *
- * Each try's outcome is kept in its own Deferred, so none is lost when the wait ends at the
- * moment a try does (a channel receive cancelled by the timeout could drop it, and the race
- * would then wait for good).
+ * Each try's outcome is kept in its own Deferred and picked with select, so none can be lost when
+ * the wait ends at the moment a try does (a channel receive cancelled by a timeout could drop it,
+ * and the race would then wait for good).
  */
 internal suspend fun <T> hedged(
-    afterMs: Long,
+    waitBeforeSecond: suspend () -> Unit,
     first: suspend () -> T,
     second: suspend () -> T,
     onSecondWon: () -> Unit = {},
@@ -44,7 +43,16 @@ internal suspend fun <T> hedged(
     }
 
     val a = attempt(first)
-    withTimeoutOrNull(afterMs) { a.await() }?.let { return@coroutineScope it.getOrThrow() }
+    // A wait that fails ends like one that returns: the second try starts.
+    val wait = async { runCatching { waitBeforeSecond() } }
+    val early = select {
+        a.onAwait { it }
+        wait.onAwait { null }
+    }
+    if (early != null) {
+        wait.cancel()
+        return@coroutineScope early.getOrThrow()
+    }
 
     val b = attempt(second)
     val (earlier, later) = select {

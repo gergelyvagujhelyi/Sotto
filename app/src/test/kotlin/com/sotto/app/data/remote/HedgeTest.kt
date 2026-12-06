@@ -12,14 +12,14 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
 
-@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 /** [hedged], in virtual time: the second try starts only after the wait, and the first answer counts. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class HedgeTest {
 
     @Test
     fun `an answer within the wait needs no second try`() = runTest {
         var secondRan = false
-        val result = hedged(5_000, first = { delay(800); "first" }, second = { secondRan = true; "second" })
+        val result = hedged({ delay(5_000) }, first = { delay(800); "first" }, second = { secondRan = true; "second" })
         assertEquals("first", result)
         assertFalse(secondRan)
         assertEquals(800, currentTime)
@@ -29,8 +29,7 @@ class HedgeTest {
     fun `a call swallowed by a dead connection is answered by the second try`() = runTest {
         val firstCancelled = CompletableDeferred<Unit>()
         var wonAt = -1L
-        val result = hedged(
-            5_000,
+        val result = hedged({ delay(5_000) },
             first = {
                 try { awaitCancellation() } finally { firstCancelled.complete(Unit) }
             },
@@ -50,7 +49,7 @@ class HedgeTest {
     fun `a failure within the wait is the answer, with no second try`() = runTest {
         var secondRan = false
         try {
-            hedged<String>(5_000, first = { delay(100); throw IOException("refused") }, second = { secondRan = true; "second" })
+            hedged<String>({ delay(5_000) }, first = { delay(100); throw IOException("refused") }, second = { secondRan = true; "second" })
             fail("expected the first failure")
         } catch (e: IOException) {
             assertEquals("refused", e.message)
@@ -60,8 +59,7 @@ class HedgeTest {
 
     @Test
     fun `a slow first answer still counts when the second try fails`() = runTest {
-        val result = hedged(
-            5_000,
+        val result = hedged({ delay(5_000) },
             first = { delay(7_000); "first" },
             second = { delay(500); throw IOException("no route") },
         )
@@ -73,8 +71,7 @@ class HedgeTest {
     fun `a slow first answer wins over a slower second try, which is cancelled`() = runTest {
         var secondCancelled = false
         var secondWonCalled = false
-        val result = hedged(
-            5_000,
+        val result = hedged({ delay(5_000) },
             first = { delay(6_000); "first" },
             second = { try { delay(10_000); "second" } catch (e: Throwable) { secondCancelled = true; throw e } },
             onSecondWon = { secondWonCalled = true },
@@ -89,8 +86,7 @@ class HedgeTest {
     @Test
     fun `when both fail the earlier failure is thrown`() = runTest {
         try {
-            hedged<String>(
-                5_000,
+            hedged<String>({ delay(5_000) },
                 first = { delay(6_000); throw IOException("timed out") },
                 second = { delay(500); throw IOException("no route") },
             )
@@ -104,15 +100,13 @@ class HedgeTest {
 
     @Test
     fun `an inner timeout in a try is a failure, not a hang`() = runTest {
-        val result = hedged(
-            5_000,
+        val result = hedged({ delay(5_000) },
             first = { kotlinx.coroutines.withTimeout(8_000) { awaitCancellation() } },
             second = { delay(1_000); "second" },
         )
         assertEquals("second", result)
         val both = runCatching {
-            hedged<String>(
-                5_000,
+            hedged<String>({ delay(5_000) },
                 first = { kotlinx.coroutines.withTimeout(8_000) { awaitCancellation() } },
                 second = { kotlinx.coroutines.withTimeout(1_000) { awaitCancellation() } },
             )

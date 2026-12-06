@@ -83,7 +83,7 @@ class KtorApiService @Inject constructor(
 
     private fun newLine(): Line = okhttp3.ConnectionPool().let { Line(it, buildClient(it)) }
 
-    /** Guards [line], [spare], [retiring] and [closed]. */
+    /** Guards [line], [spare], [hedging], [retiring] and [closed]. */
     private val lines = Any()
 
     /** What every request goes on. A hedge that wins puts its own line here (promote). */
@@ -96,12 +96,14 @@ class KtorApiService @Inject constructor(
 
     /** Fresh connections for a send whose first try seems swallowed: made when first needed, and anew once one takes over. */
     private var spare: Line? = null
+    /** Second tries running now (sendMessage). */
+    private var hedging = 0
     /** Lines a hedge replaced, closed once the requests still on them are over. */
     private val retiring = mutableListOf<Line>()
     private var closed = false
 
-    /** How long a send waits before it also goes on a fresh connection (sendHedgeAfterMs); tests shorten it. */
-    internal var sendHedgeBaseMs = SEND_HEDGE_BASE_MS
+    /** How long a send waits for an answer before it also goes on a fresh connection; tests shorten it. */
+    internal var sendHedgeAfterMs = SEND_HEDGE_AFTER_MS
 
     private fun buildClient(connections: okhttp3.ConnectionPool) = HttpClient(OkHttp) {
         engine {
@@ -174,7 +176,24 @@ class KtorApiService @Inject constructor(
         all.forEach { it.http.close() }
     }
 
-    private fun spareLine(): Line = synchronized(lines) { spare ?: newLine().also { spare = it } }
+    /**
+     * Runs a second try on the spare line. The first of the second tries running at once drops the
+     * spare's idle connections: one left by an earlier hedge may have died the same way as the one
+     * it works around. Those running beside it share the connection it opens.
+     */
+    private suspend fun <T> onSpare(block: suspend (Line) -> T): T {
+        val (spareLine, alone) = synchronized(lines) {
+            check(!closed) { "Closed" }
+            val l = spare ?: newLine().also { spare = it }
+            l to (hedging++ == 0)
+        }
+        try {
+            if (alone) spareLine.pool.evictAll()
+            return block(spareLine)
+        } finally {
+            synchronized(lines) { hedging-- }
+        }
+    }
 
     /**
      * [winner] got through where [stuck] didn't: its connections take over. Over HTTP/2 every request
@@ -209,15 +228,18 @@ class KtorApiService @Inject constructor(
         const val SEND_SOCKET_TIMEOUT_MS = 30_000L
 
         /**
-         * A text message's send that hasn't been answered after this long also goes on a fresh
-         * connection (sendMessage). Sends normally take well under a second; a poor line's
-         * resends take up to about 7 s, so some of those go twice, which costs a few kilobytes.
+         * A small message's send that hasn't been answered after this long also goes on a fresh
+         * connection (sendMessage). Sends normally take well under a second; a poor line's TCP
+         * resends stall one for up to about 7 s, so some of those go twice, which costs a few KB.
          */
-        const val SEND_HEDGE_BASE_MS = 5_000L
-        /** Upload speed (bytes per ms, so 25 KB/s) a large message's hedge waits for on top of the base. */
-        const val SEND_HEDGE_BYTES_PER_MS = 25
-        /** The longest a send waits before its hedge, however large: 30 s would be its timeout. */
-        const val SEND_HEDGE_MAX_MS = 20_000L
+        const val SEND_HEDGE_AFTER_MS = 5_000L
+        /**
+         * The largest message that may go twice: text, not a photo or voice message. A large one
+         * can still be going up on a slow line after the wait, and a second copy would halve its
+         * speed; what the app can see of an upload's progress (writes into buffers that hold up to
+         * a megabyte) can't tell that apart from a dead connection.
+         */
+        const val SEND_HEDGE_MAX_BYTES = 64 * 1024
         /** When a replaced line closes: after the longest its requests can still run (SEND_SOCKET_TIMEOUT_MS). */
         const val RETIRE_AFTER_MS = 60_000L
 
@@ -306,31 +328,28 @@ class KtorApiService @Inject constructor(
 
     override suspend fun sendMessage(request: SendMessageRequest): SendMessageResponse {
         // Without a client message id the relay can't tell a second copy from a new message.
-        if (request.clientMessageId.isBlank()) return postMessage(client, request)
+        if (request.clientMessageId.isBlank() || request.bodyBytes() > SEND_HEDGE_MAX_BYTES) return postMessage(client, request)
         // A connection that died without a word swallows the send until the 30 s timeout, and
         // the message then waits for a resend: about a minute in all. After a few seconds it
         // goes on a fresh connection too, and the first answer counts (the relay keeps one copy).
         val first = line
         var second: Line? = null
         return hedged(
-            afterMs = sendHedgeAfterMs(request),
+            waitBeforeSecond = { kotlinx.coroutines.delay(sendHedgeAfterMs) },
             first = { postMessage(first.http, request) },
             second = {
-                val spare = spareLine().also { second = it }
-                // An idle connection left from an earlier hedge may have died the same way: a new one.
-                spare.pool.evictAll()
-                postMessage(spare.http, request)
+                onSpare { spare ->
+                    second = spare
+                    postMessage(spare.http, request)
+                }
             },
             // The first line's connection is suspect: later requests go on the one that got through.
             onSecondWon = { second?.let { promote(stuck = first, winner = it) } },
         )
     }
 
-    /** [sendHedgeBaseMs], plus time for a large message (a photo) to go up on a slow line. */
-    private fun sendHedgeAfterMs(request: SendMessageRequest): Long {
-        val bytes = request.encryptedBody.length + request.signature.length + request.pqcSignature.length
-        return (sendHedgeBaseMs + bytes / SEND_HEDGE_BYTES_PER_MS).coerceAtMost(maxOf(sendHedgeBaseMs, SEND_HEDGE_MAX_MS))
-    }
+    /** About how many bytes the request takes (its base64 fields: the body and its signatures). */
+    private fun SendMessageRequest.bodyBytes(): Int = encryptedBody.length + signature.length + pqcSignature.length
 
     private suspend fun postMessage(on: HttpClient, request: SendMessageRequest): SendMessageResponse {
         val response: HttpResponse = on.post("/v1/messages/send") {
