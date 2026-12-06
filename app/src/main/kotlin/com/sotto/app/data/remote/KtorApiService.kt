@@ -54,6 +54,8 @@ import javax.inject.Singleton
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Production API client that communicates with the Python FastAPI relay server.
@@ -73,12 +75,59 @@ class KtorApiService @Inject constructor(
     private val appUpdates: com.sotto.app.update.AppUpdates,
 ) : ApiService, java.io.Closeable {
 
-    private val client = HttpClient(OkHttp) {
+    /**
+     * A client and the connections it keeps open to the relay. Each has a pool of its own: Ktor
+     * builds every OkHttp engine from one shared prototype, so clients would otherwise share
+     * connections, and a hedge (sendMessage) could land on the very connection it works around.
+     */
+    private class Line(val pool: okhttp3.ConnectionPool, val calls: okhttp3.Dispatcher, val http: HttpClient) {
+        /** Nothing on it: no request running or waiting its turn, no connection in use. */
+        fun quiet(): Boolean =
+            calls.runningCallsCount() == 0 && calls.queuedCallsCount() == 0 && pool.connectionCount() == pool.idleConnectionCount()
+    }
+
+    private fun newLine(): Line {
+        val pool = okhttp3.ConnectionPool()
+        // OkHttp's default lets 5 requests to a host run at once and queues the rest; over HTTP/2
+        // they share one connection anyway. A send queued behind a group's copies and a fetch
+        // could wait out the hedge's 5 s on a healthy line and go twice for nothing.
+        val calls = okhttp3.Dispatcher().apply { maxRequestsPerHost = MAX_REQUESTS_PER_HOST }
+        return Line(pool, calls, buildClient(pool, calls))
+    }
+
+    /** Guards [line], [spare], [hedging], [retiring] and [closed]. */
+    private val lines = Any()
+
+    /** What every request goes on. A hedge that wins puts its own line here (promote). */
+    @Volatile private var line = newLine()
+    private val client: HttpClient get() = line.http
+
+    /** Which line requests go on now: tests check that a hedge that got through takes over. */
+    @androidx.annotation.VisibleForTesting
+    internal fun currentLine(): Any = line
+
+    /** Fresh connections for a send whose first try seems swallowed: made when first needed, and anew once one takes over. */
+    private var spare: Line? = null
+    /** Second tries running now (sendMessage). */
+    private var hedging = 0
+    /** Lines a hedge replaced, closed once the requests still on them are over. */
+    private val retiring = mutableListOf<Line>()
+    private var closed = false
+    /** Waits for replaced lines to go quiet (promote); close() ends it. */
+    private val retirements = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+    /** How long a send waits for an answer before it also goes on a fresh connection; tests shorten it. */
+    internal var sendHedgeAfterMs = SEND_HEDGE_AFTER_MS
+
+    private fun buildClient(connections: okhttp3.ConnectionPool, calls: okhttp3.Dispatcher) = HttpClient(OkHttp) {
         engine {
             config {
                 connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                 readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                 writeTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                connectionPool(connections)
+                dispatcher(calls)
+                relayEngineForTests?.invoke(this)
             }
         }
         // Per request where a call needs longer than the engine's 10 s (sendMessage).
@@ -136,7 +185,64 @@ class KtorApiService @Inject constructor(
     }
 
     override fun close() {
-        client.close()
+        val all = synchronized(lines) {
+            closed = true
+            listOfNotNull(line, spare) + retiring
+        }
+        retirements.cancel()
+        all.forEach { it.http.close() }
+    }
+
+    /**
+     * Runs a second try on the spare line. The first of the second tries running at once drops the
+     * spare's idle connections: one left by an earlier hedge may have died the same way as the one
+     * it works around. Those running beside it share the connection it opens.
+     */
+    private suspend fun <T> onSpare(block: suspend (Line) -> T): T {
+        val (spareLine, alone) = synchronized(lines) {
+            check(!closed) { "Closed" }
+            val l = spare ?: newLine().also { spare = it }
+            l to (hedging++ == 0)
+        }
+        try {
+            if (alone) spareLine.pool.evictAll()
+            return block(spareLine)
+        } finally {
+            synchronized(lines) { hedging-- }
+        }
+    }
+
+    /**
+     * [winner] got through where [stuck] didn't: its connections take over. Over HTTP/2 every request
+     * shares one connection, which OkHttp keeps using while any request is still on it, so the old
+     * line can't simply drop it. New requests go on [winner]; the old line is closed once nothing
+     * has been on it for a while (a closed client would fail a retry of a request it still had).
+     */
+    private fun promote(stuck: Line, winner: Line) {
+        val old = synchronized(lines) {
+            // Another hedge may have moved on already (several sends stuck at once): keep its line.
+            if (closed || line !== stuck) return
+            val old = line
+            line = winner
+            if (spare === winner) spare = null
+            retiring += old
+            old
+        }
+        retirements.launch {
+            kotlinx.coroutines.delay(RETIRE_AFTER_MS)
+            // Quiet twice in a row, so a retry waiting out its backoff (at most about 2 s) isn't cut off.
+            var quietChecks = 0
+            var waited = RETIRE_AFTER_MS
+            while (quietChecks < 2 && waited < RETIRE_GIVE_UP_MS) {
+                quietChecks = if (old.quiet()) quietChecks + 1 else 0
+                if (quietChecks < 2) {
+                    kotlinx.coroutines.delay(RETIRE_CHECK_MS)
+                    waited += RETIRE_CHECK_MS
+                }
+            }
+            synchronized(lines) { retiring -= old }
+            old.http.close()
+        }
     }
 
     private companion object {
@@ -147,6 +253,28 @@ class KtorApiService @Inject constructor(
         val RETRY_STATUSES = setOf(500, 502, 503, 504)
         /** How long a message send or fetch may go without progress before it counts as failed. */
         const val SEND_SOCKET_TIMEOUT_MS = 30_000L
+
+        /**
+         * A small message's send that hasn't been answered after this long also goes on a fresh
+         * connection (sendMessage). Sends normally take well under a second; a poor line's TCP
+         * resends stall one for up to about 7 s, so some of those go twice, which costs a few KB.
+         */
+        const val SEND_HEDGE_AFTER_MS = 5_000L
+        /**
+         * The largest message that may go twice: text, not a photo or voice message. A large one
+         * can still be going up on a slow line after the wait, and a second copy would halve its
+         * speed; what the app can see of an upload's progress (writes into buffers that hold up to
+         * a megabyte) can't tell that apart from a dead connection.
+         */
+        const val SEND_HEDGE_MAX_BYTES = 64 * 1024
+        /** A replaced line isn't closed before this (promote): its requests time out after 30 s without progress. */
+        const val RETIRE_AFTER_MS = 60_000L
+        /** How often a replaced line is checked for going quiet. */
+        const val RETIRE_CHECK_MS = 5_000L
+        /** A replaced line that never goes quiet is closed after this all the same. */
+        const val RETIRE_GIVE_UP_MS = 10 * 60_000L
+        /** Requests to the relay that run at once on a line (newLine); OkHttp's default is 5. */
+        const val MAX_REQUESTS_PER_HOST = 32
 
         /**
          * Requests that do no harm when the relay gets them twice: reads, acks, the push
@@ -232,7 +360,32 @@ class KtorApiService @Inject constructor(
     }
 
     override suspend fun sendMessage(request: SendMessageRequest): SendMessageResponse {
-        val response: HttpResponse = client.post("/v1/messages/send") {
+        // Without a client message id the relay can't tell a second copy from a new message.
+        if (request.clientMessageId.isBlank() || request.bodyBytes() > SEND_HEDGE_MAX_BYTES) return postMessage(client, request)
+        // A connection that died without a word swallows the send until the 30 s timeout, and
+        // the message then waits for a resend: about a minute in all. After a few seconds it
+        // goes on a fresh connection too, and the first answer counts (the relay keeps one copy).
+        val first = line
+        var second: Line? = null
+        return hedged(
+            waitBeforeSecond = { kotlinx.coroutines.delay(sendHedgeAfterMs) },
+            first = { postMessage(first.http, request) },
+            second = {
+                onSpare { spare ->
+                    second = spare
+                    postMessage(spare.http, request)
+                }
+            },
+            // The first line's connection is suspect: later requests go on the one that got through.
+            onSecondWon = { second?.let { promote(stuck = first, winner = it) } },
+        )
+    }
+
+    /** About how many bytes the request takes (its base64 fields: the body and its signatures). */
+    private fun SendMessageRequest.bodyBytes(): Int = encryptedBody.length + signature.length + pqcSignature.length
+
+    private suspend fun postMessage(on: HttpClient, request: SendMessageRequest): SendMessageResponse {
+        val response: HttpResponse = on.post("/v1/messages/send") {
             header("Authorization", "Bearer ${authToken()}")
             setBody(request)
             // A send on a poor connection can stall for seconds and still arrive: giving up at
@@ -424,3 +577,10 @@ class KtorApiService @Inject constructor(
 
 /** The relay refused the request because of its rate limit (HTTP 429); retry later. */
 class RateLimitedException : java.io.IOException("Rate limited by the relay")
+
+/**
+ * Tests set this to speak HTTP/2 to a local stand-in without TLS (prior knowledge), as the app does
+ * with the relay over TLS. Null in the app.
+ */
+@androidx.annotation.VisibleForTesting
+internal var relayEngineForTests: (okhttp3.OkHttpClient.Builder.() -> Unit)? = null

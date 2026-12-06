@@ -115,6 +115,8 @@ androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterfa
 # Testing
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 mockk = { group = "io.mockk", name = "mockk", version.ref = "mockk" }
+# The OkHttp that Ktor's engine brings (4.12.0): an HTTP/2 stand-in relay for KtorApiService's tests.
+okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version = "4.12.0" }
 # Room migration tests run the real migrations against SQLite on the JVM (DatabaseMigrationTest).
 xerial-sqlite-jdbc = { group = "org.xerial", name = "sqlite-jdbc", version = "3.41.2.2" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
