@@ -555,14 +555,29 @@ class GroupRepositoryImpl @Inject constructor(
                 copy.signature.orEmpty(),
                 copy.pqcSignature.orEmpty(),
             )
+            val postedAt = env.now()
             transport.get().post(copy.recipientId, sealed, copy.id)
             groupDao.setSent(copy.id, env.now())
+            noteIfSlow(copy, postedAt)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w(TAG, "Copy to ${copy.recipientId.take(8)} failed: ${e.message}")
             groupDao.setFailed(copy.id, COPY_FAILED, e.message?.take(120) ?: e.javaClass.simpleName, env.now())
         }
+    }
+
+    /**
+     * Diagnostics' slow sends: a copy of the user's text whose post took long. Timed from its own
+     * post, not from when the message was queued: in a big group copies wait their turn (a few
+     * go at once), and one may have waited for the member's keys; neither is the line.
+     */
+    private suspend fun noteIfSlow(copy: GroupOutboxEntity, postedAt: Long) {
+        val messageId = copy.messageId ?: return // an invitation or roster change, not a send of theirs
+        if (env.now() - postedAt < com.sotto.app.connection.DeliveryLog.SLOW_SEND_MS) return
+        // A photo or voice message goes up inside every copy: that takes its own time.
+        if (messageDao.getById(messageId)?.mediaKind != null) return
+        env.noteSent(postedAt)
     }
 
     /** Sets our message's state from its copies: sending, failed (some), sent, delivered (all), read (all). */

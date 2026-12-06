@@ -73,6 +73,8 @@ class KtorApiService @Inject constructor(
     private val pqcProvider: PqcProvider,
     private val relayConfig: com.sotto.app.connection.RelayConfig,
     private val appUpdates: com.sotto.app.update.AppUpdates,
+    /** Settings > Diagnostics notes a send that went through on a fresh connection. */
+    private val deliveryLog: com.sotto.app.connection.DeliveryLog,
 ) : ApiService, java.io.Closeable {
 
     /**
@@ -377,7 +379,10 @@ class KtorApiService @Inject constructor(
                 }
             },
             // The first line's connection is suspect: later requests go on the one that got through.
-            onSecondWon = { second?.let { promote(stuck = first, winner = it) } },
+            onSecondWon = {
+                deliveryLog.secondTryAnswered()
+                second?.let { promote(stuck = first, winner = it) }
+            },
         )
     }
 

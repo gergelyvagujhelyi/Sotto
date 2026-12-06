@@ -1,0 +1,137 @@
+package com.sotto.app.connection
+
+import android.content.Context
+import androidx.core.content.edit
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * What Settings > Diagnostics says about how messages left this phone and how pushes reached
+ * it, for when a message came late: was it held on the sender's phone (a slow send there) or
+ * by Google or Android on the way to this one (a late push)? Times and numbers only; 0 = never.
+ */
+data class DeliveryLogState(
+    /** When a message last took [DeliveryLog.SLOW_SEND_MS] or more to reach the relay, and how long. */
+    val slowSendAt: Long = 0,
+    val slowSendMs: Long = 0,
+    /** When a send last went through on a fresh connection: its first try had no answer within 5 s, or failed. */
+    val secondTryAt: Long = 0,
+    /** The last push: when it came, how long after Google sent it (-1 unknown), lowered priority. */
+    val pushAt: Long = 0,
+    val pushDelayMs: Long = -1,
+    val pushLowered: Boolean = false,
+    /** The last push that came [DeliveryLog.LATE_PUSH_MS] or more after it was sent, or lowered. */
+    val latePushAt: Long = 0,
+    val latePushDelayMs: Long = -1,
+    val latePushLowered: Boolean = false,
+)
+
+/** How long a push took from Google to this phone: -1 if Google gave no time; never below 0 (clocks differ a little). */
+fun pushDelay(sentAt: Long, now: Long): Long = if (sentAt <= 0) -1 else (now - sentAt).coerceAtLeast(0)
+
+/** Whether a push's delay or lowered priority makes it the last late push. */
+fun isLatePush(delayMs: Long, lowered: Boolean): Boolean = lowered || delayMs >= DeliveryLog.LATE_PUSH_MS
+
+/** Keeps [DeliveryLogState] on the phone (not secret: times and numbers). */
+@Singleton
+class DeliveryLog @Inject constructor(@ApplicationContext private val context: Context) {
+    private val prefs by lazy { context.getSharedPreferences("delivery_log", Context.MODE_PRIVATE) }
+
+    fun state(): DeliveryLogState = try {
+        read()
+    } catch (_: Exception) {
+        DeliveryLogState() // Diagnostics still opens, these lines saying None
+    }
+
+    private fun read() = DeliveryLogState(
+        slowSendAt = prefs.getLong(SLOW_SEND_AT, 0),
+        slowSendMs = prefs.getLong(SLOW_SEND_MS_KEY, 0),
+        secondTryAt = prefs.getLong(SECOND_TRY_AT, 0),
+        pushAt = prefs.getLong(PUSH_AT, 0),
+        pushDelayMs = prefs.getLong(PUSH_DELAY, -1),
+        pushLowered = prefs.getBoolean(PUSH_LOWERED, false),
+        latePushAt = prefs.getLong(LATE_PUSH_AT, 0),
+        latePushDelayMs = prefs.getLong(LATE_PUSH_DELAY, -1),
+        latePushLowered = prefs.getBoolean(LATE_PUSH_LOWERED, false),
+    )
+
+    /**
+     * The relay took our message [createdAt] (when the user sent it, on this phone's clock) now:
+     * kept if that took [SLOW_SEND_MS] or more, but not past [MAX_SLOW_SEND_MS]. Both times are
+     * this phone's, so its clock being off doesn't matter.
+     */
+    @Synchronized
+    fun sent(createdAt: Long, now: Long = System.currentTimeMillis()) {
+        val took = now - createdAt
+        if (createdAt <= 0 || took < SLOW_SEND_MS || took > MAX_SLOW_SEND_MS) return
+        quietly {
+            prefs.edit {
+                putLong(SLOW_SEND_AT, now)
+                putLong(SLOW_SEND_MS_KEY, took)
+            }
+        }
+    }
+
+    /** A send went through on a fresh connection (KtorApiService's second try answered). */
+    @Synchronized
+    fun secondTryAnswered(now: Long = System.currentTimeMillis()) {
+        quietly { prefs.edit { putLong(SECOND_TRY_AT, now) } }
+    }
+
+    /**
+     * A push came now. [sentAt] is when Google says it was sent (its clock, so a phone clock that's
+     * off shows here; most phones set theirs from the network); [lowered] if Android or Google
+     * delivered it at lower priority than the relay asked for, which may hold it back.
+     * Written in the background (apply): Android writes it out before it stops the push's service.
+     */
+    @Synchronized
+    fun push(sentAt: Long, lowered: Boolean, now: Long = System.currentTimeMillis()) {
+        val delay = pushDelay(sentAt, now)
+        quietly { prefs.edit {
+            putLong(PUSH_AT, now)
+            putLong(PUSH_DELAY, delay)
+            putBoolean(PUSH_LOWERED, lowered)
+            if (isLatePush(delay, lowered)) {
+                putLong(LATE_PUSH_AT, now)
+                putLong(LATE_PUSH_DELAY, delay)
+                putBoolean(LATE_PUSH_LOWERED, lowered)
+            }
+        } }
+    }
+
+    /**
+     * Diagnostics never gets in the way: these run as a message goes or a push comes, and a
+     * line it couldn't write only shows as before.
+     */
+    private inline fun quietly(write: () -> Unit) {
+        try {
+            write()
+        } catch (_: Exception) {
+        }
+    }
+
+    companion object {
+        /** A message this long from the user's tap to the relay's answer was slow (a working line takes well under 2 s). */
+        const val SLOW_SEND_MS = 10_000L
+        /**
+         * Longer than this, the phone was offline or the user tapped an old failed message: not a
+         * slow line, and it would hide the slow send someone asks about.
+         */
+        const val MAX_SLOW_SEND_MS = 60 * 60_000L
+        /** A push this long after Google sent it was late (they usually take a second or two). */
+        const val LATE_PUSH_MS = 30_000L
+        /** Diagnostics shows what happened in the past week. */
+        const val RECENT_MS = 7L * 24 * 60 * 60_000
+
+        private const val SLOW_SEND_AT = "slow_send_at"
+        private const val SLOW_SEND_MS_KEY = "slow_send_ms"
+        private const val SECOND_TRY_AT = "second_try_at"
+        private const val PUSH_AT = "push_at"
+        private const val PUSH_DELAY = "push_delay"
+        private const val PUSH_LOWERED = "push_lowered"
+        private const val LATE_PUSH_AT = "late_push_at"
+        private const val LATE_PUSH_DELAY = "late_push_delay"
+        private const val LATE_PUSH_LOWERED = "late_push_lowered"
+    }
+}

@@ -20,6 +20,7 @@ class FcmService : FirebaseMessagingService() {
 
     @Inject lateinit var pushTokenRepository: PushTokenRepository
     @Inject lateinit var webSocketClient: WebSocketClient
+    @Inject lateinit var deliveryLog: com.sotto.app.connection.DeliveryLog
 
     // Firebase calls these on a background thread and stops the service as soon as
     // they return; work launched into a scope would be cancelled in onDestroy before
@@ -54,6 +55,14 @@ class FcmService : FirebaseMessagingService() {
         // background cores) ran past them, so the app was frozen halfway and the message
         // waited until it was opened (PushSyncWorker).
         PushSyncWorker.enqueue(applicationContext)
+
+        // For Settings > Diagnostics: how long Google took, and whether it (or Android) lowered
+        // the relay's high priority, which can hold a push back (a phone dozing, an app whose
+        // pushes showed nothing). After the fetch is on its way: it must not wait on the disk.
+        deliveryLog.push(
+            sentAt = message.sentTime,
+            lowered = message.originalPriority == RemoteMessage.PRIORITY_HIGH && message.priority != RemoteMessage.PRIORITY_HIGH,
+        )
     }
 
     /**

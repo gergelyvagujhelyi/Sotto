@@ -63,6 +63,10 @@ class GroupRepositoryTest {
         val notified = mutableListOf<Pair<String, String>>()
         val invitations = mutableListOf<String>()
         var outboxScheduled = 0
+        /** When each copy the relay took was queued (for Diagnostics' slow sends). */
+        val notedSent = mutableListOf<Long>()
+        /** How long each post takes on the relay's clock (a slow line). */
+        var postTakesMs = 0L
         /** Seals per recipient: a retry must not seal a copy again. */
         val seals = mutableMapOf<String, Int>()
         /** Sealing for these finds an endorsed key change (as MessageRepositoryImpl.recordRemoteRotation reports it). */
@@ -84,6 +88,7 @@ class GroupRepositoryTest {
             override suspend fun post(peerId: String, sealed: GroupTransport.Sealed, clientMessageId: String): com.sotto.app.data.remote.dto.SendMessageResponse {
                 // Only the next post to them is held: the one under way.
                 if (relay.holdFor.remove(peerId)) relay.gate.await()
+                relay.clock += postTakesMs
                 return relay.post(me, peerId, clientMessageId, String(sealed.ciphertext))
             }
 
@@ -113,6 +118,7 @@ class GroupRepositoryTest {
             override suspend fun refreshAfterUnsend(group: GroupEntity, names: Map<String, String>) { refreshed += group.title }
             override fun unsentNote(ours: Boolean) = if (ours) "You unsent a message" else "Unsent a message"
             override fun scheduleOutbox() { outboxScheduled++ }
+            override fun noteSent(createdAt: Long) { notedSent += createdAt }
         }
 
         val fileDrop = mockk<FileDrop>(relaxed = true)
@@ -128,7 +134,10 @@ class GroupRepositoryTest {
             memberKeys = GroupKeys(contactDao, relay.api(), mockk<ContactKeyVerifier>(relaxed = true), relaxedCrypto()),
             signatures = account.signatures,
             env = env,
-            mediaStore = mockk<MediaStore>(relaxed = true),
+            mediaStore = mockk<MediaStore>(relaxed = true) {
+                io.mockk.coEvery { save(any(), any()) } returns ByteArray(32)
+                io.mockk.coEvery { load(any(), any()) } returns ByteArray(2_000) { 1 }
+            },
             fileDrop = fileDrop,
             transfers = transfers,
             receipts = { mockk(relaxed = true) },
@@ -226,9 +235,20 @@ class GroupRepositoryTest {
         astrid.repo.flushOutbox()
         fetchAll()
         assertEquals(GroupStatus.ACTIVE, bjorn.status(id))
+        // On a quick line Diagnostics notes nothing; on a slow one, the user's text, timed from
+        // its own post, and not the invitations or rosters that went before.
+        astrid.repo.sendText(id, "Hej")
+        assertTrue(astrid.notedSent.isEmpty())
+        astrid.postTakesMs = 15_000
+        val postedAt = relay.clock
         astrid.repo.sendText(id, "Välkommen!")
+        assertEquals(listOf(postedAt), astrid.notedSent)
+        // A voice message goes up inside each copy: its slow post is its size, not the line.
+        astrid.repo.sendMedia(id, com.sotto.app.domain.model.MessageMedia(com.sotto.app.domain.model.MediaKind.VOICE, "audio/ogg", durationMs = 3_000), ByteArray(2_000) { 1 }, "", null, null)
+        assertEquals(listOf(postedAt), astrid.notedSent)
+        astrid.postTakesMs = 0
         fetchAll()
-        assertEquals(listOf("astrid" to "Välkommen!"), bjorn.texts(id))
+        assertEquals(listOf("astrid" to "Hej", "astrid" to "Välkommen!"), bjorn.texts(id).take(2))
     }
 
     @Test

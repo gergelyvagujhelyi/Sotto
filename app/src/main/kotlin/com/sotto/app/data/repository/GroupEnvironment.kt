@@ -36,6 +36,8 @@ interface GroupEnvironment {
     fun unsentNote(ours: Boolean): String
     /** Sends what waits in the outbox in the background, when there's a network. */
     fun scheduleOutbox()
+    /** The relay took a copy whose post began at [createdAt] (this phone's clock): Diagnostics notes a slow one. */
+    fun noteSent(createdAt: Long) {}
 }
 
 @Singleton
@@ -45,6 +47,7 @@ class AndroidGroupEnvironment @Inject constructor(
     private val identityRepository: Provider<IdentityRepository>,
     private val notificationManager: dagger.Lazy<ChatNotificationManager>,
     private val outbox: com.sotto.app.worker.GroupOutboxScheduler,
+    private val deliveryLog: com.sotto.app.connection.DeliveryLog,
 ) : GroupEnvironment {
     override fun me(): String? = keyManager.getUserId()
 
@@ -96,4 +99,6 @@ class AndroidGroupEnvironment @Inject constructor(
         context.getString(if (ours) R.string.chat_unsent_by_you else R.string.chat_unsent_preview)
 
     override fun scheduleOutbox() = outbox.schedule()
+
+    override fun noteSent(createdAt: Long) = deliveryLog.sent(createdAt)
 }

@@ -35,7 +35,7 @@ class RelayHttp2Test {
             every { generateAuthToken(any()) } answers { "token-${++tokens}" }
         }
         val relay = mockk<RelayConfig> { every { baseUrl } returns server.url("/").toString().trimEnd('/') }
-        api = KtorApiService(keyManager, mockk(relaxed = true), relay, mockk(relaxed = true))
+        api = KtorApiService(keyManager, mockk(relaxed = true), relay, mockk(relaxed = true), mockk(relaxed = true))
     }
 
     @After

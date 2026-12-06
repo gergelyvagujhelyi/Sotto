@@ -30,6 +30,7 @@ class RelayRetryTest {
     private lateinit var server: ServerSocket
     private lateinit var api: KtorApiService
     private var tokens = 0
+    private val deliveryLog = mockk<com.sotto.app.connection.DeliveryLog>(relaxed = true)
     /** Released at the end, so stalled connections close. */
     private val stalled = java.util.concurrent.CountDownLatch(1)
 
@@ -70,7 +71,7 @@ class RelayRetryTest {
             every { generateAuthToken(any()) } answers { "token-${++tokens}" }
         }
         val relay = mockk<RelayConfig> { every { baseUrl } returns "http://127.0.0.1:${server.localPort}" }
-        api = KtorApiService(keyManager, mockk(relaxed = true), relay, mockk(relaxed = true))
+        api = KtorApiService(keyManager, mockk(relaxed = true), relay, mockk(relaxed = true), deliveryLog)
     }
 
     @After
@@ -143,6 +144,7 @@ class RelayRetryTest {
         assertTrue("answered by the second try, not the 30 s timeout (took $tookMs ms)", tookMs < 5_000)
         assertEquals(2, auth.size)
         assertNotEquals("each try has its own token", auth[0], auth[1])
+        io.mockk.verify(exactly = 1) { deliveryLog.secondTryAnswered(any()) } // Diagnostics shows it
     }
 
     @Test
@@ -177,6 +179,7 @@ class RelayRetryTest {
         script += STALL // the second never does
         assertEquals(5L, api.sendMessage(message).timestamp)
         assertEquals(before, api.currentLine())
+        io.mockk.verify(exactly = 0) { deliveryLog.secondTryAnswered(any()) }
     }
 
     @Test
