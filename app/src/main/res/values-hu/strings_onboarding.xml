@@ -14,7 +14,7 @@
     <string name="onboarding_privacy_title">Így véd a Sotto</string>
     <string name="onboarding_privacy_understand">Értem</string>
     <string name="onboarding_privacy_device_title">Csak ezen a telefonon</string>
-    <string name="onboarding_privacy_device_body">A fiókod és az üzeneteid ezen a telefonon vannak, felhőben nincs róluk másolat.</string>
+    <string name="onboarding_privacy_device_body">A fiókod és az üzeneteid ezen a telefonon vannak, nem egy felhőben.</string>
     <string name="onboarding_privacy_encrypted_title">Titkosítva indul útnak</string>
     <string name="onboarding_privacy_encrypted_body">Az üzeneteidet csak a címzettek telefonja tudja megnyitni.</string>
     <string name="onboarding_privacy_relay_title">A szerver nem olvashatja</string>

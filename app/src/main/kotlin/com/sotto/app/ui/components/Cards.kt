@@ -62,7 +62,10 @@ fun AppCard(
     )
 }
 
-/** A round icon button for top bars. Keeps a 48dp touch target. */
+/**
+ * A round icon button for top bars. Keeps a 48dp touch target. Over a camera picture,
+ * give it a [backdrop] so the icon stays readable on anything behind it.
+ */
 @Composable
 fun TopBarIconButton(
     icon: ImageVector,
@@ -72,12 +75,14 @@ fun TopBarIconButton(
     tint: Color = MaterialTheme.colorScheme.onSurface,
     enabled: Boolean = true,
     size: Dp = 44.dp,
+    backdrop: Color? = null,
 ) {
     Box(
         modifier
             .minimumInteractiveComponentSize()
             .size(size)
             .clip(CircleShape)
+            .then(if (backdrop != null) Modifier.background(backdrop) else Modifier)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

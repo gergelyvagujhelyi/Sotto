@@ -216,6 +216,8 @@ fun ScanQrContent(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = stringResource(R.string.common_back),
                 onClick = onBack,
+                tint = Color.White,
+                backdrop = Color.Black.copy(alpha = 0.45f),
             )
             Spacer(Modifier.weight(1f))
             if (hasPermission && torchAvailable) {
@@ -223,6 +225,8 @@ fun ScanQrContent(
                     icon = if (torchOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
                     contentDescription = stringResource(if (torchOn) R.string.contacts_flashlight_off else R.string.contacts_flashlight_on),
                     onClick = onToggleTorch,
+                    tint = Color.White,
+                    backdrop = Color.Black.copy(alpha = 0.45f),
                 )
             }
         }

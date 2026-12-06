@@ -15,7 +15,7 @@
     <string name="onboarding_privacy_title">Your privacy model</string>
     <string name="onboarding_privacy_understand">I understand</string>
     <string name="onboarding_privacy_device_title">On this phone only</string>
-    <string name="onboarding_privacy_device_body">Your account and messages are kept on this phone, with no copy in a cloud.</string>
+    <string name="onboarding_privacy_device_body">Your account and messages are kept on this phone, not in a cloud.</string>
     <string name="onboarding_privacy_encrypted_title">Encrypted before it leaves</string>
     <string name="onboarding_privacy_encrypted_body">Only the phones of the people you write to can open your messages.</string>
     <string name="onboarding_privacy_relay_title">The relay can\'t read them</string>

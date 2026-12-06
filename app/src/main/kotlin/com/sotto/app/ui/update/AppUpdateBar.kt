@@ -55,12 +55,13 @@ fun AppUpdateBar(update: AppUpdate, underStatusBar: Boolean, modifier: Modifier 
     val context = LocalContext.current
     var explaining by remember { mutableStateOf(false) }
     val ready = update is AppUpdate.Ready
-    // The update is out: the accent colour, to act on.
-    val content = if (ready) MaterialTheme.colorScheme.onPrimary else Color.White
+    // The update is out: the accent's container colour, to act on. Dark in the dark theme and
+    // light in the light one, so the status bar's icons stay readable when the bar is under it.
+    val content = if (ready) MaterialTheme.colorScheme.onPrimaryContainer else Color.White
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(if (ready) MaterialTheme.colorScheme.primary else OnItsWayColor)
+            .background(if (ready) MaterialTheme.colorScheme.primaryContainer else OnItsWayColor)
             .clickable(onClickLabel = stringResource(if (ready) R.string.update_action_label else R.string.update_why_label)) {
                 when (update) {
                     is AppUpdate.Ready -> SourceDrop.open(context, update.version)
