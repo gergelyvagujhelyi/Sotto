@@ -64,6 +64,16 @@ class CallViewModelTest {
     }
 
     @Test
+    fun `the call button tapped during another call never dials once that call ends`() {
+        callState.value = call(CallStatus.CONNECTED)
+        val vm = screen(dial = true)
+        vm.onMicPermissionGranted() // shows the call that's going on
+        callState.value = null // ended from the notification; the screen is rebuilt on return
+        vm.onMicPermissionGranted()
+        verify(exactly = 0) { callManager.initiateCall(any(), any()) }
+    }
+
+    @Test
     fun `a screen opened from the call bar never dials when that call ends`() {
         // The bar returns to our outgoing call; it ends (hung up from the notification) and the
         // screen is rebuilt when the user comes back to the app.
@@ -86,6 +96,16 @@ class CallViewModelTest {
     fun `a screen for an incoming call never dials, even after it ends`() {
         callState.value = call(CallStatus.RINGING, CallDirection.INCOMING)
         val vm = screen(dial = false)
+        callState.value = null
+        vm.onMicPermissionGranted()
+        verify(exactly = 0) { callManager.initiateCall(any(), any()) }
+    }
+
+    @Test
+    fun `a dialling screen that meets an incoming call never dials its caller`() {
+        // The incoming call's guard, not the dial flag, is what stops this one.
+        callState.value = call(CallStatus.RINGING, CallDirection.INCOMING)
+        val vm = screen(dial = true)
         callState.value = null
         vm.onMicPermissionGranted()
         verify(exactly = 0) { callManager.initiateCall(any(), any()) }

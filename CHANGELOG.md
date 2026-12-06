@@ -4,7 +4,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
-- **Sotto no longer calls someone again by itself after a call** — The call screen has two jobs: starting a call when you tap the call button, and showing a call that's already going (from the call bar at the top of the app, or an incoming call). It didn't know which one it was opened for: whenever it found no live call, it dialled. So if you went back to a call from the call bar, ended it from the notification while Sotto was in the background, and Android rebuilt Sotto before you returned, opening Sotto called that person again; tapping the bar just as a call ended did the same. Now only the call button (and Verify by phone) can start a call: a call screen opened to show a call never dials, whatever happens to that call.
+- **Sotto no longer calls someone again by itself after a call** — The call screen has two jobs: starting a call when you tap the call button, and showing a call that's already going (from the call bar at the top of the app, or an incoming call). It didn't know which one it was opened for: whenever it found no live call, it dialled. So if you went back to a call from the call bar, ended it from the notification while Sotto was in the background, and Android rebuilt Sotto before you returned, opening Sotto called that person again; tapping the bar just as a call ended did the same. Now only the call button (and Verify by phone) can start a call, once, as it opens: a call screen opened to show a call never dials, whatever happens to that call, nor does one opened with the call button while another call was going on.
 
 ## 0.7.40 — 2026-12-06
 
