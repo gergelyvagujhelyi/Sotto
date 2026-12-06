@@ -54,8 +54,6 @@ class OnboardingViewModel @Inject constructor(
     private val _state = MutableStateFlow<OnboardingState>(OnboardingState.Welcome)
     val state: StateFlow<OnboardingState> = _state.asStateFlow()
 
-    private var selectedKeyType: KeyType = KeyType.CLASSICAL
-
     /** The optional name from the name step; stored once the identity exists. */
     private var pendingName: String? = null
 
@@ -170,7 +168,7 @@ class OnboardingViewModel @Inject constructor(
         relayConfig.set(relay)
         inviteCode = code.orEmpty()
         inviterShareCode = current.inviterShareCode
-        if (detailsChosen) signUp() else _state.value = OnboardingState.PrivacyExplainer
+        if (detailsChosen) signUp() else _state.value = OnboardingState.NameEntry
     }
 
     fun chooseAnotherRelay() {
@@ -179,15 +177,6 @@ class OnboardingViewModel @Inject constructor(
         inviteCode = ""
         inviterShareCode = null
         _state.value = freshRelayChoice()
-    }
-
-    fun advanceToKeySelection() {
-        _state.value = OnboardingState.KeySelection
-    }
-
-    fun selectKeyType(keyType: KeyType) {
-        selectedKeyType = keyType
-        _state.value = OnboardingState.NameEntry
     }
 
     /** The name the user entered; blank or null (Skip) means no name. */
@@ -201,7 +190,7 @@ class OnboardingViewModel @Inject constructor(
         // Only from the notification step, or as a retry after an error. A second
         // call while one runs (a double tap, a late permission result) would store
         // a second key pair over the first one's, and a permission result replayed
-        // after process death would skip the user's choice of key type.
+        // after process death would skip the steps before it.
         val current = _state.value
         if (current != OnboardingState.NotificationPermission && current !is OnboardingState.Error) return
         signUp()
@@ -212,7 +201,8 @@ class OnboardingViewModel @Inject constructor(
         _state.value = OnboardingState.CreatingIdentity
         viewModelScope.launch {
             try {
-                val identity = createIdentity(selectedKeyType, inviteCode)
+                // Every new account gets post-quantum keys; there's no choice to make.
+                val identity = createIdentity(KeyType.HYBRID_POST_QUANTUM, inviteCode)
                 // Sent to contacts later, when they're added; a failure here mustn't fail setup.
                 pendingName?.let { name -> runCatching { identityRepository.setMyName(name) } }
                 // Only the owner's relay can push to this app. On any other, stay connected in
@@ -279,8 +269,6 @@ sealed interface OnboardingState {
         val error: UiText? = null,
     ) : OnboardingState
 
-    data object PrivacyExplainer : OnboardingState
-    data object KeySelection : OnboardingState
     data object NameEntry : OnboardingState
     data object NotificationPermission : OnboardingState
     data object CreatingIdentity : OnboardingState

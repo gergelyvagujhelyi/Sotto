@@ -12,8 +12,6 @@
     <string name="onboarding_feature_verify_body">Tap phones when you meet, so you know a chat is really with them.</string>
 
     <!-- Privacy -->
-    <string name="onboarding_privacy_title">Your privacy model</string>
-    <string name="onboarding_privacy_understand">I understand</string>
     <string name="onboarding_privacy_device_title">On this phone only</string>
     <string name="onboarding_privacy_device_body">Your account and messages are kept on this phone, not in a cloud.</string>
     <string name="onboarding_privacy_encrypted_title">Encrypted before it leaves</string>
@@ -23,14 +21,6 @@
     <string name="onboarding_privacy_warning">If you lose this phone or delete Sotto, your account and messages are gone for good.</string>
 
     <!-- Key type -->
-    <string name="onboarding_keys_title">Choose your key type</string>
-    <string name="onboarding_keys_subtitle">Both are end-to-end encrypted.</string>
-    <string name="onboarding_keys_pq_title">Post-Quantum</string>
-    <string name="onboarding_keys_pq_description">Also protects your messages against the quantum computers of the future.</string>
-    <string name="onboarding_keys_recommended">Recommended</string>
-    <string name="onboarding_keys_standard_title">Standard</string>
-    <string name="onboarding_keys_standard_description">The classic keys, without that extra protection.</string>
-    <string name="onboarding_keys_legacy">Legacy</string>
 
     <!-- Invite and relay -->
     <string name="onboarding_invite_title">Your invite</string>
@@ -39,7 +29,7 @@
     <string name="onboarding_invite_placeholder">Invite link</string>
     <string name="onboarding_scan_invite">Scan an invite QR</string>
     <string name="onboarding_join_title">Join this relay?</string>
-    <string name="onboarding_join_subtitle">Your account will live on %1$s. Its operator can see who talks to whom and when, never what you say. Only continue if you trust whoever sent you here.</string>
+    <string name="onboarding_join_subtitle">Your account will live on %1$s. Only continue if you trust whoever sent you here.</string>
     <string name="onboarding_join_invite_included">Your invite is included.</string>
     <string name="onboarding_join_button">Join %1$s</string>
     <string name="onboarding_other_relay">Use a different relay</string>
