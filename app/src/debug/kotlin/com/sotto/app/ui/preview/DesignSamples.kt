@@ -55,7 +55,6 @@ internal fun DesignSample(name: String) {
             contactName = if (name == "chat-request") "Tilda Lindqvist" else "Maja Sjöberg",
             avatarSeed = if (name == "chat-request") "u-tilda" else "u-maja",
             isEncrypted = true,
-            encryptionInfo = SampleData.PQC_INFO,
             messages = when (name) {
                 "chat-request" -> SampleData.messages.take(1)
                 "chat-reply" -> SampleData.replyMessages
@@ -96,7 +95,6 @@ internal fun DesignSample(name: String) {
                 "call-connected" -> SampleData.connectedCall
                 else -> SampleData.outgoingCall
             },
-            encryptionInfo = SampleData.PQC_INFO,
             snackbarHostState = snackbar,
             onAccept = {},
             onDecline = {},

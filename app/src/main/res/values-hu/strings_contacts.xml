@@ -6,7 +6,7 @@
     <string name="contacts_error_keys_differ">A szervertől kapott kulcsok nem egyeznek a telefonján lévőkkel. Így ne add hozzá.</string>
     <string name="contacts_error_add_in_person_failed">Nem sikerült hozzáadni. Ellenőrizd a kapcsolatot, és próbáld újra.</string>
     <string name="contacts_error_not_a_share_code">Ez nem tűnik megosztási kódnak. Ellenőrizd, és próbáld újra.</string>
-    <string name="contacts_error_add_failed">Nem sikerült hozzáadni az ismerőst. Ellenőrizd a megosztási kódot, és próbáld újra.</string>
+    <string name="contacts_error_add_failed">Nem sikerült hozzáadni. Ellenőrizd a megosztási kódot, és próbáld újra.</string>
 
     <!-- New chat -->
     <string name="contacts_new_chat_title">Új beszélgetés</string>

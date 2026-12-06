@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -25,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,7 +46,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Hearing
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PersonSearch
@@ -80,10 +79,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -113,14 +109,13 @@ import com.sotto.app.domain.model.CallPath
 import com.sotto.app.domain.model.CallState
 import com.sotto.app.domain.model.CallStatus
 import com.sotto.app.ui.components.AppSnackbarHost
-import com.sotto.app.ui.components.AuroraBackground
-import com.sotto.app.ui.components.AuroraStyle
-import com.sotto.app.ui.components.GradientAvatar
+import com.sotto.app.ui.components.ScreenBackground
+import com.sotto.app.ui.components.Avatar
 import com.sotto.app.ui.components.InfoPill
-import com.sotto.app.ui.components.glass
+import com.sotto.app.ui.components.cardSurface
 import com.sotto.app.ui.text.asString
 import com.sotto.app.ui.text.resolve
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 import com.sotto.app.ui.theme.CallGreen
 import com.sotto.app.ui.theme.CallRed
 import com.sotto.app.ui.theme.ForcedDarkTheme
@@ -141,7 +136,6 @@ fun CallScreen(
     var lastCall by remember { mutableStateOf(callState) }
     LaunchedEffect(callState) { if (callState != null) lastCall = callState }
     val callError by viewModel.callError.collectAsState()
-    val encryptionInfo by viewModel.encryptionInfo.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     // Back during a live call leaves this screen while the call goes on: the rest of the
@@ -239,7 +233,6 @@ fun CallScreen(
 
     CallContent(
         callState = callState ?: lastCall,
-        encryptionInfo = encryptionInfo,
         snackbarHostState = snackbarHostState,
         onAccept = {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
@@ -268,7 +261,6 @@ fun CallScreen(
 @Composable
 fun CallContent(
     callState: CallState?,
-    encryptionInfo: String,
     snackbarHostState: SnackbarHostState,
     onAccept: () -> Unit,
     onDecline: () -> Unit,
@@ -290,9 +282,8 @@ fun CallContent(
     val name = callState?.peerDisplayName ?: stringResource(R.string.call_unknown_caller)
     val colors = MaterialTheme.colorScheme
 
-    AuroraBackground(
+    ScreenBackground(
         modifier = Modifier.fillMaxSize(),
-        style = AuroraStyle.Full,
         color = colors.surfaceContainerLowest,
     ) {
         Scaffold(
@@ -306,15 +297,7 @@ fun CallContent(
                     .padding(horizontal = 24.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Box(Modifier.fillMaxWidth()) {
-                    InfoPill(
-                        text = encryptionInfo,
-                        icon = Icons.Rounded.Lock,
-                        maxLines = 2,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(horizontal = if (onMinimize != null) 44.dp else 0.dp),
-                    )
+                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     if (onMinimize != null) {
                         IconButton(onClick = onMinimize, modifier = Modifier.align(Alignment.CenterStart)) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.call_back_to_app))
@@ -448,7 +431,7 @@ private fun CallDetails(callState: CallState?, name: String, compact: Boolean, o
             ReconnectingIndicator()
         } else if (status == CallStatus.CONNECTED && justReconnected) {
             Spacer(Modifier.height(14.dp))
-            InfoPill(text = stringResource(R.string.call_reconnected), icon = Icons.Rounded.CheckCircle, tint = Aurora.colors.success)
+            InfoPill(text = stringResource(R.string.call_reconnected), icon = Icons.Rounded.CheckCircle, tint = SottoTheme.colors.success)
         } else if (status == CallStatus.CONNECTED && callState?.path != null) {
             Spacer(Modifier.height(14.dp))
             val hd = if (callState.highQuality) " \u00b7 HD" else ""
@@ -482,7 +465,7 @@ private fun CallDetails(callState: CallState?, name: String, compact: Boolean, o
             InfoPill(
                 text = stringResource(R.string.call_relay_unavailable_warning),
                 icon = Icons.Rounded.WarningAmber,
-                tint = Aurora.colors.warning,
+                tint = SottoTheme.colors.warning,
                 maxLines = 3,
             )
         }
@@ -519,11 +502,11 @@ private fun CallControls(
             }
         }
         state != null && state.status == CallStatus.CONNECTED -> {
-            // In-call: Mute, Louder and Speaker on a glass tray, End centred below them
+            // In-call: Mute, Louder and Speaker on a tray, End centred below them
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .glass(Aurora.colors, RoundedCornerShape(40.dp))
+                    .cardSurface(SottoTheme.colors, RoundedCornerShape(40.dp))
                     .padding(vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -572,7 +555,7 @@ private fun CallControls(
             RoundCallButton(
                 Icons.Rounded.Close,
                 close,
-                listOf(Color(0xFF4A4A5A), Color(0xFF2E2E3A)),
+                Color(0xFF4A4A5A),
                 onClose,
                 label = close,
             )
@@ -585,12 +568,12 @@ private fun CallControls(
     }
 }
 
-/** A big round gradient button with a coloured glow; [beckon] adds a pulse. */
+/** A big round button; [beckon] adds a pulse (an incoming call waiting for an answer). */
 @Composable
 private fun RoundCallButton(
     icon: ImageVector,
     contentDescription: String,
-    colors: List<Color>,
+    color: Color,
     onClick: () -> Unit,
     label: String? = null,
     beckon: Boolean = false,
@@ -618,11 +601,10 @@ private fun RoundCallButton(
                     val start = this.size.minDimension / 2f
                     val travel = (size * 0.36f).toPx()
                     onDrawBehind {
-                        if (pulse != null) drawPulseRings(pulse.value, colors.first(), start, travel, ring)
+                        if (pulse != null) drawPulseRings(pulse.value, color, start, travel, ring)
                     }
                 }
-                .shadow(20.dp, CircleShape, ambientColor = colors.first(), spotColor = colors.first())
-                .background(Brush.linearGradient(colors), CircleShape)
+                .background(color, CircleShape)
                 .clip(CircleShape)
                 // The ripple stays on the circle.
                 .indication(interaction, ripple()),
@@ -712,7 +694,7 @@ private fun routeIcon(kind: AudioRouteKind): ImageVector = when (kind) {
     AudioRouteKind.HEARING_AID -> Icons.Rounded.Hearing
 }
 
-/** Glass when off, solid white when on — like the toggles of a phone's dialer. */
+/** Faint when off, solid white when on — like the toggles of a phone's dialer. */
 @Composable
 private fun CallToggleButton(
     icon: ImageVector,
@@ -764,26 +746,12 @@ private fun CallToggleButton(
 
 @Composable
 private fun CallAvatar(name: String, seed: String, pulsing: Boolean, size: Dp) {
-    val glow = Aurora.colors.glow
+    val ringColor = MaterialTheme.colorScheme.primary
     val avatar = size * 0.55f
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
         // Rings only animate while ringing/connecting; a connected call stays still.
-        if (pulsing) PulseRings(color = glow, baseRadius = avatar / 2, modifier = Modifier.matchParentSize())
-        Spacer(
-            Modifier
-                .size(size * 0.83f)
-                .drawBehind {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0f to glow.copy(alpha = 0.45f),
-                            1f to Color.Transparent,
-                            center = center,
-                            radius = this.size.minDimension / 2f,
-                        ),
-                    )
-                },
-        )
-        GradientAvatar(name = name, seed = seed, size = avatar)
+        if (pulsing) PulseRings(color = ringColor, baseRadius = avatar / 2, modifier = Modifier.matchParentSize())
+        Avatar(name = name, seed = seed, size = avatar)
     }
 }
 
@@ -863,15 +831,15 @@ private fun rememberJustReconnected(reconnecting: Boolean): Boolean {
 }
 
 /**
- * The connection is lost and being restored: a spinning, pulsing amber banner that TalkBack
- * announces. The call keeps beeping softly meanwhile (CallManager).
+ * The connection is lost and being restored: an amber banner with a spinning icon that
+ * TalkBack announces. The call keeps beeping softly meanwhile (CallManager).
  */
 @Composable
 private fun ReconnectingIndicator(
     title: String = stringResource(R.string.call_reconnecting),
     detail: String = stringResource(R.string.call_no_connection_now),
 ) {
-    val warning = Aurora.colors.warning
+    val warning = SottoTheme.colors.warning
     val transition = rememberInfiniteTransition(label = "reconnecting")
     val turn by transition.animateFloat(
         initialValue = 0f,
@@ -879,16 +847,10 @@ private fun ReconnectingIndicator(
         animationSpec = infiniteRepeatable(tween(1_100, easing = LinearEasing)),
         label = "spin",
     )
-    val glow by transition.animateFloat(
-        initialValue = 0.10f,
-        targetValue = 0.26f,
-        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
-        label = "pulse",
-    )
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(20.dp))
-            .drawBehind { drawRect(warning.copy(alpha = glow)) }
+            .background(warning.copy(alpha = 0.16f))
             .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -965,7 +927,7 @@ private fun CallVerifyDialog(
                 },
                 contentDescription = null,
                 tint = when (step) {
-                    com.sotto.app.domain.model.CallVerifyState.Step.MATCHED -> Aurora.colors.success
+                    com.sotto.app.domain.model.CallVerifyState.Step.MATCHED -> SottoTheme.colors.success
                     com.sotto.app.domain.model.CallVerifyState.Step.DIFFERENT -> colors.error
                     else -> colors.primary
                 },

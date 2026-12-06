@@ -49,7 +49,6 @@ import com.sotto.app.update.AppUpdateNotifier
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -110,10 +109,8 @@ class MainActivity : ComponentActivity() {
         callNotifier.createChannels()
         appUpdateNotifier.createChannel(onlyIfExists = true)
 
-        val reduceAnimations = settingsRepository.getPrivacySettings().map { it.reduceAnimations }
         setContent {
-            val reduceMotion by reduceAnimations.collectAsState(initial = false)
-            SottoTheme(reduceMotion = reduceMotion) {
+            SottoTheme {
                 var showDbResetDialog by remember {
                     mutableStateOf(DatabaseModule.databaseWasReset)
                 }
@@ -267,8 +264,7 @@ class MainActivity : ComponentActivity() {
                         underStatusBar = ongoingCall == null && update == com.sotto.app.update.AppUpdate.None,
                     )
                     // The top bar covers the status bar, so the screens below mustn't pad for it again.
-                    // Clipped: the aurora backgrounds paint their glow past their top edge,
-                    // which tinted the bar and its text.
+                    // Clipped, so nothing a screen draws past its top edge can tint the bar.
                     Box(
                         Modifier
                             .weight(1f)

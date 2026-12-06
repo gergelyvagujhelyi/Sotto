@@ -30,7 +30,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.sotto.app.R
-import com.sotto.app.ui.components.GradientButton
+import com.sotto.app.ui.components.PrimaryButton
 import com.sotto.app.ui.components.QrCodeImage
 import com.sotto.app.ui.components.SoftButton
 import com.sotto.app.ui.components.appLanguage
@@ -100,7 +100,7 @@ fun InviteSheet(invite: InviteShare, onDismiss: () -> Unit) {
                     onClick = { clipboard.setText(AnnotatedString(invite.link)) },
                     modifier = Modifier.weight(1f),
                 )
-                GradientButton(
+                PrimaryButton(
                     text = stringResource(R.string.common_share),
                     icon = Icons.Rounded.Share,
                     onClick = {

@@ -21,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -29,7 +28,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 
 /**
  * A tinted capsule for short status facts ("End-to-end encrypted"). Give text
@@ -68,7 +67,7 @@ fun InfoPill(
     }
 }
 
-/** A centred glass capsule for events inside a conversation (calls, key changes). */
+/** A centred capsule for events inside a conversation (calls, key changes). */
 @Composable
 fun SystemEventPill(
     icon: ImageVector,
@@ -81,7 +80,7 @@ fun SystemEventPill(
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Row(
             modifier = Modifier
-                .glass(Aurora.colors, CircleShape)
+                .cardSurface(SottoTheme.colors, CircleShape)
                 .padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -109,25 +108,25 @@ fun DaySeparator(label: String, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
-                .glass(Aurora.colors, CircleShape)
+                .cardSurface(SottoTheme.colors, CircleShape)
                 .padding(horizontal = 12.dp, vertical = 5.dp),
         )
     }
 }
 
-/** A tiny label chip; [highlighted] fills it with the brand gradient. */
+/** A tiny label chip; [highlighted] fills it with the accent colour. */
 @Composable
 fun TagChip(text: String, highlighted: Boolean, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Text(
         text = text,
         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp),
-        color = if (highlighted) Color.White else colors.onSurfaceVariant,
+        color = if (highlighted) colors.onPrimary else colors.onSurfaceVariant,
         modifier = modifier
             .clip(CircleShape)
             .then(
                 if (highlighted) {
-                    Modifier.background(Brush.horizontalGradient(Aurora.colors.brand))
+                    Modifier.background(colors.primary)
                 } else {
                     Modifier.background(colors.onSurface.copy(alpha = 0.08f))
                 },
@@ -136,7 +135,7 @@ fun TagChip(text: String, highlighted: Boolean, modifier: Modifier = Modifier) {
     )
 }
 
-/** Gradient count bubble for unread messages. */
+/** Count bubble for unread messages. */
 @Composable
 fun UnreadBadge(count: Int, modifier: Modifier = Modifier) {
     Box(
@@ -144,14 +143,14 @@ fun UnreadBadge(count: Int, modifier: Modifier = Modifier) {
             .heightIn(min = 22.dp)
             .widthIn(min = 22.dp)
             .clip(CircleShape)
-            .background(Brush.linearGradient(Aurora.colors.brand))
+            .background(MaterialTheme.colorScheme.primary)
             .padding(horizontal = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = if (count > 99) "99+" else count.toString(),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onPrimary,
         )
     }
 }

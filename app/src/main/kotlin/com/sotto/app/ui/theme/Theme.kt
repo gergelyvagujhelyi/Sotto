@@ -5,9 +5,12 @@ import android.os.Build
 import android.view.Window
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -20,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -27,90 +31,49 @@ import androidx.core.view.WindowInsetsControllerCompat
 import java.util.WeakHashMap
 
 /**
- * Colours Material's scheme has no slot for: the brand gradients, the glass
- * surfaces and the chat bubbles. Read them through [Aurora.colors].
+ * Colours Material's scheme has no slot for: the chat bubbles, cards, and the
+ * success and warning tones. Every one is taken from the active [ColorScheme]
+ * (the phone's own colours where it has them), so the app follows the wallpaper.
+ * Read them through [SottoTheme.colors].
  */
 @Immutable
-data class AuroraColors(
+data class SottoColors(
     val isDark: Boolean,
-    /** Primary actions and unread badges. White content sits on it. */
-    val brand: List<Color>,
-    /** Looping spectrum for focus glows and the orb; first and last colour match. */
-    val spectrum: List<Color>,
-    /** Soft light sources painted behind content, and how strongly. */
-    val lights: List<Color>,
-    val lightStrength: Float,
-    /** Translucent card fill and its hairline edge. */
-    val glass: Color,
-    val glassBorder: Color,
-    val bubbleIncoming: Color,
-    val bubbleIncomingBorder: Color,
-    /**
-     * Sent bubbles: the brand's colours, muted to sit beside received ones (as dark beside
-     * dark, or pale beside white) instead of glowing; with their text, time and tick colours.
-     */
-    val bubbleOutgoing: List<Color>,
-    val bubbleOutgoingBorder: Color,
+    /** Sent bubbles, with their text, time and tick colours. */
+    val bubbleOutgoing: Color,
     val onBubbleOutgoing: Color,
     val bubbleOutgoingMeta: Color,
     val bubbleOutgoingTick: Color,
-    /** The read tick, bright enough to stand out on either bubble. */
+    val bubbleIncoming: Color,
+    /** The read tick: another hue from the dim sent and delivered ticks. */
     val readTick: Color,
-    /** Coloured shadow under glowing elements. */
-    val glow: Color,
+    /** Cards and the round top-bar buttons, a step off the background. */
+    val card: Color,
     val success: Color,
     val warning: Color,
 )
 
-private val DarkAurora = AuroraColors(
-    isDark = true,
-    brand = listOf(AuroraViolet, AuroraIndigo, AuroraBlue),
-    spectrum = listOf(AuroraViolet, AuroraSky, AuroraTeal, AuroraPink, AuroraViolet),
-    lights = listOf(Color(0xFF6D4BFF), Color(0xFF2F6BFF), Color(0xFF13B5CC), Color(0xFFB847D6)),
-    lightStrength = 0.42f,
-    glass = Color.White.copy(alpha = 0.05f),
-    glassBorder = Color.White.copy(alpha = 0.09f),
-    bubbleIncoming = Color(0xFF1B1B29),
-    bubbleIncomingBorder = Color.White.copy(alpha = 0.06f),
-    bubbleOutgoing = listOf(Color(0xFF382E69), Color(0xFF2E3069), Color(0xFF243565)),
-    bubbleOutgoingBorder = AuroraViolet.copy(alpha = 0.22f),
-    onBubbleOutgoing = Color(0xFFF1EFFF),
-    bubbleOutgoingMeta = Color.White.copy(alpha = 0.6f),
-    bubbleOutgoingTick = Color.White.copy(alpha = 0.5f),
-    readTick = ReadTick,
-    glow = AuroraViolet,
-    success = AuroraMint,
-    warning = Color(0xFFFBBF24),
+private fun sottoColors(scheme: ColorScheme, dark: Boolean) = SottoColors(
+    isDark = dark,
+    bubbleOutgoing = scheme.primaryContainer,
+    onBubbleOutgoing = scheme.onPrimaryContainer,
+    bubbleOutgoingMeta = scheme.onPrimaryContainer.copy(alpha = 0.65f),
+    bubbleOutgoingTick = scheme.onPrimaryContainer.copy(alpha = 0.5f),
+    bubbleIncoming = scheme.surfaceContainerHigh,
+    readTick = scheme.tertiary,
+    card = scheme.surfaceContainer,
+    success = if (dark) Color(0xFF34D399) else Color(0xFF0F9F6E),
+    warning = if (dark) Color(0xFFFBBF24) else Color(0xFFB7791F),
 )
 
-private val LightAurora = AuroraColors(
-    isDark = false,
-    brand = listOf(AuroraVioletDeep, AuroraIndigoDeep, AuroraBlueDeep),
-    spectrum = listOf(AuroraViolet, AuroraSky, AuroraTeal, AuroraPink, AuroraViolet),
-    lights = listOf(Color(0xFF9D85FF), Color(0xFF7FA9FF), Color(0xFF6EE0EE), Color(0xFFF29AD9)),
-    lightStrength = 0.30f,
-    glass = Color.White.copy(alpha = 0.85f),
-    glassBorder = Color(0xFF1E1B4B).copy(alpha = 0.08f),
-    bubbleIncoming = Color.White,
-    bubbleIncomingBorder = Color(0xFF1E1B4B).copy(alpha = 0.07f),
-    bubbleOutgoing = listOf(Color(0xFFEDE8FF), Color(0xFFE8E9FF), Color(0xFFE3EBFD)),
-    bubbleOutgoingBorder = AuroraVioletDeep.copy(alpha = 0.14f),
-    onBubbleOutgoing = Color(0xFF1E1B4B),
-    bubbleOutgoingMeta = Color(0xFF1E1B4B).copy(alpha = 0.55f),
-    bubbleOutgoingTick = Color(0xFF1E1B4B).copy(alpha = 0.45f),
-    readTick = Color(0xFF0E9F8A),
-    glow = AuroraVioletDeep,
-    success = Color(0xFF0F9F6E),
-    warning = Color(0xFFB7791F),
-)
+private val LocalSottoColors = staticCompositionLocalOf { sottoColors(DarkColors, dark = true) }
 
-private val LocalAuroraColors = staticCompositionLocalOf { DarkAurora }
-
-object Aurora {
-    val colors: AuroraColors
-        @Composable @ReadOnlyComposable get() = LocalAuroraColors.current
+object SottoTheme {
+    val colors: SottoColors
+        @Composable @ReadOnlyComposable get() = LocalSottoColors.current
 }
 
+/** Sotto's own scheme, for phones before Android 12 (no wallpaper colours). */
 private val DarkColors = darkColorScheme(
     primary = Color(0xFFA996FF),
     onPrimary = Color(0xFF1B0F5C),
@@ -198,15 +161,13 @@ val AppShapes = Shapes(
 )
 
 /**
- * The app theme. Always the brand palette (no wallpaper-derived dynamic colour),
- * so the app looks the same on every device; follows the system light/dark mode.
+ * The app theme: the phone's own colours (Material You, Android 12 and later), or
+ * Sotto's violet scheme on older phones; follows the system light/dark mode.
  * System bars stay transparent (edge-to-edge) and only their icons are tinted.
  */
 @Composable
 fun SottoTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    /** The "Reduce animations" setting; Android's "Remove animations" counts too. */
-    reduceMotion: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val view = LocalView.current
@@ -222,7 +183,7 @@ fun SottoTheme(
             }
         }
     }
-    CompositionLocalProvider(LocalReduceMotion provides (reduceMotion || systemOff)) {
+    CompositionLocalProvider(LocalReduceMotion provides systemOff) {
         AppTheme(darkTheme = darkTheme, content = content)
     }
 }
@@ -235,16 +196,25 @@ fun SottoTheme(
 @Composable
 fun ForcedDarkTheme(content: @Composable () -> Unit) {
     // Read before the override below: the theme the bars return to afterwards.
-    val appIsDark = Aurora.colors.isDark
+    val appIsDark = SottoTheme.colors.isDark
     LightSystemBarIconsWhileShown(restoreLightIcons = !appIsDark)
     AppTheme(darkTheme = true, content = content)
 }
 
 @Composable
 private fun AppTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalAuroraColors provides if (darkTheme) DarkAurora else LightAurora) {
+    val context = LocalContext.current
+    val scheme = remember(darkTheme, context) {
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            darkTheme -> DarkColors
+            else -> LightColors
+        }
+    }
+    CompositionLocalProvider(LocalSottoColors provides remember(scheme, darkTheme) { sottoColors(scheme, darkTheme) }) {
         MaterialTheme(
-            colorScheme = if (darkTheme) DarkColors else LightColors,
+            colorScheme = scheme,
             typography = AppTypography,
             shapes = AppShapes,
             content = content,

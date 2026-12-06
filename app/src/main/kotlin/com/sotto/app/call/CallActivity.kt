@@ -7,7 +7,6 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
 import com.sotto.app.MainActivity
@@ -15,7 +14,6 @@ import com.sotto.app.domain.repository.SettingsRepository
 import com.sotto.app.ui.call.CallScreen
 import com.sotto.app.ui.theme.SottoTheme
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -55,10 +53,8 @@ class CallActivity : ComponentActivity() {
             }
         }
         if (!handle(intent)) return
-        val reduceAnimations = settingsRepository.getPrivacySettings().map { it.reduceAnimations }
         setContent {
-            val reduceMotion by reduceAnimations.collectAsState(initial = false)
-            SottoTheme(reduceMotion = reduceMotion) {
+            SottoTheme {
                 CallScreen(
                     onCallEnded = { finishAndRemoveTask() },
                     onMinimize = {

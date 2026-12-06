@@ -54,7 +54,6 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.sotto.app.R
 import com.sotto.app.domain.model.ReactionPayload
-import com.sotto.app.ui.theme.Aurora
 
 /**
  * The quick reactions over a held message, as on WhatsApp: six emoji and "+" for more,
@@ -140,7 +139,7 @@ private fun QuickReactions(current: String?, onPick: (String) -> Unit, onMore: (
             .shadow(6.dp, shape)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(1.dp, Aurora.colors.glassBorder, shape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
             .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -181,7 +180,7 @@ private fun ActionPill(icon: androidx.compose.ui.graphics.vector.ImageVector, la
             .shadow(6.dp, shape)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(1.dp, Aurora.colors.glassBorder, shape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -234,7 +233,7 @@ private fun MoreReactions(current: String?, onPick: (String) -> Unit) {
             .shadow(6.dp, shape)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(1.dp, Aurora.colors.glassBorder, shape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
             .size(width = 300.dp, height = 248.dp),
     ) {
         items(ReactionPayload.MORE.distinct()) { emoji ->

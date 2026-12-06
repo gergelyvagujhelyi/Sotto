@@ -68,7 +68,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.pluralStringResource
@@ -91,19 +90,17 @@ import com.sotto.app.domain.repository.ConversationRepository
 import com.sotto.app.domain.repository.GroupRepository
 import com.sotto.app.domain.repository.IdentityRepository
 import com.sotto.app.group.GroupRoster
-import com.sotto.app.ui.components.AuroraBackground
-import com.sotto.app.ui.components.AuroraStyle
-import com.sotto.app.ui.components.AuroraTextField
+import com.sotto.app.ui.components.ScreenBackground
+import com.sotto.app.ui.components.AppTextField
 import com.sotto.app.ui.components.EmptyState
-import com.sotto.app.ui.components.GradientAvatar
-import com.sotto.app.ui.components.GradientButton
-import com.sotto.app.ui.components.GradientFab
+import com.sotto.app.ui.components.Avatar
+import com.sotto.app.ui.components.PrimaryButton
+import com.sotto.app.ui.components.AppFab
 import com.sotto.app.ui.components.SectionLabel
 import com.sotto.app.ui.components.TrustIcon
 import com.sotto.app.ui.components.trustLabel
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.asString
-import com.sotto.app.ui.theme.Aurora
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -331,7 +328,7 @@ fun NewGroupContent(
         if (step == GroupStep.NAME && candidates != null && picked.isEmpty()) step = GroupStep.PICK
     }
 
-    AuroraBackground(Modifier.fillMaxSize(), style = AuroraStyle.Subtle) {
+    ScreenBackground(Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
@@ -368,7 +365,7 @@ fun NewGroupContent(
                     exit = scaleOut() + fadeOut(),
                 ) {
                     if (adding) {
-                        GradientFab(
+                        AppFab(
                             text = stringResource(R.string.group_invite_action),
                             icon = Icons.Rounded.Check,
                             expanded = true,
@@ -377,7 +374,7 @@ fun NewGroupContent(
                             modifier = Modifier.imePadding(),
                         )
                     } else {
-                        GradientFab(
+                        AppFab(
                             text = stringResource(R.string.group_next),
                             icon = Icons.AutoMirrored.Rounded.ArrowForward,
                             expanded = true,
@@ -471,7 +468,7 @@ private fun PickStep(
                 }
             }
         }
-        AuroraTextField(
+        AppTextField(
             value = query,
             onValueChange = onQueryChange,
             placeholder = stringResource(R.string.contacts_search_hint),
@@ -583,7 +580,7 @@ private fun NameStep(
                     Spacer(Modifier.height(8.dp))
                     NewGroupAvatar(title)
                     Spacer(Modifier.height(20.dp))
-                    AuroraTextField(
+                    AppTextField(
                         value = title,
                         onValueChange = onTitleChange,
                         placeholder = stringResource(R.string.group_name_hint),
@@ -646,7 +643,7 @@ private fun NameStep(
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
         }
-        GradientButton(
+        PrimaryButton(
             text = stringResource(R.string.group_create_action),
             icon = Icons.Rounded.Check,
             onClick = onCreate,
@@ -661,9 +658,9 @@ private fun NameStep(
 }
 
 /**
- * The new group's mark: its initials once it has a name, the group sign before. In the brand
- * colours, steady while typing: the list's colours come from the group's id, which it has only
- * once it's created.
+ * The new group's mark: its initials once it has a name, the group sign before. In the accent's
+ * container colour, steady while typing: the list's colours come from the group's id, which it
+ * has only once it's created.
  */
 @Composable
 private fun NewGroupAvatar(title: String) {
@@ -672,16 +669,15 @@ private fun NewGroupAvatar(title: String) {
         Modifier
             .size(96.dp)
             .clip(CircleShape)
-            .background(Brush.linearGradient(Aurora.colors.brand))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape),
+            .background(MaterialTheme.colorScheme.primaryContainer),
         contentAlignment = Alignment.Center,
     ) {
         if (initials.isEmpty()) {
-            Icon(Icons.Rounded.Groups, contentDescription = null, tint = Color.White, modifier = Modifier.size(44.dp))
+            Icon(Icons.Rounded.Groups, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(44.dp))
         } else {
             Text(
                 initials,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
                 style = MaterialTheme.typography.headlineMedium,
                 maxLines = 1,
             )
@@ -702,7 +698,7 @@ private fun PickedChip(candidate: GroupCandidate, enabled: Boolean, onRemove: ()
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box {
-            GradientAvatar(name = candidate.name, seed = candidate.userId, size = 52.dp)
+            Avatar(name = candidate.name, seed = candidate.userId, size = 52.dp)
             Box(
                 Modifier
                     .align(Alignment.BottomEnd)
@@ -729,7 +725,7 @@ private fun PickedChip(candidate: GroupCandidate, enabled: Boolean, onRemove: ()
 @Composable
 private fun MemberFace(candidate: GroupCandidate) {
     Column(Modifier.width(60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        GradientAvatar(name = candidate.name, seed = candidate.userId, size = 48.dp)
+        Avatar(name = candidate.name, seed = candidate.userId, size = 48.dp)
         Spacer(Modifier.height(4.dp))
         Text(
             candidate.name.trim().substringBefore(' '),
@@ -759,7 +755,7 @@ private fun CandidateRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        GradientAvatar(name = candidate.name, seed = candidate.userId, size = 44.dp)
+        Avatar(name = candidate.name, seed = candidate.userId, size = 44.dp)
         Column(Modifier.weight(1f)) {
             Text(candidate.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -776,7 +772,7 @@ private fun CandidateRow(
     }
 }
 
-/** A round mark: an empty ring, or filled with the brand gradient and a tick once picked. */
+/** A round mark: an empty ring, or filled with the accent colour and a tick once picked. */
 @Composable
 private fun PickMark(checked: Boolean) {
     val scale by animateFloatAsState(if (checked) 1f else 0f, label = "pickMark")
@@ -794,10 +790,10 @@ private fun PickMark(checked: Boolean) {
                     scaleY = scale
                 }
                 .clip(CircleShape)
-                .background(Brush.linearGradient(Aurora.colors.brand)),
+                .background(MaterialTheme.colorScheme.primary),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
         }
     }
 }

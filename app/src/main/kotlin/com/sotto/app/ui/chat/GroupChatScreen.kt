@@ -28,11 +28,11 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.sotto.app.R
 import com.sotto.app.domain.model.GroupStatus
 import com.sotto.app.domain.model.MessageState
-import com.sotto.app.ui.components.GradientButton
+import com.sotto.app.ui.components.PrimaryButton
 import com.sotto.app.ui.components.SoftButton
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.resolve
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 
 /** A group chat (ADR-32): [ChatContent] with the group's header, senders and notices; no calls. */
 @Composable
@@ -132,7 +132,6 @@ fun GroupChatScreen(
         contactName = ui.title,
         avatarSeed = viewModel.groupId,
         isEncrypted = true,
-        encryptionInfo = "",
         messages = messages.orEmpty(),
         historyLoaded = messages != null,
         composerText = composerText,
@@ -193,7 +192,7 @@ private fun GroupNotice(group: com.sotto.app.domain.model.Group, onAccept: () ->
             body = stringResource(R.string.group_invitation_body),
         ) {
             SoftButton(text = stringResource(R.string.group_invitation_decline), onClick = onDecline, compact = true, modifier = Modifier.weight(1f))
-            GradientButton(text = stringResource(R.string.group_invitation_accept), onClick = onAccept, compact = true, modifier = Modifier.weight(1f))
+            PrimaryButton(text = stringResource(R.string.group_invitation_accept), onClick = onAccept, compact = true, modifier = Modifier.weight(1f))
         }
         GroupStatus.JOINING -> NoticeCard(
             icon = Icons.Rounded.HourglassTop,
@@ -217,7 +216,7 @@ private fun GroupNotice(group: com.sotto.app.domain.model.Group, onAccept: () ->
         GroupStatus.ACTIVE -> if (group.frozen) {
             NoticeCard(
                 icon = Icons.Rounded.Lock,
-                tint = Aurora.colors.warning,
+                tint = SottoTheme.colors.warning,
                 title = stringResource(R.string.group_frozen_title),
                 body = stringResource(R.string.group_frozen_body),
             )

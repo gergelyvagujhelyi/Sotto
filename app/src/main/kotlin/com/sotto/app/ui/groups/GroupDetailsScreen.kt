@@ -75,19 +75,18 @@ import com.sotto.app.domain.repository.GroupRepository
 import com.sotto.app.ui.chat.CopyRow
 import com.sotto.app.ui.chat.timerLabel
 import com.sotto.app.ui.components.AppSnackbarHost
-import com.sotto.app.ui.components.AuroraBackground
-import com.sotto.app.ui.components.AuroraStyle
-import com.sotto.app.ui.components.AuroraTextField
-import com.sotto.app.ui.components.GlassCard
-import com.sotto.app.ui.components.GradientAvatar
-import com.sotto.app.ui.components.GradientButton
+import com.sotto.app.ui.components.ScreenBackground
+import com.sotto.app.ui.components.AppTextField
+import com.sotto.app.ui.components.AppCard
+import com.sotto.app.ui.components.Avatar
+import com.sotto.app.ui.components.PrimaryButton
 import com.sotto.app.ui.components.SectionLabel
 import com.sotto.app.ui.components.SoftButton
 import com.sotto.app.ui.components.TrustIcon
 import com.sotto.app.ui.components.trustLabel
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.resolve
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -172,7 +171,7 @@ fun GroupDetailsScreen(
     val g = group
     val canChange = g != null && g.isAdmin && !g.frozen && g.status == GroupStatus.ACTIVE
 
-    AuroraBackground(Modifier.fillMaxSize(), style = AuroraStyle.Subtle) {
+    ScreenBackground(Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
             snackbarHost = { AppSnackbarHost(snackbar) },
@@ -203,7 +202,7 @@ fun GroupDetailsScreen(
                             .padding(16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        GradientAvatar(name = g.title, seed = g.id, size = 72.dp)
+                        Avatar(name = g.title, seed = g.id, size = 72.dp)
                         Spacer(Modifier.size(12.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(g.title, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -228,7 +227,7 @@ fun GroupDetailsScreen(
                             Spacer(Modifier.size(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                 SoftButton(stringResource(R.string.group_invitation_decline), onClick = { viewModel.decline(onGone) }, modifier = Modifier.weight(1f))
-                                GradientButton(stringResource(R.string.group_invitation_accept), onClick = {
+                                PrimaryButton(stringResource(R.string.group_invitation_accept), onClick = {
                                     viewModel.accept()
                                     onOpenChat(g.id)
                                 }, modifier = Modifier.weight(1f))
@@ -243,7 +242,7 @@ fun GroupDetailsScreen(
                 }
                 item(key = "timer") {
                     SectionLabel(stringResource(R.string.group_timer))
-                    GlassCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    AppCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.Timer, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
                             Spacer(Modifier.width(10.dp))
@@ -300,7 +299,7 @@ fun GroupDetailsScreen(
                 if (g.isAdmin && delivery.isNotEmpty()) {
                     item(key = "delivery-label") { SectionLabel(stringResource(R.string.group_roster_delivery)) }
                     item(key = "delivery") {
-                        GlassCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        AppCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 delivery.forEach { CopyRow(it) }
                             }
@@ -366,7 +365,7 @@ fun GroupDetailsScreen(
             onDismissRequest = { renaming = false },
             title = { Text(stringResource(R.string.group_rename)) },
             text = {
-                AuroraTextField(value = text, onValueChange = { text = it.take(com.sotto.app.group.GroupRoster.MAX_TITLE) }, placeholder = stringResource(R.string.group_name_hint), singleLine = true)
+                AppTextField(value = text, onValueChange = { text = it.take(com.sotto.app.group.GroupRoster.MAX_TITLE) }, placeholder = stringResource(R.string.group_name_hint), singleLine = true)
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -413,7 +412,7 @@ fun GroupDetailsScreen(
 
 @Composable
 private fun InfoCard(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, body: String) {
-    GlassCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    AppCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.Top) {
             Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.padding(top = 2.dp))
             Spacer(Modifier.width(10.dp))
@@ -447,7 +446,7 @@ private fun MemberRow(member: GroupMember, canChange: Boolean, onRemove: () -> U
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GradientAvatar(name = member.name, seed = member.userId, size = 40.dp)
+        Avatar(name = member.name, seed = member.userId, size = 40.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -460,7 +459,7 @@ private fun MemberRow(member: GroupMember, canChange: Boolean, onRemove: () -> U
                 )
                 if (member.isAdmin) {
                     Spacer(Modifier.width(6.dp))
-                    Icon(Icons.Rounded.Star, contentDescription = null, tint = Aurora.colors.warning, modifier = Modifier.size(14.dp))
+                    Icon(Icons.Rounded.Star, contentDescription = null, tint = SottoTheme.colors.warning, modifier = Modifier.size(14.dp))
                     Text(stringResource(R.string.group_admin), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                 }
             }

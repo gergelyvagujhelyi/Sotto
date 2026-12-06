@@ -384,15 +384,6 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun updateReduceAnimations(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsMutex.withLock {
-                val current = settingsRepository.getPrivacySettings().first()
-                settingsRepository.updatePrivacySettings(current.copy(reduceAnimations = enabled))
-            }
-        }
-    }
-
     fun updateHighQualityCalls(enabled: Boolean) {
         viewModelScope.launch {
             settingsMutex.withLock {

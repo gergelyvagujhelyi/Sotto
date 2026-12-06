@@ -7,7 +7,7 @@
     <string name="contacts_error_keys_differ">The keys the relay gave for this person don\'t match their phone. Don\'t add them this way.</string>
     <string name="contacts_error_add_in_person_failed">Couldn\'t add them. Check your connection and try again.</string>
     <string name="contacts_error_not_a_share_code">That doesn\'t look like a share code. Check it and try again.</string>
-    <string name="contacts_error_add_failed">Failed to add contact. Check the share code and try again.</string>
+    <string name="contacts_error_add_failed">Couldn\'t add them. Check the share code and try again.</string>
 
     <!-- New chat -->
     <string name="contacts_new_chat_title">New chat</string>

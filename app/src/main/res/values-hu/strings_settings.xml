@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Identity -->
-    <string name="settings_section_identity">Identitás</string>
+    <string name="settings_section_identity">Fiók</string>
     <string name="settings_your_share_code">A megosztási kódod</string>
     <string name="settings_loading">Betöltés…</string>
     <string name="settings_live_qr_hint">A QR-kód másodpercenként változik: ha személyesen olvassák be, hozzáadnak és ellenőriznek is. A megosztási kóddal vagy a QR-kódról készült képpel csak hozzáadnak.</string>
     <string name="settings_your_name">A neved</string>
     <string name="settings_name_not_set">Nincs megadva – az új ismerőseid az azonosítódat látják</string>
-    <string name="settings_name_hint">Végponttól végpontig titkosítva kapják meg, akiket hozzáadsz, és akiknek elfogadod a kérését. A szerver sosem látja.</string>
+    <string name="settings_name_hint">Csak azok látják, akiket hozzáadsz, és akiknek elfogadod a kérését. A szerver nem.</string>
 
     <!-- Invite -->
     <string name="settings_invite_title">Ismerős meghívása</string>
@@ -119,8 +119,8 @@
     <string name="settings_hq_calls_subtitle">Teltebb hang, ha a másik félnél is be van kapcsolva; ilyenkor a hívásképernyőn HD látszik. Nagyjából negyedével több adatot használ.</string>
     <string name="settings_level_voices">Halk hangok kiegyenlítése</string>
     <string name="settings_level_voices_subtitle">Hívásban normál szintre emeli a halk hangot. Enélkül a hívásképernyő „Hangosabb” gombja egy-egy ember hangját emeli meg, és ezt meg is jegyzi.</string>
-    <string name="settings_webrtc_voice">WebRTC hangfeldolgozás</string>
-    <string name="settings_webrtc_voice_subtitle">A mikrofonod hangja a telefon saját feldolgozása helyett a WebRTC visszhangszűrésén, zajcsökkentésén és hangerő-szabályozásán megy át. Próbáld ki, ha mások visszhangot hallanak, vagy túl halk vagy. A következő hívástól.</string>
+    <string name="settings_webrtc_voice">Másik hangfeldolgozás</string>
+    <string name="settings_webrtc_voice_subtitle">A telefon saját feldolgozása helyett a Sotto visszhangszűrése, zajcsökkentése és hangerő-szabályozása. Próbáld ki, ha mások visszhangot hallanak, vagy túl halk vagy. A következő hívástól.</string>
 
     <!-- Privacy -->
     <string name="settings_section_privacy">Adatvédelem</string>
@@ -132,11 +132,8 @@
     <string name="settings_direct_calls_subtitle">Ha az ismerősödnél is be van kapcsolva, a hívások hangja és a fájlok a szerver helyett közvetlenül a telefonjaitok között mennek: jobb hang, kevesebb szerverforgalom, de láthatjátok egymás IP-címeit (internet, otthoni hálózat és mobil). Akik nem az ismerőseid, azokkal a hívások és a fájlok mindig a szerveren át mennek.</string>
 
     <!-- Display -->
-    <string name="settings_section_display">Megjelenítés</string>
     <string name="settings_language">Nyelv</string>
     <string name="settings_language_phone">A telefon nyelve</string>
-    <string name="settings_reduce_animations">Kevesebb animáció</string>
-    <string name="settings_reduce_animations_subtitle">Nincs küldési animáció, a hátterek és a hívásképernyő nem mozognak. Az Android „Animációk eltávolítása” beállítása is bekapcsolja.</string>
 
     <!-- Message history -->
     <string name="settings_section_history">Üzenetelőzmények</string>
@@ -181,29 +178,28 @@
 
     <!-- Keys -->
     <string name="settings_section_keys">Kulcsok</string>
-    <string name="settings_rotating_keys">Kulcsok cseréje…</string>
-    <string name="settings_rotate_keys">Identitáskulcsok cseréje</string>
+    <string name="settings_rotating_keys">Új kulcsok készülnek…</string>
+    <string name="settings_rotate_keys">Új kulcsok</string>
     <string name="settings_rotate_keys_subtitle">Új kulcsok és új megosztási kód; minden ismerősödnek el kell fogadnia őket</string>
-    <string name="settings_rotate_title">Lecseréled az identitáskulcsokat?</string>
-    <string name="settings_rotate_text">Új aláíró- és titkosítókulcsok, valamint új megosztási kód készül. Minden ismerősöd látja, hogy megváltoztak a kulcsaid, és el kell fogadnia őket, mielőtt folytatódnának a beszélgetések. Csak akkor kell, ha úgy gondolod, hogy a kulcsaid illetéktelen kezekbe kerülhettek.</string>
-    <string name="settings_rotate_confirm">Csere</string>
-    <string name="settings_rotate_failed_title">Nem sikerült a kulcscsere</string>
-    <string name="settings_rotate_failed_network">Hálózati hiba – ellenőrizd a kapcsolatot, és próbáld újra.</string>
-    <string name="settings_rotate_failed_local">Nem sikerült a kulcscsere – helyi kulcshiba.</string>
-    <string name="settings_rotate_failed">Nem sikerült a kulcscsere. Próbáld újra.</string>
+    <string name="settings_rotate_title">Új kulcsokat készítesz?</string>
+    <string name="settings_rotate_text">Új kulcsokat és új megosztási kódot kapsz. Minden ismerősöd látja, hogy megváltoztak a kulcsaid, és el kell fogadnia őket, mielőtt folytatódnának a beszélgetések. Csak akkor kell, ha úgy gondolod, hogy a kulcsaid illetéktelen kezekbe kerülhettek.</string>
+    <string name="settings_rotate_confirm">Új kulcsok</string>
+    <string name="settings_rotate_failed_title">Nem sikerült új kulcsokat készíteni</string>
+    <string name="settings_rotate_failed_network">A szerver nem érhető el. Ellenőrizd a kapcsolatot, és próbáld újra.</string>
+    <string name="settings_rotate_failed_local">Hiba történt ezen a telefonon. Próbáld újra.</string>
+    <string name="settings_rotate_failed">Nem sikerült új kulcsokat készíteni. Próbáld újra.</string>
 
     <!-- Data -->
     <string name="settings_section_data">Adatok</string>
     <string name="settings_wipe">Minden helyi adat törlése</string>
     <string name="settings_wipe_subtitle">Mindent végleg töröl erről az eszközről</string>
     <string name="settings_wipe_title">Törlöd az összes helyi adatot?</string>
-    <string name="settings_wipe_text">Ez végleg törli erről az eszközről az identitásodat, az összes üzenetet, ismerőst és kulcsot. Ez nem vonható vissza.</string>
+    <string name="settings_wipe_text">Erről a telefonról törlődik a fiókod, az összes üzeneted, ismerősöd és kulcsod. Ez nem vonható vissza.</string>
     <string name="settings_wipe_confirm">Törlés</string>
     <string name="settings_wipe_unreachable_title">A szerver nem érhető el</string>
-    <string name="settings_wipe_unreachable_text">Nem értük el a szervert, hogy töröljük a fiókodat. Az ismerőseid továbbra is próbálhatnak üzenetet küldeni neked.\n\nEllenőrizd az internetkapcsolatot, és koppints az „Újra” gombra, vagy a „Törlés így is” gombbal folytasd a szerver értesítése nélkül.</string>
+    <string name="settings_wipe_unreachable_text">Nem sikerült elérni a szervert, hogy ott is törlődjön a fiókod, ezért az ismerőseid továbbra is írhatnak neked.\n\nEllenőrizd a kapcsolatot, és koppints az „Újra” gombra, vagy a „Törlés így is” gombbal töröld csak erről a telefonról.</string>
     <string name="settings_wipe_retry">Újra</string>
     <string name="settings_wipe_anyway">Törlés így is</string>
 
     <!-- Footer -->
-    <string name="settings_footer_encrypted">Végponttól végpontig titkosított</string>
 </resources>

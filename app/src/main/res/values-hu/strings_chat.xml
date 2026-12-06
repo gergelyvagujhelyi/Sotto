@@ -51,19 +51,19 @@
 
     <!-- Banners and the composer -->
     <string name="chat_account_deleted">Fiók törölve</string>
-    <string name="chat_reestablishing">Biztonságos kapcsolat helyreállítása…</string>
-    <string name="chat_keys_rotated">Az ismerős kulcsot cserélt</string>
-    <string name="chat_keys_rotated_body">Koppints a küldés folytatásához.</string>
+    <string name="chat_reestablishing">Az új kulcsok elfogadása…</string>
+    <string name="chat_keys_rotated">Megváltoztak a kulcsai</string>
+    <string name="chat_keys_rotated_body">Koppints, hogy elfogadd az új kulcsokat, és folytasd a beszélgetést.</string>
     <string name="chat_blocked_title">Letiltottad ezt az ismerőst</string>
     <string name="chat_blocked_body">Az üzenetei és a hívásai nem jutnak el hozzád.</string>
     <string name="chat_request_title">Üzenetkérés</string>
-    <string name="chat_request_body">Ez egy üzenetkérés. Fogadd el, ha válaszolni szeretnél.</string>
+    <string name="chat_request_body">Fogadd el, ha válaszolni szeretnél.</string>
     <string name="chat_composer_hint">Üzenet</string>
     <string name="chat_composer_blocked">Ismerős letiltva</string>
-    <string name="chat_composer_peer_deleted">A felhasználó törölte a fiókját</string>
-    <string name="chat_composer_keys_rotated">Koppints a sávra a folytatáshoz</string>
+    <string name="chat_composer_peer_deleted">Törölte a fiókját</string>
+    <string name="chat_composer_keys_rotated">Koppints a fenti sávra a folytatáshoz</string>
     <string name="chat_send">Küldés</string>
-    <string name="chat_encryption_notice">Az üzenetek és a hívások végponttól végpontig titkosítottak. Rajtatok kívül senki, még a szerver sem olvashatja őket.</string>
+    <string name="chat_encryption_notice">Az üzenetek és a hívások végponttól végpontig titkosítottak. Rajtatok kívül senki, még a szerver sem olvashatja vagy hallhatja őket.</string>
     <string name="chat_hold_to_record">Tartsd lenyomva a felvételhez, engedd el a küldéshez.</string>
     <string name="chat_microphone_busy">A mikrofon foglalt.</string>
     <string name="chat_mic_description">Tartsd lenyomva hangüzenet felvételéhez</string>
@@ -72,8 +72,8 @@
     <string name="chat_recording_slide_to_lock">Húzd fel a rögzítéshez</string>
 
     <!-- Messages -->
-    <string name="chat_message_rejected">⛔ Elutasított üzenet (aláíratlan vagy nem ellenőrizhető)</string>
-    <string name="chat_message_undecryptable">⚠ Ezt az üzenetet nem sikerült visszafejteni</string>
+    <string name="chat_message_rejected">Nem jelenik meg: nem igazolható, hogy ezt az üzenetet ő küldte.</string>
+    <string name="chat_message_undecryptable">Ezt az üzenetet nem sikerült megnyitni. Kérd meg, hogy küldje újra.</string>
     <string name="chat_not_delivered">Nincs kézbesítve · Koppints az újraküldéshez</string>
     <string name="chat_waiting_to_send">Még nincs elküldve · Elküldi, amint van kapcsolat</string>
     <string name="chat_sending_slow">Küldés…</string>
@@ -126,8 +126,8 @@
 
     <!-- Events in the chat -->
     <string name="chat_event_keys_rotated_local">Lecserélted a kulcsaidat</string>
-    <string name="chat_event_keys_rotated_remote">Az ismerős lecserélte a kulcsait</string>
-    <string name="chat_event_account_deleted">Az ismerős törölte a fiókját</string>
+    <string name="chat_event_keys_rotated_remote">Lecserélte a kulcsait</string>
+    <string name="chat_event_account_deleted">Törölte a fiókját</string>
     <string name="chat_event_keys_changed">Megváltoztak a kulcsok</string>
     <string name="chat_call_missed">Nem fogadott hívás</string>
     <string name="chat_call_unanswered">Nem vette fel</string>
@@ -143,9 +143,9 @@
     <string name="chat_media_photo">📷 Fénykép</string>
     <string name="chat_media_file">📎 Fájl</string>
     <string name="chat_preview_wants_to_connect">Kapcsolatba lépne veled</string>
-    <string name="chat_request_media_voice">🎤 Hangüzenetet küldött, mielőtt elfogadtad a kérést, ezért nem érkezett meg. Kérd meg, hogy küldje újra.</string>
-    <string name="chat_request_media_photo">📷 Fényképet küldött, mielőtt elfogadtad a kérést, ezért nem érkezett meg. Kérd meg, hogy küldje újra.</string>
-    <string name="chat_request_media_file">📎 Fájlt küldött, mielőtt elfogadtad a kérést, ezért nem érkezett meg. Kérd meg, hogy küldje újra.</string>
+    <string name="chat_request_media_voice">Hangüzenetet küldött, mielőtt elfogadtad a kérést, ezért nem érkezett meg. Kérd meg, hogy küldje újra.</string>
+    <string name="chat_request_media_photo">Fényképet küldött, mielőtt elfogadtad a kérést, ezért nem érkezett meg. Kérd meg, hogy küldje újra.</string>
+    <string name="chat_request_media_file">Fájlt küldött, mielőtt elfogadtad a kérést, ezért nem érkezett meg. Kérd meg, hogy küldje újra.</string>
     <string name="chat_voice_message">Hangüzenet</string>
     <string name="chat_voice_play">Lejátszás</string>
     <string name="chat_voice_pause">Szünet</string>
@@ -174,8 +174,8 @@
     <string name="chat_file">Fájl</string>
     <string name="chat_file_sending_percent">Küldés: %1$d%%</string>
     <string name="chat_file_downloading_percent">Letöltés: %1$d%%</string>
-    <string name="chat_file_waiting_upload">Feltöltésre vár…</string>
-    <string name="chat_file_not_uploaded">Nincs feltöltve</string>
+    <string name="chat_file_waiting_upload">Küldésre vár…</string>
+    <string name="chat_file_not_uploaded">Nincs elküldve</string>
     <string name="chat_file_waiting_download">Letöltésre vár…</string>
     <string name="chat_file_sending_directly">Közvetlen küldés…</string>
     <string name="chat_file_coming_directly">Közvetlenül érkezik…</string>
@@ -195,8 +195,8 @@
     <string name="chat_error_conversation_gone">Ez a beszélgetés már nem létezik.</string>
     <string name="chat_error_blocked_send">Letiltottad ezt az ismerőst. Oldd fel a letiltást, ha üzenni szeretnél neki.</string>
     <string name="chat_error_blocked_react">Letiltottad ezt az ismerőst. Oldd fel a letiltást, ha reagálni szeretnél.</string>
-    <string name="chat_error_peer_deleted">Ez a felhasználó törölte a fiókját.</string>
-    <string name="chat_error_keys_rotated">Az ismerős kulcsot cserélt. Koppints a fenti sávra a küldés folytatásához.</string>
+    <string name="chat_error_peer_deleted">Törölte a fiókját.</string>
+    <string name="chat_error_keys_rotated">Megváltoztak a kulcsai. Koppints a fenti sávra a folytatáshoz.</string>
     <string name="chat_error_accept_before_reply">Válasz előtt fogadd el az üzenetkérést.</string>
     <string name="chat_error_accept_before_react">Reagálás előtt fogadd el az üzenetkérést.</string>
     <string name="chat_error_media_before_accept">Hangüzenetet, fényképet és fájlt akkor küldhetsz, ha elfogadta a kérésedet.</string>
@@ -213,8 +213,8 @@
     <string name="chat_error_send_photo">Nem sikerült elküldeni a fényképet</string>
     <string name="chat_error_send_file">Nem sikerült elküldeni a fájlt</string>
     <string name="chat_error_send_reaction">Nem sikerült elküldeni a reakciót. Ellenőrizd a kapcsolatot, és próbáld újra.</string>
-    <string name="chat_error_retry">Az újraküldés nem sikerült</string>
-    <string name="chat_error_reestablish">Nem sikerült helyreállítani a kapcsolatot. Próbáld újra.</string>
+    <string name="chat_error_retry">Nem sikerült újra elküldeni. Ellenőrizd a kapcsolatot.</string>
+    <string name="chat_error_reestablish">Nem sikerült elfogadni az új kulcsokat. Próbáld újra.</string>
     <string name="chat_error_file_max_size">A fájl legfeljebb %1$d MB lehet.</string>
     <string name="chat_error_relay_no_files">Ez a szerver nem fogad fájlokat.</string>
     <string name="chat_error_monthly_limit">Ebben a hónapban elérted a szerver küldési keretét.</string>
@@ -239,6 +239,6 @@
     <string name="chat_state_delivered">Kézbesítve</string>
     <string name="chat_state_seen">Olvasva</string>
     <string name="chat_state_failed">Nincs elküldve</string>
-    <string name="chat_state_decrypt_failed">Nem sikerült visszafejteni</string>
-    <string name="chat_state_rejected">Elutasítva</string>
+    <string name="chat_state_decrypt_failed">Nem sikerült megnyitni</string>
+    <string name="chat_state_rejected">Nem jelenik meg</string>
 </resources>

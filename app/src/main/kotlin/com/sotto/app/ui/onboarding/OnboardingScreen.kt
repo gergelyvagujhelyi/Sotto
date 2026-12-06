@@ -52,8 +52,9 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -68,8 +69,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -83,20 +82,18 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.sotto.app.R
 import com.sotto.app.domain.model.DisplayNames
 import com.sotto.app.domain.model.KeyType
-import com.sotto.app.ui.components.AuroraBackground
-import com.sotto.app.ui.components.AuroraTextField
-import com.sotto.app.ui.components.GlassCard
-import com.sotto.app.ui.components.GlowOrb
-import com.sotto.app.ui.components.GradientButton
-import com.sotto.app.ui.components.GradientText
-import com.sotto.app.ui.components.ShimmerText
+import com.sotto.app.ui.components.ScreenBackground
+import com.sotto.app.ui.components.AppTextField
+import com.sotto.app.ui.components.AppCard
+import com.sotto.app.ui.components.IconDisc
+import com.sotto.app.ui.components.PrimaryButton
 import com.sotto.app.ui.components.SoftButton
 import com.sotto.app.ui.components.TagChip
 import com.sotto.app.ui.components.blockTouches
 import com.sotto.app.ui.components.isSettled
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.asString
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 
 @Composable
 fun OnboardingScreen(
@@ -172,7 +169,7 @@ fun OnboardingContent(
     onRelayConfirm: () -> Unit = {},
     onChooseAnotherRelay: () -> Unit = {},
 ) {
-    AuroraBackground(Modifier.fillMaxSize(), animated = true) {
+    ScreenBackground(Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = state,
             // Complete keeps showing the generating step rather than animating to a copy of it.
@@ -214,20 +211,12 @@ private fun WelcomeStep(onContinue: () -> Unit) {
     OnboardingPage(
         step = 0,
         hero = {
-            GlowOrb(size = 136.dp) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_brand_mark),
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(52.dp),
-                )
-            }
+            IconDisc(painterResource(R.drawable.ic_brand_mark), size = 112.dp)
         },
         title = {
-            GradientText(
+            Text(
                 text = "Sotto",
                 style = MaterialTheme.typography.displayMedium,
-                colors = listOf(MaterialTheme.colorScheme.onSurface, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary),
                 textAlign = TextAlign.Center,
             )
         },
@@ -238,7 +227,7 @@ private fun WelcomeStep(onContinue: () -> Unit) {
         FeatureList(
             Feature(Icons.Rounded.Fingerprint, stringResource(R.string.onboarding_feature_no_phone_title), stringResource(R.string.onboarding_feature_no_phone_body)),
             Feature(Icons.Rounded.Shield, stringResource(R.string.onboarding_feature_pq_title), stringResource(R.string.onboarding_feature_pq_body)),
-            Feature(Icons.Rounded.VisibilityOff, stringResource(R.string.onboarding_feature_no_tracking_title), stringResource(R.string.onboarding_feature_no_tracking_body)),
+            Feature(Icons.Rounded.VerifiedUser, stringResource(R.string.onboarding_feature_verify_title), stringResource(R.string.onboarding_feature_verify_body)),
         )
     }
 }
@@ -312,25 +301,21 @@ private fun KeyOptionCard(
     isSelected: Boolean,
     onClick: () -> Unit,
 ) {
-    val aurora = Aurora.colors
+    val sotto = SottoTheme.colors
     val colors = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.large
     val fill by animateColorAsState(
-        if (isSelected) colors.primary.copy(alpha = if (aurora.isDark) 0.12f else 0.08f) else aurora.glass,
+        if (isSelected) colors.secondaryContainer else sotto.card,
         label = "keyCardFill",
     )
-    GlassCard(
+    AppCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .selectable(selected = isSelected, role = Role.RadioButton, onClick = onClick),
         shape = shape,
         fill = fill,
-        border = if (isSelected) {
-            BorderStroke(1.5.dp, Brush.linearGradient(aurora.brand))
-        } else {
-            BorderStroke(1.dp, aurora.glassBorder)
-        },
+        border = if (isSelected) BorderStroke(2.dp, colors.primary) else null,
     ) {
         Row(verticalAlignment = Alignment.Top) {
             SelectionDot(isSelected)
@@ -344,7 +329,7 @@ private fun KeyOptionCard(
                     TagChip(tag, highlighted = recommended)
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(algorithms, style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                Text(algorithms, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 Text(description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
@@ -352,10 +337,9 @@ private fun KeyOptionCard(
     }
 }
 
-/** Radio indicator: a gradient disc with a check when selected, a ring otherwise. */
+/** Radio indicator: a filled disc with a check when selected, a ring otherwise. */
 @Composable
 private fun SelectionDot(selected: Boolean) {
-    val aurora = Aurora.colors
     Box(
         modifier = Modifier
             .padding(top = 1.dp)
@@ -363,7 +347,7 @@ private fun SelectionDot(selected: Boolean) {
             .clip(CircleShape)
             .then(
                 if (selected) {
-                    Modifier.background(Brush.linearGradient(aurora.brand))
+                    Modifier.background(MaterialTheme.colorScheme.primary)
                 } else {
                     Modifier.border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), CircleShape)
                 },
@@ -371,7 +355,7 @@ private fun SelectionDot(selected: Boolean) {
         contentAlignment = Alignment.Center,
     ) {
         if (selected) {
-            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -400,7 +384,7 @@ private fun RelayChoiceStep(
             primaryText = stringResource(if (state.checking) R.string.onboarding_checking else R.string.common_continue),
             onPrimary = { if (!state.checking && text.isNotBlank()) onSubmit(text) },
         ) {
-            AuroraTextField(
+            AppTextField(
                 value = text,
                 onValueChange = { text = it },
                 placeholder = stringResource(R.string.onboarding_invite_placeholder),
@@ -462,7 +446,7 @@ private fun NameStep(onContinue: (String) -> Unit, onSkip: () -> Unit) {
         secondaryText = stringResource(R.string.onboarding_skip),
         onSecondary = onSkip,
     ) {
-        AuroraTextField(
+        AppTextField(
             value = name,
             onValueChange = { if (it.codePointCount(0, it.length) <= DisplayNames.MAX_LENGTH) name = it },
             placeholder = stringResource(R.string.onboarding_name_placeholder),
@@ -509,16 +493,9 @@ private fun GeneratingStep() {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        GlowOrb(size = 152.dp, speed = 2.5f) {
-            Icon(
-                painter = painterResource(R.drawable.ic_brand_mark),
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(56.dp),
-            )
-        }
-        Spacer(Modifier.height(48.dp))
-        ShimmerText(
+        CircularProgressIndicator(modifier = Modifier.size(48.dp), strokeWidth = 4.dp)
+        Spacer(Modifier.height(32.dp))
+        Text(
             text = stringResource(R.string.onboarding_generating),
             style = MaterialTheme.typography.titleLarge,
             textAlign = TextAlign.Center,
@@ -599,7 +576,7 @@ private fun OnboardingPage(
                 content()
             }
         }
-        GradientButton(
+        PrimaryButton(
             text = primaryText,
             onClick = onPrimary,
             modifier = Modifier.fillMaxWidth(),
@@ -622,7 +599,6 @@ private fun OnboardingPage(
 
 @Composable
 private fun StepIndicator(step: Int, total: Int, modifier: Modifier = Modifier) {
-    val aurora = Aurora.colors
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -635,7 +611,7 @@ private fun StepIndicator(step: Int, total: Int, modifier: Modifier = Modifier) 
                     .clip(CircleShape)
                     .then(
                         if (index <= step) {
-                            Modifier.background(Brush.horizontalGradient(aurora.brand))
+                            Modifier.background(MaterialTheme.colorScheme.primary)
                         } else {
                             Modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
                         },
@@ -646,10 +622,8 @@ private fun StepIndicator(step: Int, total: Int, modifier: Modifier = Modifier) 
 }
 
 @Composable
-private fun HeroOrb(icon: ImageVector, size: androidx.compose.ui.unit.Dp = 120.dp) {
-    GlowOrb(size = size) {
-        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(size * 0.34f))
-    }
+private fun HeroOrb(icon: ImageVector, size: androidx.compose.ui.unit.Dp = 96.dp) {
+    IconDisc(icon, size = size)
 }
 
 @Composable
@@ -665,7 +639,7 @@ private class Feature(val icon: ImageVector, val title: String, val body: String
 
 @Composable
 private fun FeatureList(vararg features: Feature) {
-    GlassCard(
+    AppCard(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 6.dp),
     ) {
@@ -695,7 +669,7 @@ private fun FeatureList(vararg features: Feature) {
 
 @Composable
 private fun WarningCard(text: String) {
-    val warning = Aurora.colors.warning
+    val warning = SottoTheme.colors.warning
     Row(
         modifier = Modifier
             .fillMaxWidth()

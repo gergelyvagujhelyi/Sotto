@@ -50,10 +50,10 @@ import com.sotto.app.domain.model.GroupEvent
 import com.sotto.app.domain.model.GroupReaction
 import com.sotto.app.domain.model.Message
 import com.sotto.app.domain.model.MessageState
-import com.sotto.app.ui.components.GradientAvatar
+import com.sotto.app.ui.components.Avatar
 import com.sotto.app.ui.components.SoftButton
 import com.sotto.app.ui.components.SystemEventPill
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 
 /**
  * What a group chat (ADR-32) adds to [ChatContent]: its header, who wrote each message, every
@@ -101,7 +101,7 @@ internal fun GroupTopBar(group: GroupChatUi, onBack: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.clickable(onClickLabel = stringResource(R.string.group_details), onClick = group.onOpenDetails),
                 ) {
-                    GradientAvatar(name = group.title, seed = group.groupId, size = 40.dp)
+                    Avatar(name = group.title, seed = group.groupId, size = 40.dp)
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(group.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -229,7 +229,7 @@ internal fun CopyRow(copy: GroupCopy) {
         GroupCopyState.SENDING -> Triple(Icons.Rounded.Schedule, colors.onSurfaceVariant, stringResource(R.string.chat_state_sending))
         GroupCopyState.SENT -> Triple(Icons.Rounded.Done, colors.onSurfaceVariant, stringResource(R.string.chat_state_sent))
         GroupCopyState.DELIVERED -> Triple(Icons.Rounded.DoneAll, colors.onSurfaceVariant, stringResource(R.string.chat_state_delivered))
-        GroupCopyState.READ -> Triple(Icons.Rounded.DoneAll, Aurora.colors.readTick, stringResource(R.string.chat_state_seen))
+        GroupCopyState.READ -> Triple(Icons.Rounded.DoneAll, SottoTheme.colors.readTick, stringResource(R.string.chat_state_seen))
         GroupCopyState.SKIPPED -> Triple(Icons.Rounded.Block, colors.onSurfaceVariant, stringResource(R.string.group_copy_skipped))
         GroupCopyState.FAILED -> Triple(
             Icons.Rounded.ErrorOutline, colors.error,
@@ -243,7 +243,7 @@ internal fun CopyRow(copy: GroupCopy) {
         )
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        GradientAvatar(name = copy.recipientName, seed = copy.recipientId, size = 32.dp)
+        Avatar(name = copy.recipientName, seed = copy.recipientId, size = 32.dp)
         Spacer(Modifier.width(12.dp))
         Text(copy.recipientName, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
@@ -285,7 +285,7 @@ internal fun ReadCircles(readers: List<Pair<String, String>>, modifier: Modifier
         verticalAlignment = Alignment.CenterVertically,
     ) {
         shown.forEach { (name, id) ->
-            GradientAvatar(
+            Avatar(
                 name = name,
                 seed = id,
                 size = 16.dp,

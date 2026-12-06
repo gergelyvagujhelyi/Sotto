@@ -79,7 +79,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -102,7 +101,6 @@ import com.sotto.app.domain.model.MediaKind
 import com.sotto.app.domain.model.Message
 import com.sotto.app.media.VoicePlayer
 import com.sotto.app.ui.components.LocalBubbleGestures
-import com.sotto.app.ui.theme.Aurora
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -669,7 +667,6 @@ internal fun MicButton(
     onLock: () -> Unit,
     onDrag: (dx: Float, dy: Float) -> Unit,
 ) {
-    val aurora = Aurora.colors
     val density = LocalDensity.current
     val cancelAt = with(density) { CancelSlide.toPx() }
     val lockAt = with(density) { LockSlide.toPx() }
@@ -692,9 +689,7 @@ internal fun MicButton(
             }
             .clip(CircleShape)
             .background(
-                if (enabled) Brush.linearGradient(aurora.brand) else androidx.compose.ui.graphics.SolidColor(
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                ),
+                if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
             )
             .semantics { contentDescription = micLabel }
             .pointerInput(enabled) {
@@ -776,7 +771,7 @@ internal fun MicButton(
         Icon(
             Icons.Rounded.Mic,
             contentDescription = null,
-            tint = if (enabled) Color.White else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            tint = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
             modifier = Modifier.size(24.dp),
         )
     }
@@ -943,11 +938,11 @@ fun PhotoSendScreen(
                 Modifier
                     .size(52.dp)
                     .clip(CircleShape)
-                    .background(Brush.linearGradient(Aurora.colors.brand))
+                    .background(MaterialTheme.colorScheme.primary)
                     .clickable(role = Role.Button, onClickLabel = stringResource(R.string.chat_photo_send)) { onSend(caption.trim(), hd) },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.ArrowUpward, contentDescription = stringResource(R.string.chat_photo_send), tint = Color.White)
+                Icon(Icons.Rounded.ArrowUpward, contentDescription = stringResource(R.string.chat_photo_send), tint = MaterialTheme.colorScheme.onPrimary)
             }
         }
     }

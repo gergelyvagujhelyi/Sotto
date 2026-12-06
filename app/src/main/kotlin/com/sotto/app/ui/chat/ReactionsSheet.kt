@@ -29,7 +29,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sotto.app.R
-import com.sotto.app.ui.components.GradientAvatar
+import com.sotto.app.ui.components.Avatar
 import com.sotto.app.ui.components.SoftButton
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -103,7 +103,7 @@ internal fun ReactionsSheet(
                             )
                             .padding(vertical = 6.dp),
                     ) {
-                        GradientAvatar(name = entry.name, seed = entry.seed, size = 36.dp)
+                        Avatar(name = entry.name, seed = entry.seed, size = 36.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(

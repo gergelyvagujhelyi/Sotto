@@ -2,13 +2,13 @@
 <!-- Settings, its dialogs, and the invite sheet. -->
 <resources>
     <!-- Identity -->
-    <string name="settings_section_identity">Identity</string>
+    <string name="settings_section_identity">Account</string>
     <string name="settings_your_share_code">Your share code</string>
     <string name="settings_loading">Loading…</string>
     <string name="settings_live_qr_hint">The QR code changes every second: scanned in person, it adds and verifies you. The share code, or a picture of the QR code, only adds you.</string>
     <string name="settings_your_name">Your name</string>
     <string name="settings_name_not_set">Not set — new contacts see your ID</string>
-    <string name="settings_name_hint">Sent end-to-end encrypted to people you add, and to people whose request you accept. The relay never sees it.</string>
+    <string name="settings_name_hint">Only people you add, and people whose request you accept, see it. The relay doesn\'t.</string>
 
     <!-- Invite -->
     <string name="settings_invite_title">Invite someone</string>
@@ -137,8 +137,8 @@
     <string name="settings_hq_calls_subtitle">Fuller sound in calls with someone who has this on too; the call screen then shows HD. Uses about a quarter more data.</string>
     <string name="settings_level_voices">Level quiet voices</string>
     <string name="settings_level_voices_subtitle">Lifts a quiet voice in a call to a normal level. Without it, Louder on the call screen lifts one person\'s voice, and is remembered for them.</string>
-    <string name="settings_webrtc_voice">WebRTC voice processing</string>
-    <string name="settings_webrtc_voice_subtitle">Your microphone goes through WebRTC\'s echo cancellation, noise suppression and volume instead of the phone\'s own. Try it if people hear an echo or you sound too quiet. From the next call.</string>
+    <string name="settings_webrtc_voice">Alternative voice processing</string>
+    <string name="settings_webrtc_voice_subtitle">Sotto\'s own echo and noise removal and volume instead of the phone\'s. Try it if people hear an echo or you sound too quiet. From the next call.</string>
 
     <!-- Privacy -->
     <string name="settings_section_privacy">Privacy</string>
@@ -150,11 +150,8 @@
     <string name="settings_direct_calls_subtitle">When a contact also has this on, call audio and files go straight between your phones instead of through the relay: better sound, less relay data, but each of you can see the other\'s IP addresses (internet, home network and mobile). Calls and files with people who aren\'t your contacts always use the relay.</string>
 
     <!-- Display -->
-    <string name="settings_section_display">Display</string>
     <string name="settings_language">Language</string>
     <string name="settings_language_phone">Phone\'s language</string>
-    <string name="settings_reduce_animations">Reduce animations</string>
-    <string name="settings_reduce_animations_subtitle">No send animation; backgrounds and the call screen stay still. Also on while Android\'s “Remove animations” is.</string>
 
     <!-- Message history -->
     <string name="settings_section_history">Message history</string>
@@ -199,30 +196,29 @@
 
     <!-- Keys -->
     <string name="settings_section_keys">Keys</string>
-    <string name="settings_rotating_keys">Rotating keys…</string>
-    <string name="settings_rotate_keys">Rotate identity keys</string>
+    <string name="settings_rotating_keys">Making new keys…</string>
+    <string name="settings_rotate_keys">Get new keys</string>
     <string name="settings_rotate_keys_subtitle">New keys and a new share code; every contact has to accept them</string>
-    <string name="settings_rotate_title">Rotate identity keys?</string>
-    <string name="settings_rotate_text">This generates new signing and encryption keys and a new share code. Every contact sees that your keys changed and has to accept them before your chats continue. Only needed if you think your keys were exposed.</string>
-    <string name="settings_rotate_confirm">Rotate</string>
-    <string name="settings_rotate_failed_title">Key rotation failed</string>
-    <string name="settings_rotate_failed_network">Network error — check your connection and try again.</string>
-    <string name="settings_rotate_failed_local">Key rotation failed — local key error.</string>
-    <string name="settings_rotate_failed">Key rotation failed. Please try again.</string>
+    <string name="settings_rotate_title">Get new keys?</string>
+    <string name="settings_rotate_text">You get new keys and a new share code. Every contact sees that your keys changed and has to accept them before your chats go on. Only needed if you think someone got hold of your keys.</string>
+    <string name="settings_rotate_confirm">Get new keys</string>
+    <string name="settings_rotate_failed_title">Couldn\'t make new keys</string>
+    <string name="settings_rotate_failed_network">Couldn\'t reach the relay. Check your connection and try again.</string>
+    <string name="settings_rotate_failed_local">Something went wrong on this phone. Try again.</string>
+    <string name="settings_rotate_failed">Couldn\'t make new keys. Try again.</string>
 
     <!-- Data -->
     <string name="settings_section_data">Data</string>
     <string name="settings_wipe">Wipe all local data</string>
     <string name="settings_wipe_subtitle">Permanently delete everything on this device</string>
     <string name="settings_wipe_title">Wipe all local data?</string>
-    <string name="settings_wipe_text">This will permanently delete your identity, all messages, contacts, and keys from this device. This cannot be undone.</string>
+    <string name="settings_wipe_text">Your account, messages, contacts and keys are deleted from this phone. This can\'t be undone.</string>
     <string name="settings_wipe_confirm">Wipe</string>
-    <string name="settings_wipe_unreachable_title">Server unreachable</string>
-    <string name="settings_wipe_unreachable_text">We could not reach the server to delete your account. Your contacts may still try to send you messages.\n\nPlease check your internet connection and tap Retry, or tap Delete Anyway to continue without server notification.</string>
+    <string name="settings_wipe_unreachable_title">Relay unreachable</string>
+    <string name="settings_wipe_unreachable_text">Couldn\'t reach the relay to delete your account there, so your contacts may still try to write to you.\n\nCheck your connection and tap Retry, or tap Delete anyway to delete it from this phone only.</string>
     <string name="settings_wipe_retry">Retry</string>
-    <string name="settings_wipe_anyway">Delete Anyway</string>
+    <string name="settings_wipe_anyway">Delete anyway</string>
 
     <!-- Footer -->
-    <string name="settings_footer_encrypted">End-to-end encrypted</string>
     <string name="settings_footer_version" translatable="false">Sotto %1$s</string>
 </resources>

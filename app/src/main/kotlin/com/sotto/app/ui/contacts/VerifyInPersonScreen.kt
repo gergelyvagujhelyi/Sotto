@@ -60,15 +60,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.sotto.app.R
 import com.sotto.app.crypto.InPersonResult
-import com.sotto.app.ui.components.AuroraBackground
-import com.sotto.app.ui.components.AuroraStyle
-import com.sotto.app.ui.components.GlassCard
-import com.sotto.app.ui.components.GradientAvatar
+import com.sotto.app.ui.components.ScreenBackground
+import com.sotto.app.ui.components.AppCard
+import com.sotto.app.ui.components.Avatar
 import com.sotto.app.ui.components.QrCodeImage
 import com.sotto.app.ui.components.SectionLabel
 import com.sotto.app.ui.components.SoftButton
 import com.sotto.app.ui.components.SoftButtonTone
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 
 /** Where the scanner hands a scanned "Verify in person" code back to this screen. */
 const val SCANNED_VERIFY_CODE_KEY = "scanned_verify_code"
@@ -154,7 +153,7 @@ fun VerifyInPersonScreen(
     outcome?.let { OutcomeDialog(it, name, onDismiss = viewModel::dismissOutcome, onDone = onBack) }
 
     val colors = MaterialTheme.colorScheme
-    AuroraBackground(Modifier.fillMaxSize(), style = AuroraStyle.Header) {
+    ScreenBackground(Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
@@ -186,7 +185,7 @@ fun VerifyInPersonScreen(
 
                 Column {
                     SectionLabel(stringResource(R.string.contacts_hold_phones_together), Modifier.padding(start = 4.dp))
-                    GlassCard(Modifier.fillMaxWidth()) {
+                    AppCard(Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.Nfc, contentDescription = null, tint = colors.primary, modifier = Modifier.size(32.dp))
                             Spacer(Modifier.width(14.dp))
@@ -212,7 +211,7 @@ fun VerifyInPersonScreen(
 
                 Column {
                     SectionLabel(stringResource(R.string.contacts_or_scan_codes), Modifier.padding(start = 4.dp))
-                    GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(20.dp)) {
+                    AppCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(20.dp)) {
                         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                             myQr?.let { QrCodeImage(content = it, size = 220.dp) }
                             Spacer(Modifier.height(12.dp))
@@ -238,7 +237,7 @@ fun VerifyInPersonScreen(
                 if (contact?.verifiedInPerson != true) {
                     Column {
                         SectionLabel(stringResource(R.string.contacts_cant_meet), Modifier.padding(start = 4.dp))
-                        GlassCard(Modifier.fillMaxWidth()) {
+                        AppCard(Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
                                     Icons.Rounded.PhoneInTalk,
@@ -278,13 +277,13 @@ fun VerifyInPersonScreen(
 @Composable
 private fun StatusCard(name: String, seed: String, verified: Boolean, byCall: Boolean) {
     val tint = when {
-        verified -> Aurora.colors.success
+        verified -> SottoTheme.colors.success
         byCall -> MaterialTheme.colorScheme.primary
-        else -> Aurora.colors.warning
+        else -> SottoTheme.colors.warning
     }
-    GlassCard(Modifier.fillMaxWidth()) {
+    AppCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            GradientAvatar(name = name, seed = seed, size = 48.dp)
+            Avatar(name = name, seed = seed, size = 48.dp)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleMedium)
@@ -329,7 +328,7 @@ private fun OutcomeDialog(outcome: VerifyOutcome, name: String, onDismiss: () ->
     val (icon: ImageVector, tint: Color, title: String, body: String) = when (outcome.result) {
         InPersonResult.Verified -> Quad(
             Icons.Rounded.VerifiedUser,
-            Aurora.colors.success,
+            SottoTheme.colors.success,
             stringResource(R.string.contacts_outcome_verified_title, name),
             stringResource(if (outcome.viaNfc) R.string.contacts_outcome_verified_nfc else R.string.contacts_outcome_verified_qr),
         )
@@ -347,25 +346,25 @@ private fun OutcomeDialog(outcome: VerifyOutcome, name: String, onDismiss: () ->
         )
         InPersonResult.CantCheck -> Quad(
             Icons.Rounded.WifiOff,
-            Aurora.colors.warning,
+            SottoTheme.colors.warning,
             stringResource(R.string.contacts_outcome_cant_check_title),
             stringResource(R.string.contacts_outcome_cant_check_body, name),
         )
         InPersonResult.NotLive -> Quad(
             Icons.Rounded.GppMaybe,
-            Aurora.colors.warning,
+            SottoTheme.colors.warning,
             stringResource(R.string.contacts_outcome_not_live_title),
             stringResource(R.string.contacts_outcome_not_live_body),
         )
         InPersonResult.OlderApp -> Quad(
             Icons.Rounded.GppMaybe,
-            Aurora.colors.warning,
+            SottoTheme.colors.warning,
             stringResource(R.string.contacts_outcome_older_app_title),
             stringResource(R.string.contacts_outcome_older_app_body),
         )
         InPersonResult.NotAContact -> Quad(
             Icons.Rounded.GppMaybe,
-            Aurora.colors.warning,
+            SottoTheme.colors.warning,
             stringResource(R.string.contacts_outcome_not_a_contact_title, name),
             stringResource(R.string.contacts_outcome_not_a_contact_body, name),
         )

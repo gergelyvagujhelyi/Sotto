@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -19,7 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -31,7 +29,6 @@ fun ConversationItem(
     lastMessage: String?,
     timestamp: String?,
     unreadCount: Int,
-    isEncrypted: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     avatarSeed: String = displayName,
@@ -51,7 +48,7 @@ fun ConversationItem(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GradientAvatar(name = displayName, seed = avatarSeed, size = 54.dp)
+        Avatar(name = displayName, seed = avatarSeed, size = 54.dp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -82,14 +79,6 @@ fun ConversationItem(
                     } else if (trust != null) {
                         Spacer(Modifier.width(6.dp))
                         TrustIcon(trust, size = 15.dp)
-                    } else if (isEncrypted) {
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = stringResource(R.string.conversations_encrypted),
-                            modifier = Modifier.size(12.dp),
-                            tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
-                        )
                     }
                 }
                 if (timestamp != null) {

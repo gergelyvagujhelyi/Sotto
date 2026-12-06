@@ -22,14 +22,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sotto.app.R
 import com.sotto.app.domain.model.ContactTrust
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 
 /** The colour of a contact's trust: green in person, purple by phone, yellow not verified. */
 @Composable
 fun trustColor(trust: ContactTrust): Color = when (trust) {
-    ContactTrust.IN_PERSON -> Aurora.colors.success
+    ContactTrust.IN_PERSON -> SottoTheme.colors.success
     ContactTrust.BY_PHONE -> MaterialTheme.colorScheme.primary
-    ContactTrust.NONE -> Aurora.colors.warning
+    ContactTrust.NONE -> SottoTheme.colors.warning
 }
 
 /** How far a contact is verified, in words: "Verified in person", "Verified by phone only", "Not verified". */

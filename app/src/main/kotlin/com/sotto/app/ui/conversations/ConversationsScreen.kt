@@ -52,23 +52,21 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.sotto.app.R
 import com.sotto.app.domain.model.Conversation
 import com.sotto.app.domain.model.Group
-import com.sotto.app.ui.components.AuroraBackground
-import com.sotto.app.ui.components.AuroraStyle
+import com.sotto.app.ui.components.ScreenBackground
 import com.sotto.app.ui.components.CollapsingTitleTopBar
 import com.sotto.app.ui.components.ConversationItem
 import com.sotto.app.ui.components.EmptyState
 import com.sotto.app.ui.components.BackgroundActivity
-import com.sotto.app.ui.components.GlassCard
-import com.sotto.app.ui.components.GlassIconButton
-import com.sotto.app.ui.components.GradientAvatar
-import com.sotto.app.ui.components.GradientFab
+import com.sotto.app.ui.components.AppCard
+import com.sotto.app.ui.components.TopBarIconButton
+import com.sotto.app.ui.components.Avatar
+import com.sotto.app.ui.components.AppFab
 import com.sotto.app.ui.components.MessageRequestActions
 import com.sotto.app.ui.components.SectionLabel
 import com.sotto.app.ui.components.TagChip
 import com.sotto.app.ui.components.listTimestamp
 import com.sotto.app.ui.components.rememberDateFormats
 import com.sotto.app.ui.components.rememberToday
-import com.sotto.app.ui.theme.Aurora
 
 @Composable
 fun ConversationsScreen(
@@ -176,7 +174,7 @@ fun ConversationsContent(
     val today = rememberToday()
     val dates = rememberDateFormats()
 
-    AuroraBackground(Modifier.fillMaxSize(), style = AuroraStyle.Header) {
+    ScreenBackground(Modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
             containerColor = Color.Transparent,
@@ -185,7 +183,7 @@ fun ConversationsContent(
                     title = stringResource(R.string.conversations_title),
                     scrollBehavior = scrollBehavior,
                     actions = {
-                        GlassIconButton(Icons.Rounded.Settings, contentDescription = stringResource(R.string.common_settings), onClick = onSettings)
+                        TopBarIconButton(Icons.Rounded.Settings, contentDescription = stringResource(R.string.common_settings), onClick = onSettings)
                         Spacer(Modifier.width(8.dp))
                     },
                 )
@@ -193,7 +191,7 @@ fun ConversationsContent(
             floatingActionButton = {
                 // Always shown: it is the only way to start a chat or a group and to add a
                 // contact, and the empty state may be scrolled or squeezed (landscape, split screen).
-                GradientFab(
+                AppFab(
                     text = stringResource(R.string.conversations_new_chat),
                     icon = Icons.Rounded.Edit,
                     expanded = fabExpanded,
@@ -307,7 +305,6 @@ fun ConversationsContent(
                                     lastMessage = conversation.lastMessagePreview,
                                     timestamp = conversation.lastMessageTimestamp?.let { listTimestamp(it, today, dates) },
                                     unreadCount = conversation.unreadCount,
-                                    isEncrypted = conversation.isEncrypted,
                                     trust = trust[conversation.contactId],
                                     onClick = {
                                         onConversationClick(conversation.id, conversation.contactId)
@@ -325,7 +322,6 @@ fun ConversationsContent(
                                     lastMessage = group.lastMessagePreview ?: groupStatusLine(group),
                                     timestamp = group.lastMessageTimestamp?.let { listTimestamp(it, today, dates) },
                                     unreadCount = group.unreadCount,
-                                    isEncrypted = true,
                                     groupMembers = group.memberCount,
                                     onClick = { onGroupClick(group.id) },
                                     modifier = Modifier
@@ -363,7 +359,7 @@ private fun BackgroundOfferCard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    GlassCard(modifier = modifier.fillMaxWidth()) {
+    AppCard(modifier = modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.Top) {
             Icon(
                 Icons.Rounded.BatteryAlert,
@@ -396,7 +392,7 @@ private fun BackgroundOfferCard(
                 compact = true,
                 modifier = Modifier.weight(1f),
             )
-            com.sotto.app.ui.components.GradientButton(
+            com.sotto.app.ui.components.PrimaryButton(
                 text = stringResource(R.string.conversations_background_allow),
                 onClick = onAllow,
                 compact = true,
@@ -415,12 +411,12 @@ private fun GroupInvitationCard(
     onReject: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    GlassCard(modifier = modifier.fillMaxWidth()) {
+    AppCard(modifier = modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.clickable(onClickLabel = stringResource(R.string.group_invitation_open), onClick = onOpen),
         ) {
-            GradientAvatar(name = group.title, seed = group.id, size = 44.dp)
+            Avatar(name = group.title, seed = group.id, size = 44.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -445,7 +441,7 @@ private fun GroupInvitationCard(
                 compact = true,
                 modifier = Modifier.weight(1f),
             )
-            com.sotto.app.ui.components.GradientButton(
+            com.sotto.app.ui.components.PrimaryButton(
                 text = stringResource(R.string.group_invitation_accept),
                 onClick = onAccept,
                 compact = true,
@@ -466,9 +462,9 @@ private fun MessageRequestCard(
     onBlock: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    GlassCard(modifier = modifier.fillMaxWidth()) {
+    AppCard(modifier = modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            GradientAvatar(name = displayName, seed = avatarSeed, size = 44.dp)
+            Avatar(name = displayName, seed = avatarSeed, size = 44.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
