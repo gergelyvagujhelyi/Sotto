@@ -15,7 +15,7 @@ data class DeliveryLogState(
     /** When a message last took [DeliveryLog.SLOW_SEND_MS] or more to reach the relay, and how long. */
     val slowSendAt: Long = 0,
     val slowSendMs: Long = 0,
-    /** When a send last went through on a fresh connection, its first one having had no answer. */
+    /** When a send last went through on a fresh connection: its first try had no answer within 5 s, or failed. */
     val secondTryAt: Long = 0,
     /** The last push: when it came, how long after Google sent it (-1 unknown), lowered priority. */
     val pushAt: Long = 0,

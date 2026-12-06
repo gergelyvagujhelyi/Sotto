@@ -36,7 +36,7 @@ interface GroupEnvironment {
     fun unsentNote(ours: Boolean): String
     /** Sends what waits in the outbox in the background, when there's a network. */
     fun scheduleOutbox()
-    /** The relay took a copy queued at [createdAt] (this phone's clock): Diagnostics notes a slow one. */
+    /** The relay took a copy whose post began at [createdAt] (this phone's clock): Diagnostics notes a slow one. */
     fun noteSent(createdAt: Long) {}
 }
 
