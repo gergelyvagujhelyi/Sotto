@@ -330,7 +330,8 @@ async def app_release_published(call: AppReleaseCall) -> dict:
         raise HTTPException(status_code=401, detail="Not signed by the release workflow")
     release = app_release_service.app_release
     if call.version != release.version:
-        # Released before this relay was deployed (or after a newer one): it finds out by itself.
+        # Not this relay's version yet: its deploy is still on the way, and the workflow tries
+        # again until it's done (or a newer relay runs, which has its own release).
         raise HTTPException(status_code=409, detail=f"This relay runs {release.version}")
     await release.released_by_ci()
     return {"ready": True}

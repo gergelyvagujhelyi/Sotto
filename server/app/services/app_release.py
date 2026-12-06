@@ -48,13 +48,19 @@ class AppRelease:
         self.version = version
         self.url = url_template.format(version=version) if url_template else ""
         self.ready = False
-        # Tells the phones; set at startup (main.py). Runs when the app comes out while
-        # this relay runs, not when it finds the app already out at startup.
+        # Tells the phones; set at startup (main.py). Runs once: when the app comes out while
+        # this relay runs, or when the release workflow's call says so (released_by_ci), even
+        # if this relay found the app already out at startup. Not for that finding alone.
         self.on_ready: Optional[Callable[[], Awaitable[None]]] = None
         self._seen_missing = False
+        # Whether this relay told the phones: once, however often it hears the app is out.
+        self._told = False
 
     async def _became_ready(self) -> None:
         self.ready = True
+        if self._told:
+            return
+        self._told = True
         log.info("App %s is out", self.version)
         if self.on_ready is not None:
             try:
@@ -63,9 +69,16 @@ class AppRelease:
                 log.exception("Telling phones that the app is out failed")
 
     async def released_by_ci(self) -> None:
-        """The release workflow says the APK is published (its call is verified already)."""
-        if not self.ready:
-            await self._became_ready()
+        """The release workflow says the APK is published (its call is verified already).
+
+        Tells the phones even if this relay found the APK on GitHub as it started: that start
+        may be this very version's deploy, finishing just after the release (a merge deploys
+        the relay while the tag builds the APK), so no relay told them yet. The workflow tries
+        again until this relay answers. Only once per relay process: a rerun of the workflow
+        tells no one, unless the relay restarted since (a rare second notice; phones on the new
+        app ignore it).
+        """
+        await self._became_ready()
 
     async def check(self, client: httpx.AsyncClient) -> bool:
         """Look on GitHub once; True once the APK can be downloaded."""
@@ -82,7 +95,8 @@ class AppRelease:
         if self._seen_missing:
             await self._became_ready()
         else:
-            # Out before this relay started: phones heard then, or see it on their next request.
+            # Out before this relay started: phones heard then, or see it on their next request,
+            # or the release workflow's call, coming now, tells them (released_by_ci).
             self.ready = True
         return True
 
