@@ -27,6 +27,15 @@ class CallViewModel @Inject constructor(
     private val pendingDisplayName: String = savedStateHandle.get<String>("displayName")
         ?.let { Uri.decode(it) } ?: pendingContactId.take(8)
 
+    /**
+     * Opened to call [pendingContactId] (the call button, Verify by phone): only then does this
+     * screen dial. Opened to show a call (the call bar, an incoming call), it never does: that
+     * call may end while the screen opens, or before Android rebuilds it (the user ended it from
+     * the notification while Sotto was in the background), and the screen called the person
+     * again when the user came back.
+     */
+    private val dial: Boolean = savedStateHandle.get<Boolean>("dial") == true
+
     /** Encryption label derived from the call's actual PQC key agreement result. */
     val encryptionInfo: StateFlow<String> =
         callManager.callState
@@ -64,7 +73,7 @@ class CallViewModel @Inject constructor(
     fun onMicPermissionGranted() {
         val current = callManager.callState.value
         // A call that just ended may still be on its end screen: calling back works anyway.
-        if ((current == null || current.status.isOver) && !outgoingStarted && pendingContactId.isNotEmpty()) {
+        if (dial && (current == null || current.status.isOver) && !outgoingStarted && pendingContactId.isNotEmpty()) {
             outgoingStarted = true
             callManager.initiateCall(pendingContactId, pendingDisplayName)
         }

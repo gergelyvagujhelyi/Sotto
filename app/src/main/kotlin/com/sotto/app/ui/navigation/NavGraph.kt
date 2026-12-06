@@ -54,7 +54,8 @@ object Routes {
     const val SCAN_QR = "scan_qr"
     const val SCAN_INVITE = "scan_invite"
     const val SETTINGS = "settings"
-    const val CALL = "call/{contactId}/{displayName}"
+    /** [call]: `dial` only from the call button (and Verify by phone); otherwise the screen shows the call there is. */
+    const val CALL = "call/{contactId}/{displayName}?dial={dial}"
     const val VERIFY = "verify/{contactId}"
     const val SCAN_VERIFY = "scan_verify"
     const val GROUP = "group/{groupId}"
@@ -71,7 +72,13 @@ object Routes {
     fun groupDetails(groupId: String) = "group_details/$groupId"
     fun groupPick(groupId: String? = null) = "group_pick/${groupId ?: "new"}"
 
-    fun call(contactId: String, displayName: String) = "call/$contactId/${android.net.Uri.encode(displayName)}"
+    /**
+     * The call screen for [contactId]. [dial] when the user asked to call them: the screen then
+     * starts the call. Without it the screen only shows the call there is (the call bar, an
+     * incoming call), and never dials, even when that call ends while it opens or after.
+     */
+    fun call(contactId: String, displayName: String, dial: Boolean = false) =
+        "call/$contactId/${android.net.Uri.encode(displayName)}?dial=$dial"
 }
 
 private const val NAV_DURATION = 260
@@ -239,7 +246,7 @@ fun ChatNavGraph(
                     }
                 },
                 onCallClick = { contactId, displayName ->
-                    navController.navigate(Routes.call(contactId, displayName)) {
+                    navController.navigate(Routes.call(contactId, displayName, dial = true)) {
                         launchSingleTop = true
                     }
                 },
@@ -270,7 +277,7 @@ fun ChatNavGraph(
                     // The call screen asks for the microphone and dials; the check opens once
                     // the call connects (and the request lapses if it never does).
                     com.sotto.app.call.VerifyOnConnect.arm(contactId)
-                    navController.navigate(Routes.call(contactId, name)) { launchSingleTop = true }
+                    navController.navigate(Routes.call(contactId, name, dial = true)) { launchSingleTop = true }
                 },
                 scannedCode = scannedCode,
                 onScannedCodeHandled = { entry.savedStateHandle[SCANNED_VERIFY_CODE_KEY] = null },
@@ -300,6 +307,10 @@ fun ChatNavGraph(
             arguments = listOf(
                 navArgument("contactId") { type = NavType.StringType },
                 navArgument("displayName") { type = NavType.StringType },
+                navArgument("dial") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
             ),
         ) {
             val activity = LocalContext.current as? android.app.Activity
