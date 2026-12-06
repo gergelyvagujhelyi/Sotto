@@ -36,7 +36,6 @@ class RelayHttp2Test {
         }
         val relay = mockk<RelayConfig> { every { baseUrl } returns server.url("/").toString().trimEnd('/') }
         api = KtorApiService(keyManager, mockk(relaxed = true), relay, mockk(relaxed = true))
-        api.sendHedgeAfterMs = 300
     }
 
     @After
@@ -58,11 +57,14 @@ class RelayHttp2Test {
         server.enqueue(ok()) // the second try
         server.enqueue(ok()) // the next send
 
+        // A short wait only for the send meant to stall: a slow first send in a cold JVM mustn't go twice.
         api.sendMessage(message("m1"))
+        api.sendHedgeAfterMs = 300
         val started = System.nanoTime()
         assertEquals(5L, api.sendMessage(message("m2")).timestamp)
         val tookMs = (System.nanoTime() - started) / 1_000_000
         assertTrue("answered by the second try, not the 30 s timeout (took $tookMs ms)", tookMs < 5_000)
+        api.sendHedgeAfterMs = 30_000
         api.sendMessage(message("m3"))
 
         val warmUp = server.takeRequest(1, TimeUnit.SECONDS)!!

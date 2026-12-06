@@ -153,7 +153,8 @@ class RelayRetryTest {
         api.sendMessage(message)
         val after = api.currentLine()
         assertNotEquals("later requests go on the line that answered", before, after)
-        // The next send goes on it at once, with no second try.
+        // The next send goes on it, with no second try (a long wait, so a slow machine can't make one).
+        api.sendHedgeAfterMs = 30_000
         api.sendMessage(message.copy(clientMessageId = "m2"))
         assertEquals(3, auth.size)
         assertEquals(after, api.currentLine())
