@@ -128,7 +128,8 @@ async def test_phones_are_told_once_when_the_app_comes_out():
 
 
 async def test_a_relay_that_starts_after_the_app_came_out_tells_no_one():
-    """A restart (or a late deploy) finds the APK already there: phones heard, or see it on their next request."""
+    """A restart (or a late deploy) finds the APK already there: phones heard, see it on their next
+    request, or hear from the release workflow's call (below)."""
     release = AppRelease(TEMPLATE, "9.9.9")
     told = []
 
@@ -139,6 +140,33 @@ async def test_a_relay_that_starts_after_the_app_came_out_tells_no_one():
     async with _client(302) as client:
         await release.check(client)
     assert release.ready and told == []
+
+
+async def test_the_workflows_call_tells_the_phones_when_the_relay_started_after_the_release(
+    client: AsyncClient, monkeypatch, relay_release
+):
+    """2026-12-06: the merge's deploy restarted the relay as the APK was published. The relay found
+    the APK as it started and kept quiet; the workflow's call, once the relay answers, tells them."""
+    async with _client(302) as github:
+        await relay_release.check(github)
+    assert relay_release.ready and relay_release.told == []
+    key = _ci_key(monkeypatch)
+    assert (await client.post("/v1/app-release", json=_call(key, "9.9.9"))).status_code == 202
+    assert relay_release.told == [1]
+    assert (await client.post("/v1/app-release", json=_call(key, "9.9.9"))).status_code == 202
+    assert relay_release.told == [1]
+
+
+async def test_phones_told_by_the_github_check_are_not_told_again_by_the_workflow(
+    client: AsyncClient, monkeypatch, relay_release
+):
+    async with _client(404, 302) as github:
+        await relay_release.check(github)
+        await relay_release.check(github)
+    assert relay_release.told == [1]
+    key = _ci_key(monkeypatch)
+    assert (await client.post("/v1/app-release", json=_call(key, "9.9.9"))).status_code == 202
+    assert relay_release.told == [1]
 
 
 async def test_a_failure_while_telling_phones_still_counts_the_app_as_out():
