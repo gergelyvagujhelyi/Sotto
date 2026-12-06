@@ -45,7 +45,11 @@ data class SottoColors(
     val bubbleOutgoingMeta: Color,
     val bubbleOutgoingTick: Color,
     val bubbleIncoming: Color,
-    /** The read tick: another hue from the dim sent and delivered ticks. */
+    /**
+     * The read tick: a fixed bright teal (deeper in the light theme), so "read" stands apart
+     * from the dim sent and delivered ticks by hue and brightness under any wallpaper, even
+     * a monochrome one where the scheme's own colours are all grey.
+     */
     val readTick: Color,
     /** Cards and the round top-bar buttons, a step off the background. */
     val card: Color,
@@ -60,7 +64,7 @@ private fun sottoColors(scheme: ColorScheme, dark: Boolean) = SottoColors(
     bubbleOutgoingMeta = scheme.onPrimaryContainer.copy(alpha = 0.65f),
     bubbleOutgoingTick = scheme.onPrimaryContainer.copy(alpha = 0.5f),
     bubbleIncoming = scheme.surfaceContainerHigh,
-    readTick = scheme.tertiary,
+    readTick = if (dark) Color(0xFF5EF2D6) else Color(0xFF0E9F8A),
     card = scheme.surfaceContainer,
     success = if (dark) Color(0xFF34D399) else Color(0xFF0F9F6E),
     warning = if (dark) Color(0xFFFBBF24) else Color(0xFFB7791F),
