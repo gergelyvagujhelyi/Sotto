@@ -48,8 +48,9 @@ class AppRelease:
         self.version = version
         self.url = url_template.format(version=version) if url_template else ""
         self.ready = False
-        # Tells the phones; set at startup (main.py). Runs when the app comes out while
-        # this relay runs, not when it finds the app already out at startup.
+        # Tells the phones; set at startup (main.py). Runs once: when the app comes out while
+        # this relay runs, or when the release workflow's call says so (released_by_ci), even
+        # if this relay found the app already out at startup. Not for that finding alone.
         self.on_ready: Optional[Callable[[], Awaitable[None]]] = None
         self._seen_missing = False
         # Whether this relay told the phones: once, however often it hears the app is out.

@@ -33,14 +33,16 @@ while :; do
   status=$(curl -s -m 20 -o "$dir/answer" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
     -d "{\"version\":\"$version\",\"ts\":$ts,\"signature\":\"$sig\"}" \
     "${RELAY_URL%/}/v1/app-release") || curl_exit=$?
-  answer=$(cat "$dir/answer" 2>/dev/null || true)
+  # Only the relay's own JSON "detail" goes in the log: a proxy's error page or a redirect
+  # could name the host.
+  detail=$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("detail", "") if isinstance(d, dict) else "")' "$dir/answer" 2>/dev/null || true)
   case "$status" in
     2??)
-      echo "The relay has it (try $try): $answer"
+      echo "The relay has it (try $try)."
       exit 0 ;;
     409)
       # "This relay runs X": waiting helps only while X is older (its deploy is on the way).
-      runs=$(printf '%s' "$answer" | python3 -c 'import json, sys; print(json.load(sys.stdin)["detail"].rsplit(" ", 1)[-1])' 2>/dev/null || true)
+      runs=${detail##* }
       if [ -n "$runs" ] && [ "$(printf '%s\n%s\n' "$runs" "$version" | sort -V | tail -1)" = "$runs" ]; then
         echo "The relay runs $runs, not older than $version: it has its own release to tell."
         exit 0
@@ -48,7 +50,7 @@ while :; do
     000|5??|429) ;;
     *)
       # A refused signature (401), a wrong address (404), a rejected call: trying again won't help.
-      echo "The relay refused the call ($status): $answer" >&2
+      echo "The relay refused the call ($status)${detail:+: $detail}" >&2
       exit 1 ;;
   esac
   if [ "$status" = 000 ]; then what="no answer (curl exit $curl_exit)"; else what="$status"; fi
