@@ -64,13 +64,18 @@ class BouncyCastlePqcProvider @Inject constructor() : PqcProvider {
         val kpg = KeyPairGenerator.getInstance(ALGORITHM, PROVIDER)
         kpg.initialize(MLKEMParameterSpec.ml_kem_768, SecureRandom())
         val kp = kpg.generateKeyPair()
-        return KemKeyPair(
-            encapsulationKey = kp.public.encoded,
-            // Seed-only PKCS#8 exactly as Bouncy Castle 1.79 wrote it, the form every stored key has:
-            // since 1.80 the default adds the expanded key (2498 bytes), and even the seed-only form
-            // tags the seed differently ([0] instead of OCTET STRING).
-            decapsulationKey = seedOnlyKey(ML_KEM_768_PKCS8_HEADER, (kp.private as org.bouncycastle.jcajce.interfaces.MLKEMPrivateKey).seed),
-        )
+        return try {
+            KemKeyPair(
+                encapsulationKey = kp.public.encoded,
+                // Seed-only PKCS#8 exactly as Bouncy Castle 1.79 wrote it, the form every stored key has:
+                // since 1.80 the default adds the expanded key (2498 bytes), and even the seed-only form
+                // tags the seed differently ([0] instead of OCTET STRING).
+                decapsulationKey = seedOnlyKey(ML_KEM_768_PKCS8_HEADER, (kp.private as org.bouncycastle.jcajce.interfaces.MLKEMPrivateKey).seed),
+            )
+        } finally {
+            // The JCA key holds the seed and the expanded key: destroyed once the seed is out.
+            (kp.private as? javax.security.auth.Destroyable)?.let(::tryDestroy)
+        }
     }
 
     private val random = SecureRandom()
@@ -139,11 +144,15 @@ class BouncyCastlePqcProvider @Inject constructor() : PqcProvider {
         val kpg = KeyPairGenerator.getInstance(DSA_ALGORITHM, PROVIDER)
         kpg.initialize(MLDSAParameterSpec.ml_dsa_65, SecureRandom())
         val kp = kpg.generateKeyPair()
-        return DsaKeyPair(
-            publicKey = kp.public.encoded,
-            // Seed-only PKCS#8 exactly as Bouncy Castle 1.79 wrote it (see generateKemKeyPair).
-            privateKey = seedOnlyKey(ML_DSA_65_PKCS8_HEADER, (kp.private as org.bouncycastle.jcajce.interfaces.MLDSAPrivateKey).seed),
-        )
+        return try {
+            DsaKeyPair(
+                publicKey = kp.public.encoded,
+                // Seed-only PKCS#8 exactly as Bouncy Castle 1.79 wrote it (see generateKemKeyPair).
+                privateKey = seedOnlyKey(ML_DSA_65_PKCS8_HEADER, (kp.private as org.bouncycastle.jcajce.interfaces.MLDSAPrivateKey).seed),
+            )
+        } finally {
+            (kp.private as? javax.security.auth.Destroyable)?.let(::tryDestroy)
+        }
     }
 
     override fun sign(data: ByteArray, privateKey: ByteArray): ByteArray {
