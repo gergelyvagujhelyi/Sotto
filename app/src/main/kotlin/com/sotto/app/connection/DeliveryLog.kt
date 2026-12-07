@@ -25,6 +25,9 @@ data class DeliveryLogState(
     val latePushAt: Long = 0,
     val latePushDelayMs: Long = -1,
     val latePushLowered: Boolean = false,
+    /** Where each push's time went and what the phone was like (null: not known, as for pushes kept before this was). */
+    val pushConditions: PushConditions? = null,
+    val latePushConditions: PushConditions? = null,
 )
 
 /** How long a push took from Google to this phone: -1 if Google gave no time; never below 0 (clocks differ a little). */
@@ -54,6 +57,8 @@ class DeliveryLog @Inject constructor(@ApplicationContext private val context: C
         latePushAt = prefs.getLong(LATE_PUSH_AT, 0),
         latePushDelayMs = prefs.getLong(LATE_PUSH_DELAY, -1),
         latePushLowered = prefs.getBoolean(LATE_PUSH_LOWERED, false),
+        pushConditions = PushConditions.decode(prefs.getString(PUSH_CONDITIONS, null)),
+        latePushConditions = PushConditions.decode(prefs.getString(LATE_PUSH_CONDITIONS, null)),
     )
 
     /**
@@ -83,19 +88,23 @@ class DeliveryLog @Inject constructor(@ApplicationContext private val context: C
      * A push came now. [sentAt] is when Google says it was sent (its clock, so a phone clock that's
      * off shows here; most phones set theirs from the network); [lowered] if Android or Google
      * delivered it at lower priority than the relay asked for, which may hold it back.
+     * [conditions]: where its time went and what the phone was like (null: unknown).
      * Written in the background (apply): Android writes it out before it stops the push's service.
      */
     @Synchronized
-    fun push(sentAt: Long, lowered: Boolean, now: Long = System.currentTimeMillis()) {
+    fun push(sentAt: Long, lowered: Boolean, now: Long = System.currentTimeMillis(), conditions: PushConditions? = null) {
         val delay = pushDelay(sentAt, now)
+        val encoded = conditions?.encode()
         quietly { prefs.edit {
             putLong(PUSH_AT, now)
             putLong(PUSH_DELAY, delay)
             putBoolean(PUSH_LOWERED, lowered)
+            putString(PUSH_CONDITIONS, encoded)
             if (isLatePush(delay, lowered)) {
                 putLong(LATE_PUSH_AT, now)
                 putLong(LATE_PUSH_DELAY, delay)
                 putBoolean(LATE_PUSH_LOWERED, lowered)
+                putString(LATE_PUSH_CONDITIONS, encoded)
             }
         } }
     }
@@ -133,5 +142,7 @@ class DeliveryLog @Inject constructor(@ApplicationContext private val context: C
         private const val LATE_PUSH_AT = "late_push_at"
         private const val LATE_PUSH_DELAY = "late_push_delay"
         private const val LATE_PUSH_LOWERED = "late_push_lowered"
+        private const val PUSH_CONDITIONS = "push_conditions"
+        private const val LATE_PUSH_CONDITIONS = "late_push_conditions"
     }
 }

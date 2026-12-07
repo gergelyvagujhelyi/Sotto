@@ -68,6 +68,21 @@ class DeliveryLogTest {
     }
 
     @Test
+    fun `where a push's time went is kept with it, and with the late push until a later late one`() {
+        val late = PushConditions(processStartedAt = 40_000, serviceStartedAt = 41_000, standbyBucket = 40, network = PushNetwork.WIFI)
+        val quick = PushConditions(processStartedAt = 1_000, serviceStartedAt = 99_900, standbyBucket = 10)
+        log.push(sentAt = 10_000, lowered = false, now = 10_000 + DeliveryLog.LATE_PUSH_MS + 5_000, conditions = late)
+        log.push(sentAt = 99_800, lowered = false, now = 100_000, conditions = quick)
+        assertEquals(quick, log.state().pushConditions)
+        assertEquals(late, log.state().latePushConditions)
+
+        // A push without them (a test, an old caller) doesn't leave the last one's behind.
+        log.push(sentAt = 200_000, lowered = false, now = 200_100)
+        assertEquals(null, log.state().pushConditions)
+        assertEquals(late, log.state().latePushConditions)
+    }
+
+    @Test
     fun `a push's delay is unknown without Google's time and never below zero`() {
         assertEquals(-1L, pushDelay(sentAt = 0, now = 5_000))
         assertEquals(0L, pushDelay(sentAt = 5_200, now = 5_000)) // the phone's clock a little behind

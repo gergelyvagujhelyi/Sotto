@@ -81,5 +81,72 @@ fun deliveryLines(
             UiText.res(com.sotto.app.R.string.diag_late_push),
             if (recent(log.latePushAt)) push(log.latePushAt, log.latePushDelayMs, log.latePushLowered) else none,
         ),
+    ) + (log.latePushConditions?.takeIf { recent(log.latePushAt) }?.let { pushDetailLines(log.latePushAt, log.latePushDelayMs, it) }.orEmpty())
+}
+
+/**
+ * Where a late push's time went and what the phone was like as it came ([c]), for a push
+ * handled at [at] [delayMs] after Google sent it (-1 unknown).
+ */
+fun pushDetailLines(at: Long, delayMs: Long, c: com.sotto.app.connection.PushConditions): List<DiagnosticsLine> =
+    listOfNotNull(
+        pushSteps(at, delayMs, c)?.let { DiagnosticsLine(UiText.res(com.sotto.app.R.string.diag_late_push_steps), it) },
+        DiagnosticsLine(UiText.res(com.sotto.app.R.string.diag_late_push_phone), phoneState(c)),
+    )
+
+/** A process started this little before the push was sent still counts as started for it (clocks differ). */
+private const val STARTED_FOR_IT_MARGIN_MS = 2_000L
+
+/**
+ * Where the push's time went: Sotto wasn't running and Android started it for the push (so the
+ * time before the start was Google's and Android's, the rest Sotto's start and handling), or
+ * Sotto was running and Android passed the push on to its push service (the time before that
+ * Google's and Android's, the rest Sotto's). Null without Google's sending time.
+ */
+internal fun pushSteps(at: Long, delayMs: Long, c: com.sotto.app.connection.PushConditions): UiText? {
+    if (delayMs < 0) return null
+    val sentAt = at - delayMs
+    val started = c.processStartedAt
+    val service = c.serviceStartedAt
+    return when {
+        started > 0 && started >= sentAt - STARTED_FOR_IT_MARGIN_MS && started <= at ->
+            UiText.res(com.sotto.app.R.string.diag_push_steps_started, durationText(started - sentAt), durationText(at - started))
+        service > 0 && service >= sentAt - STARTED_FOR_IT_MARGIN_MS && service <= at ->
+            UiText.res(com.sotto.app.R.string.diag_push_steps_running, durationText(service - sentAt), durationText(at - service))
+        else -> UiText.res(com.sotto.app.R.string.diag_push_steps_running_only, durationText(delayMs))
+    }
+}
+
+/** "Standby: rare · Doze: on · Battery saver: off · Battery: optimised · Wi-Fi, VPN on". */
+internal fun phoneState(c: com.sotto.app.connection.PushConditions): UiText {
+    val standby = when (c.standbyBucket) {
+        in 1..10 -> com.sotto.app.R.string.diag_standby_active
+        20 -> com.sotto.app.R.string.diag_standby_working_set
+        30 -> com.sotto.app.R.string.diag_standby_frequent
+        40 -> com.sotto.app.R.string.diag_standby_rare
+        45 -> com.sotto.app.R.string.diag_standby_restricted
+        else -> com.sotto.app.R.string.diag_standby_unknown
+    }
+    val battery = when {
+        c.backgroundRestricted -> com.sotto.app.R.string.diag_battery_state_restricted
+        c.batteryOptimized -> com.sotto.app.R.string.diag_battery_state_optimized
+        else -> com.sotto.app.R.string.diag_battery_state_unrestricted
+    }
+    val network = UiText.res(
+        when (c.network) {
+            com.sotto.app.connection.PushNetwork.WIFI -> com.sotto.app.R.string.diag_net_wifi
+            com.sotto.app.connection.PushNetwork.MOBILE -> com.sotto.app.R.string.diag_net_mobile
+            com.sotto.app.connection.PushNetwork.OTHER -> com.sotto.app.R.string.diag_net_other
+            com.sotto.app.connection.PushNetwork.NONE -> com.sotto.app.R.string.diag_net_none
+            com.sotto.app.connection.PushNetwork.UNKNOWN -> com.sotto.app.R.string.diag_net_unknown
+        },
+    )
+    return UiText.res(
+        com.sotto.app.R.string.diag_phone_state,
+        UiText.res(standby),
+        UiText.res(if (c.dozing) com.sotto.app.R.string.diag_doze_on else com.sotto.app.R.string.diag_doze_off),
+        UiText.res(if (c.batterySaver) com.sotto.app.R.string.diag_saver_on else com.sotto.app.R.string.diag_saver_off),
+        UiText.res(battery),
+        if (c.vpn) UiText.res(com.sotto.app.R.string.diag_net_vpn, network) else network,
     )
 }
