@@ -87,11 +87,12 @@ async def test_a_message_push_waits_for_the_phone_and_never_collapses(sent):
     assert android.collapse_key is None
 
 
-async def test_a_call_push_lasts_as_long_as_the_relay_keeps_the_call_and_never_collapses(sent):
-    # A phone woken later finds nothing: the relay has dropped the call's signals by then.
+async def test_a_call_push_ends_before_the_relay_drops_the_call_and_never_collapses(sent):
+    # A phone woken later would find nothing: the relay drops the call's signals after
+    # _PENDING_SIGNAL_TTL, and a woken phone needs some seconds to connect and sign in.
     assert await push.send_push_notification(fid=FID, recipient_id="u1", for_call=True)
     android = sent[0].android
     assert android.priority == "high"
     assert android.ttl == push.CALL_PUSH_TTL
-    assert push.CALL_PUSH_TTL.total_seconds() == wsm._PENDING_SIGNAL_TTL
+    assert push.CALL_PUSH_TTL.total_seconds() <= wsm._PENDING_SIGNAL_TTL - 15
     assert android.collapse_key is None

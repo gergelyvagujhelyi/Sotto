@@ -59,9 +59,9 @@ class _UnconfirmedOffer:
 # Two minutes: a call's push sometimes reaches the phone 30 to 50 s late (seen on 2026-12-07),
 # and a phone woken that late must still find the call. While the caller still calls
 # (up to a minute, the app's RINGING_TIMEOUT_MS) it rings; later it gets the offer together with
-# the caller's hangup and shows a missed call. With 30 s such a phone found nothing (or only the
-# hangup): it never rang, and the call wasn't even in its history. The call's push lasts as long
-# (push.CALL_PUSH_TTL).
+# the caller's hangup (the offer marked ended: _mark_ended_offers) and shows a missed call. With
+# 30 s such a phone found nothing (or only the hangup): it never rang, and the call wasn't even in
+# its history. The call's push lasts a little less (push.CALL_PUSH_TTL).
 _PENDING_SIGNAL_TTL = 120  # seconds
 _MAX_PENDING_SIGNAL_USERS = 10_000  # global cap on distinct recipient entries
 # Global cap on buffered signal bytes. Without it, signals to many (possibly
@@ -273,11 +273,12 @@ class WebSocketManager:
             signals = self._pending_call_signals.pop(user_id, [])
             self._pending_signal_bytes -= sum(len(p) for _, p in signals)
         signals = [(ts, p) for ts, p in signals if now - ts <= _PENDING_SIGNAL_TTL]
-        for i, (_, payload) in enumerate(signals):
+        for i, payload in enumerate(_mark_ended_offers([p for _, p in signals])):
             if not await self._send(user_id, websocket, payload):
                 # The socket died mid-flush: keep the undelivered signals (the failed
                 # one too, it may not have arrived) for the app's next connection. The
-                # app ignores a signal it already has.
+                # app ignores a signal it already has. They're kept as they came: the
+                # next flush marks them again.
                 await self._requeue_signals(user_id, signals[i:])
                 # Another socket of the user that connected meanwhile already had its
                 # flush (of nothing): hand the signals to it.
@@ -450,6 +451,34 @@ def _signal_type_of(payload: str) -> str:
         return json.loads(payload).get("type", "")
     except (ValueError, AttributeError):
         return ""
+
+
+def _mark_ended_offers(payloads: list[str]) -> list[str]:
+    """The signals a flush delivers, with the offer of every call whose caller already hung up
+    marked ``"ended": true``: its hangup waits here as well (a phone woken after the caller gave
+    up). The app then shows that call as missed without ringing for it first. It handles a flush's
+    signals at the same time, so the offer could set it ringing before the hangup ended it, and a
+    second call from the same caller in the same flush would then be answered "busy".
+
+    Not signed (it isn't the caller's): it can only turn a ring into a missed call, and a relay
+    can keep any call from ringing anyway. Older apps ignore it."""
+    fields = []
+    for payload in payloads:
+        try:
+            signal = json.loads(payload)
+        except ValueError:
+            signal = None
+        fields.append(signal if isinstance(signal, dict) else {})
+    hung_up = {
+        (f.get("sender_id"), f.get("call_id")) for f in fields
+        if f.get("type") == "call_hangup" and f.get("sender_id") and f.get("call_id")
+    }
+    return [
+        json.dumps({**f, "ended": True})
+        if f.get("type") == "call_offer" and (f.get("sender_id"), f.get("call_id")) in hung_up
+        else payload
+        for payload, f in zip(payloads, fields)
+    ]
 
 
 # Singleton instance

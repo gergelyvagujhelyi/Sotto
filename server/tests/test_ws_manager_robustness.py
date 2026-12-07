@@ -252,24 +252,69 @@ async def test_a_broken_flush_hands_its_signals_to_the_users_other_socket():
     assert mgr._pending_signal_bytes == 0
 
 
+def _call_signal(kind: str, call_id: str, sender: str = "alice") -> str:
+    """A buffered call signal as relay_call_signal makes it."""
+    return json.dumps({"type": kind, "sender_id": sender, "call_id": call_id, "encrypted_payload": "e", "signature": "s"})
+
+
+async def _store(mgr: WebSocketManager, user: str, payloads: list[str]) -> None:
+    for p in payloads:
+        signal = json.loads(p)
+        await mgr._store_pending_signal(user, p, signal["type"], signal["sender_id"])
+
+
 async def test_a_phone_woken_late_still_gets_the_call_with_its_hangup(monkeypatch):
     """A call's push sometimes reaches the phone 30 to 50 s late (seen on 2026-12-07). With signals
     kept for 30 s such a phone got only the caller's hangup: it never rang and showed no missed
-    call. Now it gets the offer with the hangup, and shows the call as missed."""
+    call. Now it gets the offer with the hangup, the offer marked as ended, and shows the call as
+    missed without ringing for it."""
     mgr = WebSocketManager()
     start = time.monotonic()
     clock = {"now": start}
     monkeypatch.setattr(wsm.time, "monotonic", lambda: clock["now"])
-    call = await _buffer(mgr, "bob", ["call_offer", "call_ice_candidate"])
+    offer, ice, hangup = (_call_signal(kind, "c1") for kind in ("call_offer", "call_ice_candidate", "call_hangup"))
+    await _store(mgr, "bob", [offer, ice])
     clock["now"] = start + 60  # the caller gives up
-    hangup = await _buffer(mgr, "bob", ["call_hangup"])
+    await _store(mgr, "bob", [hangup])
     clock["now"] = start + 90  # the push finally wakes the phone
 
     phone = FakeSocket()
     await mgr.register("bob", phone)
     await mgr.flush_pending_signals("bob", phone)
-    assert phone.sent == call + hangup
+    assert json.loads(phone.sent[0]) == {**json.loads(offer), "ended": True}
+    assert phone.sent[1:] == [ice, hangup]
     assert mgr._pending_signal_bytes == 0
+
+
+async def test_only_offers_whose_caller_hung_up_are_marked_ended():
+    """The caller called again right after giving up: the second call must ring. Were the first
+    one's offer unmarked, it could set the phone ringing, and the second be answered "busy"."""
+    mgr = WebSocketManager()
+    first = [_call_signal(kind, "c1") for kind in ("call_offer", "call_ice_candidate", "call_hangup")]
+    second = [_call_signal(kind, "c2") for kind in ("call_offer", "call_ice_candidate")]
+    # Someone else's call with the same id: alice's hangup doesn't end it.
+    other = [_call_signal("call_offer", "c1", sender="carol")]
+    await _store(mgr, "bob", first + second + other)
+
+    phone = FakeSocket()
+    await mgr.register("bob", phone)
+    await mgr.flush_pending_signals("bob", phone)
+    ended = [(s["sender_id"], s["call_id"]) for s in map(json.loads, phone.sent) if s.get("ended")]
+    assert ended == [("alice", "c1")]
+    assert phone.sent[1:] == first[1:] + second + other
+
+
+async def test_a_broken_flush_keeps_the_signals_as_they_came():
+    """The mark is made as a flush sends them: the next flush marks again what's still there."""
+    mgr = WebSocketManager()
+    call = [_call_signal(kind, "c1") for kind in ("call_offer", "call_hangup")]
+    await _store(mgr, "bob", call)
+
+    broken = BreaksAfter(ok=0)
+    await mgr.register("bob", broken)
+    await mgr.flush_pending_signals("bob", broken)
+    assert [p for _, p in mgr._pending_call_signals["bob"]] == call
+    assert mgr._pending_signal_bytes == sum(len(p) for p in call)
 
 
 async def test_flush_does_not_requeue_expired_signals(monkeypatch):
