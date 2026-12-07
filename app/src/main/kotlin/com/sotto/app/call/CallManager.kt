@@ -309,6 +309,8 @@ class CallManager @Inject constructor(
     /** Calls ("sender|callId") hung up before their offer was seen, so a late
      *  offer doesn't ring for a call that is already over. Guarded by [signalMutex]. */
     private val callsEndedBeforeOffer = LinkedHashMap<String, Long>()
+    /** One missed call at a time is checked against the chat and recorded (handleIncomingSignal). */
+    private val missedCallLock = kotlinx.coroutines.sync.Mutex()
     /** Guards [endCall] against concurrent invocation — only the first caller proceeds. */
     private val endCallGuard = AtomicBoolean(false)
     private val _callError = MutableStateFlow<UiText?>(null)
@@ -686,8 +688,11 @@ class CallManager @Inject constructor(
                         if (missedCallToRecord != null) {
                             // Not twice: after a restart the replay check has forgotten the call,
                             // and the relay may hand its offer and hangup over again.
-                            if (messageDao.getById("call-${missedCallToRecord!!.callId}") == null) {
-                                recordCallEvent(missedCallToRecord!!, CallStatus.ENDED)
+                            // Checked and recorded under one lock: two deliveries of it can't both pass.
+                            missedCallLock.withLock {
+                                if (messageDao.getById("call-${missedCallToRecord!!.callId}") == null) {
+                                    recordCallEvent(missedCallToRecord!!, CallStatus.ENDED)
+                                }
                             }
                         } else if (_callState.value?.callId == signal.callId) {
                             // Confirm to the caller that we're ringing

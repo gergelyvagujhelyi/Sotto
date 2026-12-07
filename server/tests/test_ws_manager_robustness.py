@@ -396,23 +396,20 @@ async def test_other_delivered_signals_are_not_kept():
     assert "bob" not in mgr._pending_call_signals
 
 
-async def test_a_senders_share_counts_only_its_last_30_s(monkeypatch):
-    """With 2 minutes of buffer, counting the share over the whole buffer time made a caller who
-    tried an offline phone a few times in a row lose their next offer or hangup."""
+async def test_a_caller_trying_an_offline_phone_several_times_keeps_every_call():
+    """With 2 minutes of buffer the share counts 2 minutes of a caller's signals: at 256 KB a few
+    tries in a row ran out of it, and the next offer or hangup was dropped."""
     mgr = WebSocketManager()
-    start = time.monotonic()
-    clock = {"now": start}
-    monkeypatch.setattr(wsm.time, "monotonic", lambda: clock["now"])
-    monkeypatch.setattr(wsm, "_MAX_PENDING_SIGNAL_BYTES_PER_SENDER", 250)
-    first, second, third = (_call_signal("call_offer", f"c{i}") for i in range(3))
-    assert len(first) < 125 < 250 < 2 * len(first) + len(second) + 1  # two fit in the share, not three
-    await _store(mgr, "bob", [first, second])
-    clock["now"] = start + 10
-    await _store(mgr, "bob", [third])
-    assert third not in [p for _, p in mgr._pending_call_signals["bob"]]  # share used up
-    clock["now"] = start + wsm._SENDER_SHARE_WINDOW + 1
-    await _store(mgr, "bob", [third])
-    assert third in [p for _, p in mgr._pending_call_signals["bob"]]  # the first two no longer count
+    signed = "s" * 4_400  # an ML-DSA signature in base64
+    sent = []
+    for i in range(7):
+        call = [json.dumps({"type": "call_offer", "sender_id": "alice", "call_id": f"c{i}", "encrypted_payload": "e" * 6_000, "signature": signed})]
+        call += [json.dumps({"type": "call_ice_candidate", "sender_id": "alice", "call_id": f"c{i}", "encrypted_payload": "e" * 300, "signature": signed})] * 10
+        call += [json.dumps({"type": "call_hangup", "sender_id": "alice", "call_id": f"c{i}", "encrypted_payload": "", "signature": signed})]
+        await _store(mgr, "bob", call)
+        sent += [call[0], call[-1]]
+    assert sum(map(len, sent)) < wsm._MAX_PENDING_SIGNAL_BYTES_PER_SENDER
+    assert [p for _, p in mgr._pending_call_signals["bob"]] == sent  # every offer and hangup kept
 
 
 async def test_a_delivered_hangups_copy_lasts_30_s_not_the_whole_buffer_time(monkeypatch):
@@ -453,3 +450,27 @@ async def test_a_new_call_pushes_out_the_oldest_call_thats_over_from_a_full_buff
     queued = [p for _, p in mgr._pending_call_signals["bob"]]
     assert queued == over[2:] + [new]  # old0's offer and hangup gave way
     assert mgr._pending_signal_bytes == sum(len(p) for p in queued)
+
+    # Full again: an ICE candidate doesn't push out a call, it would be no use without its offer.
+    await _store(mgr, "bob", [_call_signal("call_offer", "new2")])
+    full = [p for _, p in mgr._pending_call_signals["bob"]]
+    assert len(full) == cap
+    await _store(mgr, "bob", [_call_signal("call_ice_candidate", "other")])
+    assert [p for _, p in mgr._pending_call_signals["bob"]] == full
+
+
+async def test_a_requeue_over_the_cap_drops_a_call_thats_over_not_a_ringing_ones_offer():
+    mgr = WebSocketManager()
+    ringing = _call_signal("call_offer", "live")
+    over = [p for i in range(3) for p in (_call_signal("call_offer", f"old{i}"), _call_signal("call_hangup", f"old{i}"))]
+    await _store(mgr, "bob", [_call_signal("call_offer", f"filler{i}") for i in range(wsm._MAX_PENDING_SIGNALS_PER_USER - 1)])
+
+    broken = BreaksAfter(ok=0)
+    await mgr.register("bob", broken)
+    # The flush takes the buffered signals and fails; meanwhile nothing else waits. Requeue a
+    # list that starts with the ringing call's offer and is over the cap.
+    await mgr._requeue_signals("bob", [(time.monotonic(), ringing)] + [(time.monotonic(), p) for p in over])
+    queued = [p for _, p in mgr._pending_call_signals["bob"]]
+    assert len(queued) == wsm._MAX_PENDING_SIGNALS_PER_USER
+    assert queued[0] == ringing
+    assert over[0] not in queued and over[1] not in queued
