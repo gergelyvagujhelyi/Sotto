@@ -313,6 +313,8 @@ class CallManager @Inject constructor(
     private val missedCallLock = kotlinx.coroutines.sync.Mutex()
     /** When a contact's missing ML-DSA key was last looked up (sender id → ms), for call signals. */
     private val mlDsaLookups = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** One such lookup at a time per sender (see handleIncomingSignal). */
+    private val mlDsaLookupLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
     /** Guards [endCall] against concurrent invocation — only the first caller proceeds. */
     private val endCallGuard = AtomicBoolean(false)
     private val _callError = MutableStateFlow<UiText?>(null)
@@ -470,13 +472,26 @@ class CallManager @Inject constructor(
                 // (MessageRepositoryImpl). Allowing it to be omitted would let an attacker who
                 // breaks Ed25519 bypass the hybrid auth model. A legacy contact stored without its
                 // ML-DSA key gets it from a matching bundle first (ContactKeyVerifier).
-                // Once a minute at most per sender: a call is dozens of signals, each would ask the relay.
-                val now = System.currentTimeMillis()
-                val lastLookup = mlDsaLookups[signal.senderId]
-                if (contact.pqcSigningKey.isEmpty() && !needsPersist && (lastLookup == null || now - lastLookup > ML_DSA_LOOKUP_GAP_MS)) {
-                    mlDsaLookups[signal.senderId] = now
-                    val known = keyVerifier.check(signal.senderId) as? com.sotto.app.crypto.KeyCheck.Known
-                    if (known != null) contact = known.contact
+                // One lookup at a time per sender, and once a minute at most: a call is dozens of
+                // signals, handled at once. Those that come while it runs wait for it, then read the
+                // contact it filled in (they used to skip it and be dropped).
+                if (contact.pqcSigningKey.isEmpty() && !needsPersist) {
+                    val lookupLock = mlDsaLookupLocks.computeIfAbsent(signal.senderId) { kotlinx.coroutines.sync.Mutex() }
+                    lookupLock.lock()
+                    try {
+                        val stored = contactDao.getByUserId(signal.senderId)
+                        if (stored != null && stored.pqcSigningKey.isNotEmpty()) contact = stored
+                        val lastLookup = mlDsaLookups[signal.senderId]
+                        if (contact.pqcSigningKey.isEmpty() &&
+                            (lastLookup == null || System.currentTimeMillis() - lastLookup > ML_DSA_LOOKUP_GAP_MS)
+                        ) {
+                            val known = keyVerifier.check(signal.senderId) as? com.sotto.app.crypto.KeyCheck.Known
+                            if (known != null) contact = known.contact
+                            mlDsaLookups[signal.senderId] = System.currentTimeMillis()
+                        }
+                    } finally {
+                        lookupLock.unlock()
+                    }
                 }
                 if (contact.pqcSigningKey.isEmpty() || signal.pqcSignature.isEmpty()) {
                     logWarn("Rejecting call signal from ${signal.senderId.take(8)} without ML-DSA")

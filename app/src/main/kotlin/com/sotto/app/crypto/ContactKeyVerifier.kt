@@ -97,6 +97,27 @@ class ContactKeyVerifier @Inject constructor(
     private val cryptoEngine: CryptoEngine,
 ) {
 
+    /**
+     * Fill in the ML-DSA key of every contact saved without it (by versions that didn't store it),
+     * while their bundle still matches the keys we trust ([check] backfills it). Every signature
+     * check needs it now, and after such a contact changes keys, or deletes their account, it can't
+     * be had any more. Run at each start; one the relay can't answer for is tried next time.
+     * Returns how many contacts still lack it.
+     */
+    suspend fun backfillMissingMlDsaKeys(): Int {
+        var missing = 0
+        for (contact in contactDao.getAllWithKeys().filter { it.pqcSigningKey.isEmpty() }) {
+            val result = try {
+                check(contact.userId)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                KeyCheck.Unavailable
+            }
+            if (result !is KeyCheck.Known || result.contact.pqcSigningKey.isEmpty()) missing++
+        }
+        return missing
+    }
+
     suspend fun check(userId: String): KeyCheck {
         val bundle = try {
             apiService.fetchKeyBundle(userId)

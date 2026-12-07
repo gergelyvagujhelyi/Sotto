@@ -81,13 +81,23 @@ class GroupKeys @Inject constructor(
 
     override suspend fun signingKeys(userId: String): SigningKeys? {
         var contact = contactDao.getByUserId(userId) ?: return null
-        if (contact.pqcSigningKey.isEmpty()) {
+        val last = mlDsaLookups[userId]
+        if (contact.pqcSigningKey.isEmpty() && (last == null || System.currentTimeMillis() - last > ML_DSA_LOOKUP_GAP_MS)) {
             // Saved without its ML-DSA key, which every signature check now needs: the verifier
             // fills it in from a bundle that matches the keys we trust (else the check fails).
+            // Once a minute at most: a backlog of group messages would ask the relay for each.
+            mlDsaLookups[userId] = System.currentTimeMillis()
             keyVerifier.check(userId)
             contact = contactDao.getByUserId(userId) ?: return null
         }
         return SigningKeys(contact.publicSigningKey, contact.pqcSigningKey)
+    }
+
+    /** When a member's missing ML-DSA key was last looked up (user id → ms). */
+    private val mlDsaLookups = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private companion object {
+        const val ML_DSA_LOOKUP_GAP_MS = 60_000L
     }
 
     override suspend fun pinnedFingerprint(userId: String): String? {
