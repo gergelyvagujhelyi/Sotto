@@ -33,6 +33,10 @@ data class PushConditions(
     val network: PushNetwork = PushNetwork.UNKNOWN,
     val vpn: Boolean = false,
 ) {
+    /** These conditions with [reading] (network, VPN on) when Android gave one, else network unknown. */
+    internal fun withNetwork(reading: Pair<PushNetwork, Boolean>?): PushConditions =
+        if (reading == null) copy(network = PushNetwork.UNKNOWN, vpn = false) else copy(network = reading.first, vpn = reading.second)
+
     /** One line for DeliveryLog's preferences; [decode] reads it back. */
     fun encode(): String {
         var values = 0
@@ -90,7 +94,6 @@ data class PushConditions(
             }
             val power = read(null) { context.getSystemService(PowerManager::class.java) }
             val connectivity = read(null) { context.getSystemService(ConnectivityManager::class.java) }
-            val capabilities = read(null) { connectivity?.let { it.getNetworkCapabilities(it.activeNetwork) } }
             return PushConditions(
                 processStartedAt = read(0L) {
                     now - (SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
@@ -106,25 +109,45 @@ data class PushConditions(
                 dozing = read(null) { power?.isDeviceIdleMode },
                 batterySaver = read(null) { power?.isPowerSaveMode },
                 batteryOptimized = read(null) { power?.isIgnoringBatteryOptimizations(context.packageName)?.not() },
+                // Android 8 has a "Background activity" switch but no way to read it: unknown.
                 backgroundRestricted = read(null) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         context.getSystemService(ActivityManager::class.java)?.isBackgroundRestricted
                     } else {
-                        false
+                        null
                     }
                 },
-                network = when {
-                    connectivity == null -> PushNetwork.UNKNOWN
-                    capabilities == null -> PushNetwork.NONE
-                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> PushNetwork.WIFI
-                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> PushNetwork.MOBILE
-                    else -> PushNetwork.OTHER
-                },
-                vpn = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true,
-            )
+            ).withNetwork(connectivity?.let { read(null) { networkNow(it) } })
+        }
+
+        /**
+         * The network Sotto's traffic goes over: the default one, or under a VPN (which often
+         * names no transport of its own, like a firewall app's) the Wi-Fi or mobile data beneath.
+         * No default network: [PushNetwork.NONE].
+         */
+        private fun networkNow(connectivity: ConnectivityManager): Pair<PushNetwork, Boolean> {
+            val active = connectivity.activeNetwork ?: return PushNetwork.NONE to false
+            val caps = connectivity.getNetworkCapabilities(active) ?: return PushNetwork.UNKNOWN to false
+            val vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            fun of(c: NetworkCapabilities): PushNetwork? = when {
+                c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> PushNetwork.WIFI
+                c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> PushNetwork.MOBILE
+                else -> null
+            }
+            val network = of(caps) ?: if (vpn) {
+                @Suppress("DEPRECATION") // the only way to see the networks beneath a VPN
+                connectivity.allNetworks.asSequence()
+                    .mapNotNull { connectivity.getNetworkCapabilities(it) }
+                    .filter { !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
+                    .mapNotNull { of(it) }
+                    .firstOrNull()
+            } else {
+                null
+            }
+            return (network ?: PushNetwork.OTHER) to vpn
         }
     }
 }
 
-/** The phone's network as Sotto handled a push; [UNKNOWN] when Android didn't say. */
+/** The network as Sotto handled a push; [UNKNOWN] when Android didn't say. */
 enum class PushNetwork { UNKNOWN, NONE, WIFI, MOBILE, OTHER }

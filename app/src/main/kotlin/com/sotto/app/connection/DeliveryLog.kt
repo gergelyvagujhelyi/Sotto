@@ -90,7 +90,6 @@ class DeliveryLog @Inject constructor(@ApplicationContext private val context: C
      * (they're shown only for that one, and reading them asks Android several times).
      * Written in the background (apply): Android writes it out before it stops the push's service.
      */
-    @Synchronized
     fun push(
         sentAt: Long,
         lowered: Boolean,
@@ -99,7 +98,13 @@ class DeliveryLog @Inject constructor(@ApplicationContext private val context: C
     ) {
         val delay = pushDelay(sentAt, now)
         val late = isLatePush(delay, lowered)
+        // Read outside the lock: it asks Android several times, and sends note theirs meanwhile.
         val encoded = if (late) (try { conditions() } catch (_: Exception) { null })?.encode() else null
+        writePush(now, delay, lowered, late, encoded)
+    }
+
+    @Synchronized
+    private fun writePush(now: Long, delay: Long, lowered: Boolean, late: Boolean, encoded: String?) {
         quietly { prefs.edit {
             putLong(PUSH_AT, now)
             putLong(PUSH_DELAY, delay)

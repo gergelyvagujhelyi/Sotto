@@ -21,6 +21,14 @@ class PushConditionsTest {
     }
 
     @Test
+    fun `a network reading Android refused is unknown, not no network`() {
+        val c = PushConditions(network = PushNetwork.WIFI, vpn = true)
+        assertEquals(PushConditions(network = PushNetwork.UNKNOWN, vpn = false), c.withNetwork(null))
+        assertEquals(PushConditions(network = PushNetwork.NONE), PushConditions().withNetwork(PushNetwork.NONE to false))
+        assertEquals(PushConditions(network = PushNetwork.WIFI, vpn = true), PushConditions().withNetwork(PushNetwork.WIFI to true))
+    }
+
+    @Test
     fun `anything else reads as nothing`() {
         assertNull(PushConditions.decode(null))
         assertNull(PushConditions.decode(""))
