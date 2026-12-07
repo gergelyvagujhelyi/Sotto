@@ -38,6 +38,8 @@ data class PrivacySettings(
      * vibrates), else the chosen sound's URI (CallRingtone).
      */
     val callRingtone: String? = null,
+    /** Pure black backgrounds in the dark theme (saves battery on OLED screens). Off by default. */
+    val amoledBlack: Boolean = false,
 )
 
 enum class LockScreenPreviewMode {

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -99,6 +100,7 @@ import com.sotto.app.ui.components.AppFab
 import com.sotto.app.ui.components.SectionLabel
 import com.sotto.app.ui.components.TrustIcon
 import com.sotto.app.ui.components.trustLabel
+import com.sotto.app.ui.components.listTile
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.asString
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -520,10 +522,12 @@ private fun PickStep(
             }
             // Namespaced: user ids come from the relay, and one equal to a fixed key here
             // ("none", "hint") would crash the list (duplicate key).
-            items(shown, key = { "c:${it.userId}" }) { c ->
+            itemsIndexed(shown, key = { _, c -> "c:${c.userId}" }) { index, c ->
                 val checked = c.userId in selected
                 CandidateRow(
                     candidate = c,
+                    first = index == 0,
+                    last = index == shown.lastIndex,
                     checked = checked,
                     enabled = !busy && (checked || !full),
                     onToggle = {
@@ -743,12 +747,12 @@ private fun CandidateRow(
     enabled: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    first: Boolean = true,
+    last: Boolean = true,
 ) {
     Row(
         modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-            .clip(MaterialTheme.shapes.large)
+            .listTile(first, last, com.sotto.app.ui.theme.SottoTheme.colors)
             .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = { onToggle() })
             .alpha(if (enabled) 1f else 0.45f)
             .padding(horizontal = 12.dp, vertical = 8.dp),

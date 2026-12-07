@@ -209,6 +209,8 @@
     <!-- Keys -->
     <string name="settings_section_keys">Kulcsok</string>
     <string name="settings_rotating_keys">Új kulcsok készülnek…</string>
+    <string name="settings_amoled_title">Teljesen fekete</string>
+    <string name="settings_amoled_subtitle">Fekete háttér sötét módban. OLED kijelzős telefonon kíméli az akkumulátort</string>
     <string name="settings_rotate_keys">Új kulcsok</string>
     <string name="settings_rotate_keys_subtitle">Új kulcsok és új megosztási kód; minden ismerősödnek el kell fogadnia őket</string>
     <string name="settings_rotate_title">Új kulcsokat készítesz?</string>

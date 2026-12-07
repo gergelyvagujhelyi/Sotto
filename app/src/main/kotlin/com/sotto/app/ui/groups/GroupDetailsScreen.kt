@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
@@ -84,6 +84,7 @@ import com.sotto.app.ui.components.SectionLabel
 import com.sotto.app.ui.components.SoftButton
 import com.sotto.app.ui.components.TrustIcon
 import com.sotto.app.ui.components.trustLabel
+import com.sotto.app.ui.components.listTile
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.resolve
 import com.sotto.app.ui.theme.SottoTheme
@@ -280,9 +281,11 @@ fun GroupDetailsScreen(
                         },
                     )
                 }
-                items(members, key = { "m:${it.userId}" }) { m ->
+                itemsIndexed(members, key = { _, m -> "m:${m.userId}" }) { index, m ->
                     MemberRow(
                         member = m,
+                        first = index == 0,
+                        last = index == members.lastIndex,
                         canChange = canChange && !m.isMe,
                         onRemove = { confirm = Confirm.Remove(m) },
                         onMakeAdmin = { confirm = Confirm.MakeAdmin(m) },
@@ -436,12 +439,19 @@ private fun vouchLabel(vouch: GroupVouch): String = stringResource(
 )
 
 @Composable
-private fun MemberRow(member: GroupMember, canChange: Boolean, onRemove: () -> Unit, onMakeAdmin: () -> Unit) {
+private fun MemberRow(
+    member: GroupMember,
+    canChange: Boolean,
+    onRemove: () -> Unit,
+    onMakeAdmin: () -> Unit,
+    first: Boolean = true,
+    last: Boolean = true,
+) {
     val colors = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
-            .fillMaxWidth()
+            .listTile(first, last, com.sotto.app.ui.theme.SottoTheme.colors)
             .then(if (canChange) Modifier.clickable { menu = true } else Modifier)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -62,7 +61,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -653,7 +651,7 @@ private fun ShareCodeField(
 @Composable
 private fun ContactRow(contact: Contact, first: Boolean, last: Boolean, onOpen: () -> Unit = {}, onRemove: () -> Unit) {
     val sotto = SottoTheme.colors
-    val radius = 26.dp
+    val radius = 24.dp // TilesShape.group's corners
     val small = 6.dp
     val shape = RoundedCornerShape(
         topStart = if (first) radius else small,
@@ -749,20 +747,12 @@ private fun ContactSearchField(query: String, onQueryChange: (String) -> Unit) {
 private fun NewGroupRow(onClick: () -> Unit, modifier: Modifier = Modifier) {
     AppCard(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(26.dp),
+        shape = com.sotto.app.ui.theme.TilesShape.group,
         onClick = onClick,
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Groups, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(22.dp))
-            }
+            com.sotto.app.ui.components.IconCircle(Icons.Rounded.Groups, SottoTheme.colors)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.group_new), style = MaterialTheme.typography.titleSmall)
@@ -794,7 +784,7 @@ private fun WayRow(
     verifies: Boolean = false,
     enabled: Boolean = true,
 ) {
-    val radius = 26.dp
+    val radius = 24.dp // TilesShape.group's corners
     val small = 6.dp
     val top = if (position == RowPosition.FIRST) radius else small
     val bottom = if (position == RowPosition.LAST) radius else small
@@ -805,8 +795,8 @@ private fun WayRow(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-            Spacer(Modifier.width(16.dp))
+            com.sotto.app.ui.components.IconCircle(icon, SottoTheme.colors)
+            Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

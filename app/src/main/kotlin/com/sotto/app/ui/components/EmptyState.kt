@@ -68,18 +68,25 @@ fun EmptyState(
 /** A plain disc in the accent's container colour with [icon] in its middle. */
 @Composable
 fun IconDisc(icon: ImageVector, modifier: Modifier = Modifier, size: Dp = 96.dp) =
-    IconDisc(rememberVectorPainter(icon), modifier, size)
+    IconDisc(rememberVectorPainter(icon), modifier, size, brand = false)
 
 /** [IconDisc] for a drawable, such as Sotto's mark. */
 @Composable
-fun IconDisc(painter: Painter, modifier: Modifier = Modifier, size: Dp = 96.dp) {
+fun IconDisc(painter: Painter, modifier: Modifier = Modifier, size: Dp = 96.dp, brand: Boolean = true) {
+    // Sotto's mark keeps the blue (the brand, the accent); other icons sit on a neutral grey
+    // circle in the text colour, like the rest of the neutral look.
     Box(
         modifier
             .size(size)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
+            .background(if (brand) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(painter, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(size * 0.4f))
+        Icon(
+            painter,
+            contentDescription = null,
+            tint = if (brand) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(size * 0.4f),
+        )
     }
 }

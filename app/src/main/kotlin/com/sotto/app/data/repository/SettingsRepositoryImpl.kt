@@ -60,6 +60,7 @@ class SettingsRepositoryImpl @Inject constructor(
                 backgroundConnection = prefs[BACKGROUND_CONNECTION] ?: false,
                 directCalls = prefs[DIRECT_CALLS] ?: true,
                 highQualityCalls = prefs[HIGH_QUALITY_CALLS] ?: false,
+                amoledBlack = prefs[AMOLED_BLACK] ?: false,
                 levelVoices = prefs[LEVEL_VOICES] ?: false,
                 webRtcVoiceProcessing = prefs[WEBRTC_VOICE_PROCESSING] ?: false,
                 callRingtone = prefs[CALL_RINGTONE],
@@ -77,6 +78,7 @@ class SettingsRepositoryImpl @Inject constructor(
             prefs[BACKGROUND_CONNECTION] = settings.backgroundConnection
             prefs[DIRECT_CALLS] = settings.directCalls
             prefs[HIGH_QUALITY_CALLS] = settings.highQualityCalls
+            prefs[AMOLED_BLACK] = settings.amoledBlack
             prefs[LEVEL_VOICES] = settings.levelVoices
             prefs[WEBRTC_VOICE_PROCESSING] = settings.webRtcVoiceProcessing
             settings.callRingtone?.let { prefs[CALL_RINGTONE] = it } ?: prefs.remove(CALL_RINGTONE)
@@ -170,6 +172,7 @@ class SettingsRepositoryImpl @Inject constructor(
         private val BACKGROUND_CONNECTION = booleanPreferencesKey("background_connection")
         private val DIRECT_CALLS = booleanPreferencesKey("direct_calls")
         private val HIGH_QUALITY_CALLS = booleanPreferencesKey("high_quality_calls")
+        private val AMOLED_BLACK = booleanPreferencesKey("amoled_black")
         private val LEVEL_VOICES = booleanPreferencesKey("level_voices")
         private val WEBRTC_VOICE_PROCESSING = booleanPreferencesKey("webrtc_voice_processing")
         private val CALL_RINGTONE = stringPreferencesKey("call_ringtone")

@@ -234,6 +234,9 @@
     <!-- Keys -->
     <string name="settings_section_keys">Keys</string>
     <string name="settings_rotating_keys">Making new keys…</string>
+    <!-- The pure black dark theme (AMOLED) -->
+    <string name="settings_amoled_title">Pure black</string>
+    <string name="settings_amoled_subtitle">Black backgrounds in dark mode. Saves battery on phones with an OLED screen</string>
     <string name="settings_rotate_keys">Get new keys</string>
     <string name="settings_rotate_keys_subtitle">New keys and a new share code; every contact has to accept them</string>
     <string name="settings_rotate_title">Get new keys?</string>

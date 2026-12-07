@@ -46,8 +46,10 @@ data class SottoColors(
      * the dim sent and delivered ticks by hue and brightness, not only tint.
      */
     val readTick: Color,
-    /** Cards and the round top-bar buttons, a step off the background. */
+    /** Cards and grouped tiles (TileGroup), a step off the background. */
     val card: Color,
+    /** The round circle behind a row's icon (IconCircle): darker than the tile it sits on, as the background is. */
+    val iconCircle: Color,
     val success: Color,
     val warning: Color,
 )
@@ -61,6 +63,7 @@ private fun sottoColors(scheme: ColorScheme, dark: Boolean) = SottoColors(
     bubbleIncoming = scheme.surfaceContainerHigh,
     readTick = if (dark) Color(0xFF5EF2D6) else Color(0xFF0E9F8A),
     card = scheme.surfaceContainer,
+    iconCircle = if (dark) scheme.background else scheme.surfaceContainerHigh,
     success = if (dark) Color(0xFF34D399) else Color(0xFF0F9F6E),
     warning = if (dark) Color(0xFFFBBF24) else Color(0xFFB7791F),
 )
@@ -72,45 +75,60 @@ object SottoTheme {
         @Composable @ReadOnlyComposable get() = LocalSottoColors.current
 }
 
-// One fixed blue scheme on every phone, like a Galaxy's default colours: Material 3's tones
-// for a One UI style blue (#3E91FF), with neutral greys a touch towards blue.
+// Neutral greys (no hue) for every surface, like Athena's look: Sotto's blue (Material 3's tones
+// for #3E91FF) is only the accent: buttons, switches, links, the sent bubble. Secondary and
+// tertiary are greys too, so nothing else picks up a tint. surfaceTint is clear: raised surfaces
+// (dialogs, menus) don't turn bluish either.
 private val DarkColors = darkColorScheme(
     primary = Color(0xFFA9C7FF),
     onPrimary = Color(0xFF002F65),
     primaryContainer = Color(0xFF00458F),
     onPrimaryContainer = Color(0xFFD6E3FF),
     inversePrimary = Color(0xFF005CBB),
-    secondary = Color(0xFFBCC7DC),
-    onSecondary = Color(0xFF263141),
-    secondaryContainer = Color(0xFF3C4758),
-    onSecondaryContainer = Color(0xFFD8E3F8),
-    tertiary = Color(0xFFDBBCE1),
-    onTertiary = Color(0xFF3F2844),
-    tertiaryContainer = Color(0xFF573E5C),
-    onTertiaryContainer = Color(0xFFF8D8FE),
-    background = Color(0xFF111318),
-    onBackground = Color(0xFFE2E2E9),
-    surface = Color(0xFF111318),
-    onSurface = Color(0xFFE2E2E9),
-    surfaceVariant = Color(0xFF44474F),
-    onSurfaceVariant = Color(0xFFC4C6D0),
-    surfaceTint = Color(0xFFA9C7FF),
-    inverseSurface = Color(0xFFE2E2E9),
-    inverseOnSurface = Color(0xFF2E3036),
+    secondary = Color(0xFFC6C6C6),
+    onSecondary = Color(0xFF2F2F2F),
+    secondaryContainer = Color(0xFF454545),
+    onSecondaryContainer = Color(0xFFE2E2E2),
+    tertiary = Color(0xFFC6C6C6),
+    onTertiary = Color(0xFF2F2F2F),
+    tertiaryContainer = Color(0xFF454545),
+    onTertiaryContainer = Color(0xFFE2E2E2),
+    background = Color(0xFF161616),
+    onBackground = Color(0xFFE5E5E5),
+    surface = Color(0xFF161616),
+    onSurface = Color(0xFFE5E5E5),
+    surfaceVariant = Color(0xFF474747),
+    onSurfaceVariant = Color(0xFFC2C2C2),
+    surfaceTint = Color.Transparent,
+    inverseSurface = Color(0xFFE5E5E5),
+    inverseOnSurface = Color(0xFF303030),
     error = Color(0xFFFFB4AB),
     onError = Color(0xFF690005),
     errorContainer = Color(0xFF93000A),
     onErrorContainer = Color(0xFFFFDAD6),
-    outline = Color(0xFF8E9099),
-    outlineVariant = Color(0xFF44474F),
+    outline = Color(0xFF919191),
+    outlineVariant = Color(0xFF474747),
     scrim = Color.Black,
-    surfaceBright = Color(0xFF37393E),
-    surfaceDim = Color(0xFF111318),
-    surfaceContainerLowest = Color(0xFF0C0E13),
-    surfaceContainerLow = Color(0xFF191C20),
-    surfaceContainer = Color(0xFF1D2024),
-    surfaceContainerHigh = Color(0xFF282A2F),
-    surfaceContainerHighest = Color(0xFF33353A),
+    surfaceBright = Color(0xFF3A3A3A),
+    surfaceDim = Color(0xFF161616),
+    surfaceContainerLowest = Color(0xFF101010),
+    surfaceContainerLow = Color(0xFF1C1C1C),
+    surfaceContainer = Color(0xFF242424),
+    surfaceContainerHigh = Color(0xFF2D2D2D),
+    surfaceContainerHighest = Color(0xFF383838),
+)
+
+/** The dark scheme on pure black (the AMOLED setting): cards and raised surfaces a little lighter. */
+private val AmoledColors = DarkColors.copy(
+    background = Color.Black,
+    surface = Color.Black,
+    surfaceDim = Color.Black,
+    surfaceBright = Color(0xFF2A2A2A),
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF0B0B0B),
+    surfaceContainer = Color(0xFF161616),
+    surfaceContainerHigh = Color(0xFF202020),
+    surfaceContainerHighest = Color(0xFF2B2B2B),
 )
 
 private val LightColors = lightColorScheme(
@@ -119,38 +137,45 @@ private val LightColors = lightColorScheme(
     primaryContainer = Color(0xFFD6E3FF),
     onPrimaryContainer = Color(0xFF001B3E),
     inversePrimary = Color(0xFFA9C7FF),
-    secondary = Color(0xFF545F71),
+    secondary = Color(0xFF5E5E5E),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFD8E3F8),
-    onSecondaryContainer = Color(0xFF111C2B),
-    tertiary = Color(0xFF6F5575),
+    secondaryContainer = Color(0xFFE2E2E2),
+    onSecondaryContainer = Color(0xFF1B1B1B),
+    tertiary = Color(0xFF5E5E5E),
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFF8D8FE),
-    onTertiaryContainer = Color(0xFF29132D),
-    background = Color(0xFFF9F9FF),
-    onBackground = Color(0xFF1A1B20),
-    surface = Color(0xFFF9F9FF),
-    onSurface = Color(0xFF1A1B20),
-    surfaceVariant = Color(0xFFE0E2EC),
-    onSurfaceVariant = Color(0xFF44474F),
-    surfaceTint = Color(0xFF005CBB),
-    inverseSurface = Color(0xFF2E3036),
-    inverseOnSurface = Color(0xFFF0F0F7),
+    tertiaryContainer = Color(0xFFE2E2E2),
+    onTertiaryContainer = Color(0xFF1B1B1B),
+    background = Color(0xFFF2F2F2),
+    onBackground = Color(0xFF1B1B1B),
+    surface = Color(0xFFF2F2F2),
+    onSurface = Color(0xFF1B1B1B),
+    surfaceVariant = Color(0xFFE2E2E2),
+    onSurfaceVariant = Color(0xFF474747),
+    surfaceTint = Color.Transparent,
+    inverseSurface = Color(0xFF303030),
+    inverseOnSurface = Color(0xFFF1F1F1),
     error = Color(0xFFBA1A1A),
     onError = Color.White,
     errorContainer = Color(0xFFFFDAD6),
     onErrorContainer = Color(0xFF410002),
-    outline = Color(0xFF74777F),
-    outlineVariant = Color(0xFFC4C6D0),
+    outline = Color(0xFF777777),
+    outlineVariant = Color(0xFFC7C7C7),
     scrim = Color.Black,
-    surfaceBright = Color(0xFFF9F9FF),
-    surfaceDim = Color(0xFFD9D9E0),
+    surfaceBright = Color(0xFFF9F9F9),
+    surfaceDim = Color(0xFFDADADA),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF3F3FA),
-    surfaceContainer = Color(0xFFEDEDF4),
-    surfaceContainerHigh = Color(0xFFE8E7EF),
-    surfaceContainerHighest = Color(0xFFE2E2E9),
+    surfaceContainerLow = Color(0xFFF7F7F7),
+    surfaceContainer = Color.White,
+    surfaceContainerHigh = Color(0xFFE8E8E8),
+    surfaceContainerHighest = Color(0xFFE0E0E0),
 )
+
+/** The grouped-tile look (TileGroup): large outer corners, small ones between tiles, 2dp apart. */
+object TilesShape {
+    val group = RoundedCornerShape(24.dp)
+    val tile = RoundedCornerShape(6.dp)
+    val gap = 2.dp
+}
 
 val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
@@ -161,13 +186,14 @@ val AppShapes = Shapes(
 )
 
 /**
- * The app theme: one fixed blue scheme (the same on every phone, whatever its wallpaper);
- * follows the system light/dark mode.
+ * The app theme: neutral greys with Sotto's blue as the accent (the same on every phone, whatever
+ * its wallpaper); follows the system light/dark mode. [amoledBlack]: the dark theme on pure black.
  * System bars stay transparent (edge-to-edge) and only their icons are tinted.
  */
 @Composable
 fun SottoTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    amoledBlack: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val view = LocalView.current
@@ -184,7 +210,7 @@ fun SottoTheme(
         }
     }
     CompositionLocalProvider(LocalReduceMotion provides systemOff) {
-        AppTheme(darkTheme = darkTheme, content = content)
+        AppTheme(darkTheme = darkTheme, amoledBlack = amoledBlack, content = content)
     }
 }
 
@@ -202,8 +228,12 @@ fun ForcedDarkTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun AppTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
-    val scheme = if (darkTheme) DarkColors else LightColors
+private fun AppTheme(darkTheme: Boolean, amoledBlack: Boolean = false, content: @Composable () -> Unit) {
+    val scheme = when {
+        darkTheme && amoledBlack -> AmoledColors
+        darkTheme -> DarkColors
+        else -> LightColors
+    }
     CompositionLocalProvider(LocalSottoColors provides remember(scheme, darkTheme) { sottoColors(scheme, darkTheme) }) {
         MaterialTheme(
             colorScheme = scheme,

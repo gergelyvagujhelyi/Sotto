@@ -49,6 +49,7 @@ import com.sotto.app.update.AppUpdateNotifier
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -110,7 +111,10 @@ class MainActivity : ComponentActivity() {
         appUpdateNotifier.createChannel(onlyIfExists = true)
 
         setContent {
-            SottoTheme {
+            // The pure black dark theme, if the user turned it on (Settings).
+            val amoledBlack by remember { settingsRepository.getPrivacySettings().map { it.amoledBlack } }
+                .collectAsState(initial = false)
+            SottoTheme(amoledBlack = amoledBlack) {
                 var showDbResetDialog by remember {
                     mutableStateOf(DatabaseModule.databaseWasReset)
                 }
