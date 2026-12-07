@@ -75,7 +75,7 @@ class FcmService : FirebaseMessagingService() {
         deliveryLog.push(
             sentAt = message.sentTime,
             lowered = message.originalPriority == RemoteMessage.PRIORITY_HIGH && message.priority != RemoteMessage.PRIORITY_HIGH,
-            conditions = com.sotto.app.connection.PushConditions.capture(applicationContext, createdAt),
+            conditions = { com.sotto.app.connection.PushConditions.capture(applicationContext, createdAt) },
         )
     }
 

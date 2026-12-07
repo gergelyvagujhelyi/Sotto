@@ -94,43 +94,43 @@ fun pushDetailLines(at: Long, delayMs: Long, c: com.sotto.app.connection.PushCon
         DiagnosticsLine(UiText.res(com.sotto.app.R.string.diag_late_push_phone), phoneState(c)),
     )
 
-/** A process started this little before the push was sent still counts as started for it (clocks differ). */
-private const val STARTED_FOR_IT_MARGIN_MS = 2_000L
-
 /**
- * Where the push's time went: Sotto wasn't running and Android started it for the push (so the
- * time before the start was Google's and Android's, the rest Sotto's start and handling), or
- * Sotto was running and Android passed the push on to its push service (the time before that
- * Google's and Android's, the rest Sotto's). Null without Google's sending time.
+ * Where the push's time went, measured on this phone's clock back from Sotto handling it: when
+ * Sotto's process started and when Android created its push service. Both just before handling,
+ * with a long total: Android started Sotto for the push late, the time was Google's and Android's.
+ * The process long before and the service just before: Sotto was running and Android passed the
+ * push on late. The process just before but the service long after it: Sotto's start was slow.
+ * Nothing is judged here: Google's sending time is on Google's clock, the starts on the phone's.
+ * Null without Google's sending time.
  */
 internal fun pushSteps(at: Long, delayMs: Long, c: com.sotto.app.connection.PushConditions): UiText? {
     if (delayMs < 0) return null
-    val sentAt = at - delayMs
+    val total = durationText(delayMs)
     val started = c.processStartedAt
     val service = c.serviceStartedAt
-    return when {
-        started > 0 && started >= sentAt - STARTED_FOR_IT_MARGIN_MS && started <= at ->
-            UiText.res(com.sotto.app.R.string.diag_push_steps_started, durationText(started - sentAt), durationText(at - started))
-        service > 0 && service >= sentAt - STARTED_FOR_IT_MARGIN_MS && service <= at ->
-            UiText.res(com.sotto.app.R.string.diag_push_steps_running, durationText(service - sentAt), durationText(at - service))
-        else -> UiText.res(com.sotto.app.R.string.diag_push_steps_running_only, durationText(delayMs))
+    if (started <= 0 || service <= 0 || started > at || service > at) {
+        return UiText.res(com.sotto.app.R.string.diag_push_steps_total, total)
     }
+    return UiText.res(com.sotto.app.R.string.diag_push_steps, total, durationText(at - started), durationText(at - service))
 }
 
-/** "Standby: rare · Doze: on · Battery saver: off · Battery: optimised · Wi-Fi, VPN on". */
+/** "Standby: rare · Doze: on · Battery saver: off · Battery: optimised · Wi-Fi, VPN on", as Sotto handled the push. */
 internal fun phoneState(c: com.sotto.app.connection.PushConditions): UiText {
     val standby = when (c.standbyBucket) {
-        in 1..10 -> com.sotto.app.R.string.diag_standby_active
+        5 -> com.sotto.app.R.string.diag_standby_exempt
+        10 -> com.sotto.app.R.string.diag_standby_active
         20 -> com.sotto.app.R.string.diag_standby_working_set
         30 -> com.sotto.app.R.string.diag_standby_frequent
         40 -> com.sotto.app.R.string.diag_standby_rare
         45 -> com.sotto.app.R.string.diag_standby_restricted
+        50 -> com.sotto.app.R.string.diag_standby_never
         else -> com.sotto.app.R.string.diag_standby_unknown
     }
     val battery = when {
-        c.backgroundRestricted -> com.sotto.app.R.string.diag_battery_state_restricted
-        c.batteryOptimized -> com.sotto.app.R.string.diag_battery_state_optimized
-        else -> com.sotto.app.R.string.diag_battery_state_unrestricted
+        c.backgroundRestricted == true -> com.sotto.app.R.string.diag_battery_state_restricted
+        c.batteryOptimized == true -> com.sotto.app.R.string.diag_battery_state_optimized
+        c.batteryOptimized == false && c.backgroundRestricted == false -> com.sotto.app.R.string.diag_battery_state_unrestricted
+        else -> com.sotto.app.R.string.diag_battery_state_unknown
     }
     val network = UiText.res(
         when (c.network) {
@@ -144,8 +144,20 @@ internal fun phoneState(c: com.sotto.app.connection.PushConditions): UiText {
     return UiText.res(
         com.sotto.app.R.string.diag_phone_state,
         UiText.res(standby),
-        UiText.res(if (c.dozing) com.sotto.app.R.string.diag_doze_on else com.sotto.app.R.string.diag_doze_off),
-        UiText.res(if (c.batterySaver) com.sotto.app.R.string.diag_saver_on else com.sotto.app.R.string.diag_saver_off),
+        UiText.res(
+            when (c.dozing) {
+                true -> com.sotto.app.R.string.diag_doze_on
+                false -> com.sotto.app.R.string.diag_doze_off
+                null -> com.sotto.app.R.string.diag_doze_unknown
+            },
+        ),
+        UiText.res(
+            when (c.batterySaver) {
+                true -> com.sotto.app.R.string.diag_saver_on
+                false -> com.sotto.app.R.string.diag_saver_off
+                null -> com.sotto.app.R.string.diag_saver_unknown
+            },
+        ),
         UiText.res(battery),
         if (c.vpn) UiText.res(com.sotto.app.R.string.diag_net_vpn, network) else network,
     )

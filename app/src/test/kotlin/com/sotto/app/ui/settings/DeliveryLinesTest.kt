@@ -63,14 +63,18 @@ class DeliveryLinesTest {
         val at = now - 10
         val conditions = com.sotto.app.connection.PushConditions(
             processStartedAt = at - 2_000, serviceStartedAt = at - 1_500, standbyBucket = 40,
-            dozing = true, batteryOptimized = true, network = com.sotto.app.connection.PushNetwork.WIFI, vpn = true,
+            dozing = true, batterySaver = false, batteryOptimized = true, backgroundRestricted = false,
+            network = com.sotto.app.connection.PushNetwork.WIFI, vpn = true,
         )
         val shown = deliveryLines(DeliveryLogState(latePushAt = at, latePushDelayMs = 48_000, latePushConditions = conditions), now) { "t$it" }
         assertEquals(6, shown.size)
         assertEquals(UiText.res(R.string.diag_late_push_steps), shown[4].label)
-        // Sotto started 46 s after Google sent it, and handled it 2 s after that.
+        // 48 s in all; the process and its push service had started 2 s and 1 s before handling it.
         assertEquals(
-            UiText.res(R.string.diag_push_steps_started, UiText.res(R.string.diag_seconds, 46), UiText.res(R.string.diag_seconds, 2)),
+            UiText.res(
+                R.string.diag_push_steps,
+                UiText.res(R.string.diag_seconds, 48), UiText.res(R.string.diag_seconds, 2), UiText.res(R.string.diag_seconds, 1),
+            ),
             shown[4].value,
         )
         assertEquals(
@@ -87,20 +91,47 @@ class DeliveryLinesTest {
     }
 
     @Test
-    fun `a push to a running Sotto splits at Android passing it on`() {
-        val at = 1_000_000L
-        val running = com.sotto.app.connection.PushConditions(processStartedAt = at - 3_600_000, serviceStartedAt = at - 1_000)
+    fun `the steps are measured, not judged - a long-running Sotto shows its age`() {
+        val at = 1_800_000_000_000L
+        val running = com.sotto.app.connection.PushConditions(processStartedAt = at - 3 * 3_600_000, serviceStartedAt = at - 1_000)
         assertEquals(
-            UiText.res(R.string.diag_push_steps_running, UiText.res(R.string.diag_seconds, 47), UiText.res(R.string.diag_seconds, 1)),
+            UiText.res(
+                R.string.diag_push_steps,
+                UiText.res(R.string.diag_seconds, 48), UiText.res(R.string.diag_hours, 3), UiText.res(R.string.diag_seconds, 1),
+            ),
             pushSteps(at, 48_000, running),
         )
-        // Its push service was already there before the push: no split, only the whole time.
-        assertEquals(
-            UiText.res(R.string.diag_push_steps_running_only, UiText.res(R.string.diag_seconds, 48)),
-            pushSteps(at, 48_000, running.copy(serviceStartedAt = at - 600_000)),
-        )
-        // Without Google's sending time there's nothing to split.
+        // Starts that weren't read (or make no sense) leave only the total.
+        val total = UiText.res(R.string.diag_push_steps_total, UiText.res(R.string.diag_seconds, 48))
+        assertEquals(total, pushSteps(at, 48_000, running.copy(processStartedAt = 0)))
+        assertEquals(total, pushSteps(at, 48_000, running.copy(serviceStartedAt = at + 5)))
+        // Without Google's sending time there's nothing to measure from.
         assertEquals(null, pushSteps(at, -1, running))
+    }
+
+    @Test
+    fun `what couldn't be read says unknown, and every standby group has its name`() {
+        val unknown = phoneState(com.sotto.app.connection.PushConditions())
+        assertEquals(
+            UiText.res(
+                R.string.diag_phone_state,
+                UiText.res(R.string.diag_standby_unknown),
+                UiText.res(R.string.diag_doze_unknown),
+                UiText.res(R.string.diag_saver_unknown),
+                UiText.res(R.string.diag_battery_state_unknown),
+                UiText.res(R.string.diag_net_unknown),
+            ),
+            unknown,
+        )
+        val names = mapOf(
+            5 to R.string.diag_standby_exempt, 10 to R.string.diag_standby_active, 20 to R.string.diag_standby_working_set,
+            30 to R.string.diag_standby_frequent, 40 to R.string.diag_standby_rare, 45 to R.string.diag_standby_restricted,
+            50 to R.string.diag_standby_never, 0 to R.string.diag_standby_unknown,
+        )
+        for ((bucket, name) in names) {
+            val state = phoneState(com.sotto.app.connection.PushConditions(standbyBucket = bucket)) as UiText.Res
+            assertEquals("bucket $bucket", UiText.res(name), state.args[0])
+        }
     }
 
     @Test

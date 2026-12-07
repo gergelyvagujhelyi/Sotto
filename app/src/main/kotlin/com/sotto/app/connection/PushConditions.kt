@@ -10,34 +10,44 @@ import android.os.PowerManager
 import android.os.SystemClock
 
 /**
- * Where a push's time went, and what the phone was like as it came, for Settings > Diagnostics.
- * A push's delay ([DeliveryLogState.pushDelayMs]) runs from Google sending it to Sotto handling
- * it; these times split it: did Google and Android hold it before Sotto ran, or did Sotto take
- * long to start or to handle it? Times are this phone's clock (ms since 1970), 0 when unknown.
+ * Where a late push's time went, and what the phone was like as Sotto handled it, for Settings >
+ * Diagnostics. A push's delay ([DeliveryLogState.latePushDelayMs]) runs from Google sending it
+ * (Google's clock) to Sotto handling it; when Sotto's process and its push service started (this
+ * phone's clock, ms since 1970, 0 unknown) tell whether Android started Sotto for the push, and how
+ * much of the delay could have been Sotto's. Readings Android refuses stay null (unknown).
  */
 data class PushConditions(
-    /** When Sotto's process started: after the push was sent, the push started it. */
+    /** When Sotto's process started. */
     val processStartedAt: Long = 0,
-    /** When Android created Sotto's push service to pass the push on (after Sotto's own start). */
+    /** When Android created Sotto's push service (before Sotto's own setup of it). */
     val serviceStartedAt: Long = 0,
     /** Android's standby bucket for Sotto (UsageStatsManager.STANDBY_BUCKET_*), 0 unknown. */
     val standbyBucket: Int = 0,
-    /** The phone was in Doze (idle, the screen off for a while). */
-    val dozing: Boolean = false,
-    val batterySaver: Boolean = false,
+    /** The phone was in Doze as Sotto handled the push. */
+    val dozing: Boolean? = null,
+    val batterySaver: Boolean? = null,
     /** Android's battery optimisation applies to Sotto (it isn't "Unrestricted"). */
-    val batteryOptimized: Boolean = false,
+    val batteryOptimized: Boolean? = null,
     /** Sotto's background use is restricted (the app's battery setting "Restricted"). */
-    val backgroundRestricted: Boolean = false,
+    val backgroundRestricted: Boolean? = null,
     val network: PushNetwork = PushNetwork.UNKNOWN,
     val vpn: Boolean = false,
 ) {
     /** One line for DeliveryLog's preferences; [decode] reads it back. */
     fun encode(): String {
-        val flags = (if (dozing) DOZING else 0) or (if (batterySaver) SAVER else 0) or
-            (if (batteryOptimized) OPTIMIZED else 0) or (if (backgroundRestricted) RESTRICTED else 0) or
-            (if (vpn) VPN else 0)
-        return listOf(processStartedAt, serviceStartedAt, standbyBucket, flags, network.ordinal).joinToString(",")
+        var values = 0
+        var known = 0
+        fun put(flag: Int, value: Boolean?) {
+            if (value == null) return
+            known = known or flag
+            if (value) values = values or flag
+        }
+        put(DOZING, dozing)
+        put(SAVER, batterySaver)
+        put(OPTIMIZED, batteryOptimized)
+        put(RESTRICTED, backgroundRestricted)
+        put(VPN, vpn)
+        return listOf(processStartedAt, serviceStartedAt, standbyBucket, values, known, network.ordinal).joinToString(",")
     }
 
     companion object {
@@ -50,18 +60,20 @@ data class PushConditions(
         /** What [encode] wrote; null for nothing or anything else. */
         fun decode(text: String?): PushConditions? {
             val parts = text?.split(",")?.map { it.toLongOrNull() ?: return null } ?: return null
-            if (parts.size != 5) return null
-            val flags = parts[3].toInt()
+            if (parts.size != 6) return null
+            val values = parts[3].toInt()
+            val known = parts[4].toInt()
+            fun get(flag: Int): Boolean? = if (known and flag == 0) null else values and flag != 0
             return PushConditions(
                 processStartedAt = parts[0],
                 serviceStartedAt = parts[1],
                 standbyBucket = parts[2].toInt(),
-                dozing = flags and DOZING != 0,
-                batterySaver = flags and SAVER != 0,
-                batteryOptimized = flags and OPTIMIZED != 0,
-                backgroundRestricted = flags and RESTRICTED != 0,
-                network = PushNetwork.entries.getOrElse(parts[4].toInt()) { PushNetwork.UNKNOWN },
-                vpn = flags and VPN != 0,
+                dozing = get(DOZING),
+                batterySaver = get(SAVER),
+                batteryOptimized = get(OPTIMIZED),
+                backgroundRestricted = get(RESTRICTED),
+                network = PushNetwork.entries.getOrElse(parts[5].toInt()) { PushNetwork.UNKNOWN },
+                vpn = get(VPN) == true,
             )
         }
 
@@ -91,12 +103,15 @@ data class PushConditions(
                         0
                     }
                 },
-                dozing = read(false) { power?.isDeviceIdleMode == true },
-                batterySaver = read(false) { power?.isPowerSaveMode == true },
-                batteryOptimized = read(false) { power?.isIgnoringBatteryOptimizations(context.packageName) == false },
-                backgroundRestricted = read(false) {
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-                        context.getSystemService(ActivityManager::class.java)?.isBackgroundRestricted == true
+                dozing = read(null) { power?.isDeviceIdleMode },
+                batterySaver = read(null) { power?.isPowerSaveMode },
+                batteryOptimized = read(null) { power?.isIgnoringBatteryOptimizations(context.packageName)?.not() },
+                backgroundRestricted = read(null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        context.getSystemService(ActivityManager::class.java)?.isBackgroundRestricted
+                    } else {
+                        false
+                    }
                 },
                 network = when {
                     connectivity == null -> PushNetwork.UNKNOWN
@@ -111,5 +126,5 @@ data class PushConditions(
     }
 }
 
-/** The phone's network as a push came; [UNKNOWN] when Android didn't say. */
+/** The phone's network as Sotto handled a push; [UNKNOWN] when Android didn't say. */
 enum class PushNetwork { UNKNOWN, NONE, WIFI, MOBILE, OTHER }

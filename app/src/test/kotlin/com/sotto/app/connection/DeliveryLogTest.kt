@@ -68,18 +68,18 @@ class DeliveryLogTest {
     }
 
     @Test
-    fun `where a push's time went is kept with it, and with the late push until a later late one`() {
+    fun `where a late push's time went is read and kept only for a late push`() {
         val late = PushConditions(processStartedAt = 40_000, serviceStartedAt = 41_000, standbyBucket = 40, network = PushNetwork.WIFI)
-        val quick = PushConditions(processStartedAt = 1_000, serviceStartedAt = 99_900, standbyBucket = 10)
-        log.push(sentAt = 10_000, lowered = false, now = 10_000 + DeliveryLog.LATE_PUSH_MS + 5_000, conditions = late)
-        log.push(sentAt = 99_800, lowered = false, now = 100_000, conditions = quick)
-        assertEquals(quick, log.state().pushConditions)
+        var reads = 0
+        log.push(sentAt = 10_000, lowered = false, now = 10_000 + DeliveryLog.LATE_PUSH_MS + 5_000, conditions = { reads++; late })
+        log.push(sentAt = 99_800, lowered = false, now = 100_000, conditions = { reads++; PushConditions(standbyBucket = 10) })
+        assertEquals("not read for the quick push", 1, reads)
         assertEquals(late, log.state().latePushConditions)
 
-        // A push without them (a test, an old caller) doesn't leave the last one's behind.
-        log.push(sentAt = 200_000, lowered = false, now = 200_100)
-        assertEquals(null, log.state().pushConditions)
-        assertEquals(late, log.state().latePushConditions)
+        // A late push whose conditions can't be read doesn't keep the previous one's.
+        log.push(sentAt = 200_000, lowered = true, now = 200_100, conditions = { error("Android said no") })
+        assertEquals(null, log.state().latePushConditions)
+        assertEquals(200_100L, log.state().latePushAt)
     }
 
     @Test
