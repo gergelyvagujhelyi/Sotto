@@ -85,6 +85,23 @@ class IdentityKeysTest {
     }
 
     @Test
+    fun `an account without post-quantum keys can't be added`() = runTest {
+        val enc = Base64.getEncoder()
+        every { keyManager.getUserId() } returns "me"
+        coEvery { apiService.resolveShareCode("code") } returns ResolveShareCodeResponse(
+            userId = "old", publicSigningKey = enc.encodeToString(ByteArray(32) { 2 }),
+            publicIdentityKey = enc.encodeToString(ByteArray(32) { 1 }), pqcEncapsulationKey = "",
+        )
+        try {
+            repo.addContact("code")
+            fail("an account without post-quantum keys was added")
+        } catch (e: com.sotto.app.domain.repository.NoPostQuantumKeysException) {
+            assertEquals("old", e.userId)
+        }
+        coVerify(exactly = 0) { contactDao.upsert(any()) }
+    }
+
+    @Test
     fun `keys that don't match the share code are refused`() = runTest {
         val enc = Base64.getEncoder()
         val realId = ByteArray(32) { 1 }; val realSign = ByteArray(32) { 2 }

@@ -79,8 +79,16 @@ class GroupKeys @Inject constructor(
         return GroupKeyState.OK
     }
 
-    override suspend fun signingKeys(userId: String): SigningKeys? =
-        contactDao.getByUserId(userId)?.let { SigningKeys(it.publicSigningKey, it.pqcSigningKey) }
+    override suspend fun signingKeys(userId: String): SigningKeys? {
+        var contact = contactDao.getByUserId(userId) ?: return null
+        if (contact.pqcSigningKey.isEmpty()) {
+            // Saved without its ML-DSA key, which every signature check now needs: the verifier
+            // fills it in from a bundle that matches the keys we trust (else the check fails).
+            keyVerifier.check(userId)
+            contact = contactDao.getByUserId(userId) ?: return null
+        }
+        return SigningKeys(contact.publicSigningKey, contact.pqcSigningKey)
+    }
 
     override suspend fun pinnedFingerprint(userId: String): String? {
         val contact = contactDao.getByUserId(userId) ?: return null

@@ -39,3 +39,7 @@ interface IdentityRepository {
     /** Set or (with null or blank) clear the user's own name. */
     suspend fun setMyName(name: String?)
 }
+
+/** The account [userId] has no post-quantum keys: Sotto no longer talks to such accounts. */
+class NoPostQuantumKeysException(val userId: String) :
+    SecurityException("${userId.take(8)} has no post-quantum keys")

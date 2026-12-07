@@ -311,6 +311,8 @@ class CallManager @Inject constructor(
     private val callsEndedBeforeOffer = LinkedHashMap<String, Long>()
     /** One missed call at a time is checked against the chat and recorded (handleIncomingSignal). */
     private val missedCallLock = kotlinx.coroutines.sync.Mutex()
+    /** When a contact's missing ML-DSA key was last looked up (sender id → ms), for call signals. */
+    private val mlDsaLookups = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** Guards [endCall] against concurrent invocation — only the first caller proceeds. */
     private val endCallGuard = AtomicBoolean(false)
     private val _callError = MutableStateFlow<UiText?>(null)
@@ -468,7 +470,11 @@ class CallManager @Inject constructor(
                 // (MessageRepositoryImpl). Allowing it to be omitted would let an attacker who
                 // breaks Ed25519 bypass the hybrid auth model. A legacy contact stored without its
                 // ML-DSA key gets it from a matching bundle first (ContactKeyVerifier).
-                if (contact.pqcSigningKey.isEmpty() && !needsPersist) {
+                // Once a minute at most per sender: a call is dozens of signals, each would ask the relay.
+                val now = System.currentTimeMillis()
+                val lastLookup = mlDsaLookups[signal.senderId]
+                if (contact.pqcSigningKey.isEmpty() && !needsPersist && (lastLookup == null || now - lastLookup > ML_DSA_LOOKUP_GAP_MS)) {
+                    mlDsaLookups[signal.senderId] = now
                     val known = keyVerifier.check(signal.senderId) as? com.sotto.app.crypto.KeyCheck.Known
                     if (known != null) contact = known.contact
                 }
@@ -2459,6 +2465,8 @@ class CallManager @Inject constructor(
         private const val TAG = "CallManager"
         private const val MAX_PENDING_ICE_CANDIDATES = 100
         private const val SIGNATURE_TTL_MS = 5 * 60 * 1000L // 5 minutes
+        /** A contact stored without its ML-DSA key is looked up again at most this often. */
+        private const val ML_DSA_LOOKUP_GAP_MS = 60_000L
         /** Offers older/newer than this are rejected (covers clock skew between phones;
          *  matches [SIGNATURE_TTL_MS] so the duplicate cache covers the rest). */
         private const val OFFER_MAX_SKEW_MS = SIGNATURE_TTL_MS

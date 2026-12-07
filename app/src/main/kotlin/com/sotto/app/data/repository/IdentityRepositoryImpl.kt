@@ -239,6 +239,11 @@ class IdentityRepositoryImpl @Inject constructor(
         if (resolved.userId == keyManager.getUserId()) {
             throw IllegalArgumentException("Cannot add yourself as a contact")
         }
+        // Every account has post-quantum keys; one without them (made by an old version with
+        // "Standard" keys) can't be talked to, so it can't be added either.
+        if (resolved.pqcEncapsulationKey.isEmpty() || resolved.pqcSigningKey.isEmpty()) {
+            throw com.sotto.app.domain.repository.NoPostQuantumKeysException(resolved.userId)
+        }
 
         val keys = VerifiedKeys.parse(
             userId = resolved.userId,
