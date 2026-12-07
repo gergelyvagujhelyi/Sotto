@@ -165,8 +165,8 @@ private val LightColors = lightColorScheme(
     surfaceBright = Color(0xFFF9F9F9),
     surfaceDim = Color(0xFFDADADA),
     surfaceContainerLowest = Color.White,
-    // Bottom sheets' colour (ModalBottomSheet): a touch grey, so white QR frames and buttons show on them.
-    surfaceContainerLow = Color(0xFFF7F7F7),
+    // Bottom sheets' colour (ModalBottomSheet): grey enough that white QR frames and buttons show on them.
+    surfaceContainerLow = Color(0xFFEDEDED),
     surfaceContainer = Color.White,
     surfaceContainerHigh = Color(0xFFE8E8E8),
     surfaceContainerHighest = Color(0xFFE0E0E0),

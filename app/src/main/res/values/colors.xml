@@ -2,4 +2,6 @@
 <resources>
     <!-- Keep in sync with the background in ui/theme/Theme.kt (LightColors). -->
     <color name="window_background">#FFF2F2F2</color>
+    <!-- The call screen is always dark: its window in DarkColors' background, in light mode too. -->
+    <color name="dark_window_background">#FF161616</color>
 </resources>

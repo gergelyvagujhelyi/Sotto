@@ -295,6 +295,7 @@ private fun StatusCard(name: String, seed: String, verified: Boolean, byCall: Bo
                             else -> com.sotto.app.domain.model.ContactTrust.NONE
                         },
                         size = 17.dp,
+                        said = null,
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(

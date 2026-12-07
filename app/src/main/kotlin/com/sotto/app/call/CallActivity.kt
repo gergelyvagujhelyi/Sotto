@@ -59,7 +59,7 @@ class CallActivity : ComponentActivity() {
         val amoledAtStart = AmoledStartCopy.read(this)
         setContent {
             val amoledBlack = rememberAmoledBlack(settingsRepository, amoledAtStart)
-            WindowBackgroundFollows(amoledBlack)
+            WindowBackgroundFollows(amoledBlack, alwaysDark = true)
             SottoTheme(amoledBlack = amoledBlack) {
                 CallScreen(
                     onCallEnded = { finishAndRemoveTask() },

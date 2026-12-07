@@ -487,7 +487,9 @@ private fun MemberRow(
                     when {
                         member.keyState == GroupKeyState.MISMATCH ->
                             Icon(Icons.Rounded.GppBad, contentDescription = null, tint = colors.error, modifier = Modifier.size(12.dp))
-                        member.contactTrust != null -> TrustIcon(member.contactTrust, size = 12.dp)
+                        // Silent when the line beside it says the same; it still speaks under "Invited" or "Left".
+                        member.contactTrust != null ->
+                            TrustIcon(member.contactTrust, size = 12.dp, said = trustLabel(member.contactTrust).takeIf { it != line })
                         else -> Unit
                     }
                     Spacer(Modifier.width(4.dp))

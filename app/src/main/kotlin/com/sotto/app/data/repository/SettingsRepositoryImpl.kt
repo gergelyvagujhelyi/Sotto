@@ -150,7 +150,8 @@ class SettingsRepositoryImpl @Inject constructor(
         keyManager.wipeAll()
         context.deleteDatabase("sotto.db")
         context.settingsDataStore.edit { it.clear() }
-        com.sotto.app.ui.theme.AmoledStartCopy.write(context, false)
+        // Saved now, not in the background: the process ends below.
+        com.sotto.app.ui.theme.AmoledStartCopy.write(context, false, now = true)
         // The account was on this relay; starting over may pick another.
         relayConfig.clear()
         // Kill the process so the Hilt singleton graph (including the now-closed

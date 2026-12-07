@@ -4,10 +4,12 @@ import android.app.Activity
 import android.content.Context
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.content.edit
 import androidx.core.graphics.drawable.toDrawable
@@ -27,15 +29,24 @@ object AmoledStartCopy {
     fun read(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false)
 
-    fun write(context: Context, on: Boolean) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putBoolean(KEY, on) }
+    /** [now]: saved before returning (the process is about to end), not in the background. */
+    fun write(context: Context, on: Boolean, now: Boolean = false) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(commit = now) { putBoolean(KEY, on) }
 }
 
-/** The Pure black setting, kept up to date while shown; [initial] is [AmoledStartCopy]'s answer. */
+/**
+ * The Pure black setting, kept up to date while shown; [initial] is [AmoledStartCopy]'s answer.
+ * Puts the copy right if it differs from the setting (a lost write, a build from before the copy),
+ * so a wrong first frame happens once, not on every start.
+ */
 @Composable
 fun rememberAmoledBlack(settings: SettingsRepository, initial: Boolean): Boolean {
+    val context = LocalContext.current
     val amoledBlack by remember(settings) { settings.getPrivacySettings().map { it.amoledBlack } }
         .collectAsState(initial = initial)
+    LaunchedEffect(amoledBlack) {
+        if (AmoledStartCopy.read(context) != amoledBlack) AmoledStartCopy.write(context, amoledBlack)
+    }
     return amoledBlack
 }
 
@@ -45,12 +56,17 @@ fun rememberAmoledBlack(settings: SettingsRepository, initial: Boolean): Boolean
  * app runs, can't read the setting and stays colors.xml's grey.
  */
 @Composable
-fun WindowBackgroundFollows(amoledBlack: Boolean) {
+fun WindowBackgroundFollows(amoledBlack: Boolean, alwaysDark: Boolean = false) {
     val view = LocalView.current
     val black = amoledBlack && isSystemInDarkTheme()
     SideEffect {
         val window = (view.context as? Activity)?.window ?: return@SideEffect
-        val color = if (black) android.graphics.Color.BLACK else view.context.getColor(R.color.window_background)
+        val color = when {
+            black -> android.graphics.Color.BLACK
+            // A screen that's dark in light mode too (a call): not the light window behind it.
+            alwaysDark -> view.context.getColor(R.color.dark_window_background)
+            else -> view.context.getColor(R.color.window_background)
+        }
         window.setBackgroundDrawable(color.toDrawable())
     }
 }
