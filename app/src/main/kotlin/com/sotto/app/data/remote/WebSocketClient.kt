@@ -415,15 +415,7 @@ class WebSocketClient @Inject constructor(
                 "app_release" -> relayReport(msg)?.let { (version, ready) -> appUpdates.report(version, ready) }
 
                 in CALL_SIGNAL_TYPES -> {
-                    val signal = CallSignalDto(
-                        senderId = msg["sender_id"]?.jsonPrimitive?.content ?: return,
-                        signalType = msg["type"]?.jsonPrimitive?.content ?: return,
-                        callId = msg["call_id"]?.jsonPrimitive?.content ?: "",
-                        encryptedPayload = msg["encrypted_payload"]?.jsonPrimitive?.content ?: "",
-                        signature = msg["signature"]?.jsonPrimitive?.content ?: "",
-                        pqcSignature = msg["pqc_signature"]?.jsonPrimitive?.content ?: "",
-                        kemCiphertext = msg["kem_ciphertext"]?.jsonPrimitive?.content ?: "",
-                    )
+                    val signal = callSignalOf(msg) ?: return
                     // Suspend instead of tryEmit: the server flushes up to 20 buffered
                     // signals in one burst, which overflowed the buffer and lost the
                     // tail (often the hangup or the offer's last ICE candidates).
@@ -449,6 +441,26 @@ internal fun relayReport(msg: JsonObject): Pair<String, Boolean>? =
         "app_release" -> msg["version"]?.jsonPrimitive?.contentOrNull?.let { it to true }
         else -> null
     }
+
+/**
+ * The call signal in a relay socket message; null without a sender or a type. `ended` is the
+ * relay's mark on an offer whose caller has hung up since (see [CallSignalDto.ended]).
+ */
+internal fun callSignalOf(msg: JsonObject): CallSignalDto? {
+    val senderId = msg["sender_id"]?.jsonPrimitive?.content ?: return null
+    val signalType = msg["type"]?.jsonPrimitive?.content ?: return null
+    return CallSignalDto(
+        senderId = senderId,
+        signalType = signalType,
+        callId = msg["call_id"]?.jsonPrimitive?.content ?: "",
+        encryptedPayload = msg["encrypted_payload"]?.jsonPrimitive?.content ?: "",
+        signature = msg["signature"]?.jsonPrimitive?.content ?: "",
+        pqcSignature = msg["pqc_signature"]?.jsonPrimitive?.content ?: "",
+        kemCiphertext = msg["kem_ciphertext"]?.jsonPrimitive?.content ?: "",
+        // Only JSON's true: booleanOrNull would also take the string "true".
+        ended = (msg["ended"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true,
+    )
+}
 
 /** Where the relay socket is: waiting to retry (or never started), connecting, or open. */
 internal enum class SocketState { IDLE, CONNECTING, OPEN }

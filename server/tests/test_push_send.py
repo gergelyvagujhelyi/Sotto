@@ -5,6 +5,7 @@ from firebase_admin import messaging
 
 import app.database as database
 import app.services.push as push
+import app.services.websocket_manager as wsm
 from app.models.db import Identity
 from tests.conftest import test_session as session_factory
 
@@ -86,10 +87,12 @@ async def test_a_message_push_waits_for_the_phone_and_never_collapses(sent):
     assert android.collapse_key is None
 
 
-async def test_a_call_push_lasts_a_minute_and_never_collapses(sent):
-    # Later than that it would ring for a call that's over.
+async def test_a_call_push_ends_before_the_relay_drops_the_call_and_never_collapses(sent):
+    # A phone woken later would find nothing: the relay drops the call's signals after
+    # _PENDING_SIGNAL_TTL, and a woken phone needs some seconds to connect and sign in.
     assert await push.send_push_notification(fid=FID, recipient_id="u1", for_call=True)
     android = sent[0].android
     assert android.priority == "high"
     assert android.ttl == push.CALL_PUSH_TTL
+    assert push.CALL_PUSH_TTL.total_seconds() <= wsm._PENDING_SIGNAL_TTL - 20
     assert android.collapse_key is None
