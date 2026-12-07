@@ -28,7 +28,7 @@ class FcmService : FirebaseMessagingService() {
      * which a phone setting its time doesn't move.
      */
     private var createdElapsed = 0L
-    /** Whether this service already handled a push: then [createdElapsed] is that push's start, not this one's. */
+    /** Whether this service already handled something (a push, a registration): then [createdElapsed] isn't a push's start. */
     private var handledOne = false
 
     override fun onCreate() {
@@ -43,6 +43,7 @@ class FcmService : FirebaseMessagingService() {
 
     override fun onRegistered(installationId: String) {
         super.onRegistered(installationId)
+        handledOne = true // a push after this in the same service didn't start it
         // FCM registered this installation (app start, a register() call, or a new installation
         // ID after a restore or data clear): tell the relay where to push. No-op before
         // onboarding; onboarding and every app start register again.
@@ -95,6 +96,7 @@ class FcmService : FirebaseMessagingService() {
      */
     override fun onDeletedMessages() {
         super.onDeletedMessages()
+        handledOne = true // a push after this in the same service didn't start it
         webSocketClient.connectUnlessWorking()
         PushSyncWorker.enqueue(applicationContext)
     }
