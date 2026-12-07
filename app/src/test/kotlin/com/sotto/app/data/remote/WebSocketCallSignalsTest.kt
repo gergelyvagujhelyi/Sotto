@@ -53,6 +53,7 @@ class WebSocketCallSignalsTest {
         assertFalse(callSignalOf(frame("""{"type": "call_offer", "sender_id": "a1", "call_id": "c1", "ended": false}"""))!!.ended)
         // Anything but a boolean true isn't the mark.
         assertFalse(callSignalOf(frame("""{"type": "call_offer", "sender_id": "a1", "call_id": "c1", "ended": "yes"}"""))!!.ended)
+        assertFalse(callSignalOf(frame("""{"type": "call_offer", "sender_id": "a1", "call_id": "c1", "ended": "true"}"""))!!.ended)
         assertFalse(callSignalOf(frame("""{"type": "call_offer", "sender_id": "a1", "call_id": "c1", "ended": {}}"""))!!.ended)
     }
 

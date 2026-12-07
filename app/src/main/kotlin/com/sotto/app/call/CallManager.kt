@@ -684,7 +684,11 @@ class CallManager @Inject constructor(
                         // can't ring later (once their call is over, say).
                         droppedCallId?.let { sendSignal(signal.senderId, "call_hangup", it, "") }
                         if (missedCallToRecord != null) {
-                            recordCallEvent(missedCallToRecord!!, CallStatus.ENDED)
+                            // Not twice: after a restart the replay check has forgotten the call,
+                            // and the relay may hand its offer and hangup over again.
+                            if (messageDao.getById("call-${missedCallToRecord!!.callId}") == null) {
+                                recordCallEvent(missedCallToRecord!!, CallStatus.ENDED)
+                            }
                         } else if (_callState.value?.callId == signal.callId) {
                             // Confirm to the caller that we're ringing
                             sendSignal(signal.senderId, "call_ringing", signal.callId, "")

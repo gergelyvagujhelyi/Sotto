@@ -155,10 +155,9 @@ async def test_full_signal_buffer_still_takes_the_hangup():
         await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", f"ice{i}")
     await mgr.relay_call_signal("alice", "bob", "call_hangup", "c1", "")
 
+    # The hangup got in, and freed the call's candidates: no use once the call is over.
     types = [json.loads(p)["type"] for _, p in mgr._pending_call_signals["bob"]]
-    assert len(types) == wsm._MAX_PENDING_SIGNALS_PER_USER
-    assert types[0] == "call_offer"
-    assert types[-1] == "call_hangup"
+    assert types == ["call_offer", "call_hangup"]
     assert mgr._pending_signal_bytes == sum(len(p) for _, p in mgr._pending_call_signals["bob"])
 
 
@@ -282,7 +281,7 @@ async def test_a_phone_woken_late_still_gets_the_call_with_its_hangup(monkeypatc
     await mgr.register("bob", phone)
     await mgr.flush_pending_signals("bob", phone)
     assert json.loads(phone.sent[0]) == {**json.loads(offer), "ended": True}
-    assert phone.sent[1:] == [ice, hangup]
+    assert phone.sent[1:] == [hangup]  # the call's ICE candidate went with its hangup
     assert mgr._pending_signal_bytes == 0
 
 
@@ -301,7 +300,7 @@ async def test_only_offers_whose_caller_hung_up_are_marked_ended():
     await mgr.flush_pending_signals("bob", phone)
     ended = [(s["sender_id"], s["call_id"]) for s in map(json.loads, phone.sent) if s.get("ended")]
     assert ended == [("alice", "c1")]
-    assert phone.sent[1:] == first[1:] + second + other
+    assert phone.sent[1:] == [first[2]] + second + other  # c1's candidate went with its hangup
 
 
 async def test_a_broken_flush_keeps_the_signals_as_they_came():
@@ -395,3 +394,62 @@ async def test_other_delivered_signals_are_not_kept():
     await logged_in(mgr, "bob", FakeSocket())
     await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "ice")
     assert "bob" not in mgr._pending_call_signals
+
+
+async def test_a_senders_share_counts_only_its_last_30_s(monkeypatch):
+    """With 2 minutes of buffer, counting the share over the whole buffer time made a caller who
+    tried an offline phone a few times in a row lose their next offer or hangup."""
+    mgr = WebSocketManager()
+    start = time.monotonic()
+    clock = {"now": start}
+    monkeypatch.setattr(wsm.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(wsm, "_MAX_PENDING_SIGNAL_BYTES_PER_SENDER", 250)
+    first, second, third = (_call_signal("call_offer", f"c{i}") for i in range(3))
+    assert len(first) < 125 < 250 < 2 * len(first) + len(second) + 1  # two fit in the share, not three
+    await _store(mgr, "bob", [first, second])
+    clock["now"] = start + 10
+    await _store(mgr, "bob", [third])
+    assert third not in [p for _, p in mgr._pending_call_signals["bob"]]  # share used up
+    clock["now"] = start + wsm._SENDER_SHARE_WINDOW + 1
+    await _store(mgr, "bob", [third])
+    assert third in [p for _, p in mgr._pending_call_signals["bob"]]  # the first two no longer count
+
+
+async def test_a_delivered_hangups_copy_lasts_30_s_not_the_whole_buffer_time(monkeypatch):
+    mgr = WebSocketManager()
+    start = time.monotonic()
+    clock = {"now": start}
+    monkeypatch.setattr(wsm.time, "monotonic", lambda: clock["now"])
+    await logged_in(mgr, "bob", FakeSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_hangup", "c1", "")
+    assert len(mgr._pending_call_signals["bob"]) == 1  # the copy, for bob's next socket
+
+    clock["now"] = start + wsm._DELIVERED_COPY_TTL + 1
+    later = FakeSocket()
+    await mgr.register("bob", later)
+    await mgr.flush_pending_signals("bob", later)
+    assert later.sent == []
+
+
+async def test_a_hangup_frees_its_calls_ice_candidates():
+    mgr = WebSocketManager()
+    offer, ice1, ice2 = (_call_signal(kind, "c1") for kind in ("call_offer", "call_ice_candidate", "call_ice_candidate"))
+    other_ice = _call_signal("call_ice_candidate", "c2")
+    hangup = _call_signal("call_hangup", "c1")
+    await _store(mgr, "bob", [offer, ice1, other_ice, ice2, hangup])
+    assert [p for _, p in mgr._pending_call_signals["bob"]] == [offer, other_ice, hangup]
+    assert mgr._pending_signal_bytes == len(offer) + len(other_ice) + len(hangup)
+
+
+async def test_a_new_call_pushes_out_the_oldest_call_thats_over_from_a_full_buffer():
+    mgr = WebSocketManager()
+    cap = wsm._MAX_PENDING_SIGNALS_PER_USER
+    over = [p for i in range(cap // 2) for p in (_call_signal("call_offer", f"old{i}"), _call_signal("call_hangup", f"old{i}"))]
+    await _store(mgr, "bob", over)
+    assert len(mgr._pending_call_signals["bob"]) == cap
+
+    new = _call_signal("call_offer", "new")
+    await _store(mgr, "bob", [new])
+    queued = [p for _, p in mgr._pending_call_signals["bob"]]
+    assert queued == over[2:] + [new]  # old0's offer and hangup gave way
+    assert mgr._pending_signal_bytes == sum(len(p) for p in queued)

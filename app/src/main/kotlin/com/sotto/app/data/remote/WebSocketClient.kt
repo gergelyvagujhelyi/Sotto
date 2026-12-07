@@ -457,7 +457,8 @@ internal fun callSignalOf(msg: JsonObject): CallSignalDto? {
         signature = msg["signature"]?.jsonPrimitive?.content ?: "",
         pqcSignature = msg["pqc_signature"]?.jsonPrimitive?.content ?: "",
         kemCiphertext = msg["kem_ciphertext"]?.jsonPrimitive?.content ?: "",
-        ended = (msg["ended"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull == true,
+        // Only JSON's true: booleanOrNull would also take the string "true".
+        ended = (msg["ended"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true,
     )
 }
 

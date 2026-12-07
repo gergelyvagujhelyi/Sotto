@@ -94,5 +94,5 @@ async def test_a_call_push_ends_before_the_relay_drops_the_call_and_never_collap
     android = sent[0].android
     assert android.priority == "high"
     assert android.ttl == push.CALL_PUSH_TTL
-    assert push.CALL_PUSH_TTL.total_seconds() <= wsm._PENDING_SIGNAL_TTL - 15
+    assert push.CALL_PUSH_TTL.total_seconds() <= wsm._PENDING_SIGNAL_TTL - 20
     assert android.collapse_key is None
