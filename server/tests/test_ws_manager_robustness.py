@@ -537,3 +537,34 @@ async def test_a_delivered_hangups_copy_counts_against_the_share_only_while_kept
     clock["now"] = start + wsm._DELIVERED_COPY_TTL + 1
     assert mgr._charge_sender("alice", 0, clock["now"], clock["now"])
     assert mgr._buffered_by_sender["alice"] == [(clock["now"], 0)]  # the copy no longer counts
+
+
+async def test_a_repeated_hangup_never_pushes_out_its_own_call():
+    """The caller's app sends a hangup again when the relay's answer got lost."""
+    mgr = WebSocketManager()
+    cap = wsm._MAX_PENDING_SIGNALS_PER_USER
+    mine = [_call_signal("call_offer", "c1"), _call_signal("call_hangup", "c1")]
+    fillers = [_call_signal("call_offer", f"f{i}") for i in range(cap - 2)]
+    await _store(mgr, "bob", mine + fillers)
+    await _store(mgr, "bob", [mine[1]])
+    queued = [p for _, p in mgr._pending_call_signals["bob"]]
+    assert mine[0] in queued and mine[1] in queued
+
+
+async def test_a_requeue_with_nothing_else_to_drop_keeps_a_hangup():
+    mgr = WebSocketManager()
+    lone_hangup = _call_signal("call_hangup", "ringing")
+    offers = [_call_signal("call_offer", f"o{i}") for i in range(wsm._MAX_PENDING_SIGNALS_PER_USER)]
+    await mgr._requeue_signals("bob", [(time.monotonic(), p) for p in [lone_hangup] + offers])
+    queued = [p for _, p in mgr._pending_call_signals["bob"]]
+    assert lone_hangup in queued and offers[0] not in queued
+
+
+async def test_a_senders_accounting_isnt_wiped_by_a_back_dated_copy(monkeypatch):
+    """Copies are stored as if older: the newest entry isn't always the last one."""
+    mgr = WebSocketManager()
+    now = time.monotonic()
+    monkeypatch.setattr(wsm, "_SENDER_ACCOUNTING_HIGH_WATER", 0)
+    mgr._buffered_by_sender["alice"] = [(now - 10, 500_000), (now - 100, 5_000)]  # an offer, then a copy
+    mgr._charge_sender("bob", 0, now + 30, now + 30)  # the clean-up of idle senders runs
+    assert "alice" in mgr._buffered_by_sender

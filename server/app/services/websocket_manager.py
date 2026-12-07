@@ -304,8 +304,7 @@ class WebSocketManager:
 
         Over the per-user cap, as in _store_pending_signal: ICE candidates give way first, the
         oldest first; then the oldest call that is over (offer and hangup); only then the oldest
-        signal, so a call still ringing keeps its offer. A hangup buffered meanwhile is never the
-        one dropped."""
+        signal that isn't a hangup, so a call still ringing keeps its offer and its hangup."""
         async with self._lock:
             newer = self._pending_call_signals.get(user_id, [])
             merged = signals + newer
@@ -318,7 +317,9 @@ class WebSocketManager:
                 if oldest is not None:
                     merged = [(ts, p) for ts, p in merged if _call_key(_signal_fields(p)) != oldest]
                     continue
-                del merged[0]
+                # The oldest that isn't a hangup: a hangup may be for a phone ringing for its call.
+                other = next((i for i, (_, p) in enumerate(merged) if _signal_type_of(p) != "call_hangup"), 0)
+                del merged[other]
             self._pending_signal_bytes += sum(len(p) for _, p in merged) - sum(len(p) for _, p in newer)
             self._pending_call_signals[user_id] = merged
 
@@ -338,7 +339,7 @@ class WebSocketManager:
         Caller holds the lock."""
         if len(self._buffered_by_sender) > _SENDER_ACCOUNTING_HIGH_WATER:
             for sid in [s for s, e in self._buffered_by_sender.items()
-                        if not e or now - e[-1][0] > _PENDING_SIGNAL_TTL]:
+                        if not e or now - max(ts for ts, _ in e) > _PENDING_SIGNAL_TTL]:
                 del self._buffered_by_sender[sid]
         entries = self._buffered_by_sender.setdefault(sender_id, [])
         entries[:] = [(ts, n) for ts, n in entries if now - ts <= _PENDING_SIGNAL_TTL]
@@ -358,8 +359,9 @@ class WebSocketManager:
         buffer is full, ICE candidates give way to control signals (a dropped hangup would leave
         the callee ringing for a call that is already over, a dropped offer loses the call
         entirely), then the oldest call that is over gives way, offer and hangup: a new call
-        matters more than showing an old one as missed. An ICE candidate never pushes anything
-        out: without room it is dropped, as before.
+        matters more than showing an old one as missed. An ICE candidate pushes out such a call
+        only when its own offer waits here (a later try must still connect); otherwise it is
+        dropped without room, as before. A signal never pushes out its own call.
         """
         now = time.monotonic()
         # Stored as if older, so the one expiry check (_PENDING_SIGNAL_TTL) ends it after ttl.
@@ -401,7 +403,8 @@ class WebSocketManager:
                 f.get("type") == "call_offer" and _call_key(f) == own for f in (_signal_fields(p) for _, p in pending)
             )
             if len(pending) >= _MAX_PENDING_SIGNALS_PER_USER and offer_waits:
-                oldest = _oldest_call_over(pending)
+                # Never the signal's own call: a repeated hangup would push out its own offer.
+                oldest = _oldest_call_over(pending, besides=own)
                 if oldest is not None:
                     self._drop_pending(pending, lambda f: _call_key(f) == oldest)
             if len(pending) < _MAX_PENDING_SIGNALS_PER_USER:
@@ -524,13 +527,13 @@ def _signal_fields(payload: str) -> dict:
     return signal if isinstance(signal, dict) else {}
 
 
-def _oldest_call_over(signals: list[tuple[float, str]]) -> Optional[tuple[str, str]]:
+def _oldest_call_over(signals: list[tuple[float, str]], besides: Optional[tuple[str, str]] = None) -> Optional[tuple[str, str]]:
     """The oldest call among ``signals`` with both its offer and its hangup among them; None if
     there's none. A hangup whose offer already went out is for a phone that may be ringing."""
     fields = [_signal_fields(p) for _, p in signals]
     hung_up = {_call_key(f) for f in fields if f.get("type") == "call_hangup"} - {None}
     offered = {_call_key(f) for f in fields if f.get("type") == "call_offer"}
-    over = hung_up & offered
+    over = (hung_up & offered) - {besides}
     return next((_call_key(f) for f in fields if _call_key(f) in over), None)
 
 

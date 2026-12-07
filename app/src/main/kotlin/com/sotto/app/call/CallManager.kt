@@ -2474,7 +2474,7 @@ class CallManager @Inject constructor(
          */
         internal const val RINGING_TIMEOUT_MS = 60_000L
         /** Callee ringing timeout — longer than caller's so caller hangup arrives first. */
-        internal const val CALLEE_RINGING_TIMEOUT_MS = 70_000L
+        internal const val CALLEE_RINGING_TIMEOUT_MS = 65_000L
         /** Caller side: how long after the answer the media path may take to connect. */
         private const val CONNECT_TIMEOUT_MS = 30_000L
         /** A connected call whose connection dropped ends if it isn't back within this. */
