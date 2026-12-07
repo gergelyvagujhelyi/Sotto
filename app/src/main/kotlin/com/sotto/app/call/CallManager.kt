@@ -2455,10 +2455,15 @@ class CallManager @Inject constructor(
         /** 0.5 + 1 + 2 + 4 + 8 + 8 + 8 s of waits: about half a minute. */
         private const val MUST_ARRIVE_RETRIES = 8
         private val MUST_ARRIVE_SIGNALS = setOf("call_hangup", "call_reject", "call_busy")
-        /** How long to wait in RINGING before giving up (ms) — caller side. */
-        private const val RINGING_TIMEOUT_MS = 35_000L
+        /**
+         * Caller side: how long a call may go unanswered before the caller gives up (ms). A minute:
+         * the other phone can only ring once its push wakes it, and that push sometimes arrives 30
+         * to 50 s late (seen on 2026-12-07); at 35 s the caller had often given up by then. The relay keeps the call for two minutes (its _PENDING_SIGNAL_TTL), so
+         * a phone woken even later still shows it, as a missed call.
+         */
+        internal const val RINGING_TIMEOUT_MS = 60_000L
         /** Callee ringing timeout — longer than caller's so caller hangup arrives first. */
-        private const val CALLEE_RINGING_TIMEOUT_MS = 45_000L
+        internal const val CALLEE_RINGING_TIMEOUT_MS = 70_000L
         /** Caller side: how long after the answer the media path may take to connect. */
         private const val CONNECT_TIMEOUT_MS = 30_000L
         /** A connected call whose connection dropped ends if it isn't back within this. */

@@ -15,8 +15,10 @@ from app.config import FIREBASE_CREDENTIALS
 logger = logging.getLogger(__name__)
 
 # How long Firebase keeps a push for a phone it can't reach (no signal, switched off).
-# A call's push matters only while the call rings: later, it would ring for a call that's over.
-CALL_PUSH_TTL = timedelta(seconds=60)
+# A call's push lasts as long as the relay keeps the call's signals (websocket_manager's
+# _PENDING_SIGNAL_TTL): a phone it wakes after the caller gave up still gets the call, with the
+# caller's hangup, and shows a missed call. Later there's nothing left for it to fetch.
+CALL_PUSH_TTL = timedelta(seconds=120)
 # A message's push waits as long as Firebase allows. Until 2026-11-20 it also lasted 60 s, so
 # a phone that came back from more than a minute without signal got no wake-up, and its
 # messages waited for the app's 15-minute check (or for it to be opened).
@@ -100,7 +102,7 @@ async def send_push_notification(
     If the FCM token is invalid/expired, it is automatically cleared from
     the database so future sends fall back to polling.
 
-    ``for_call``: a call offer's push, which lasts a minute (``CALL_PUSH_TTL``); a message's
+    ``for_call``: a call offer's push, which lasts two minutes (``CALL_PUSH_TTL``); a message's
     lasts as long as Firebase allows (``MESSAGE_PUSH_TTL``). Neither collapses.
 
     ``signal``: the push's ``type``. Apps treat every push as "wake up and fetch";

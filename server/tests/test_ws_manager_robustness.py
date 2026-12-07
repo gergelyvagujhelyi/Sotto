@@ -252,6 +252,26 @@ async def test_a_broken_flush_hands_its_signals_to_the_users_other_socket():
     assert mgr._pending_signal_bytes == 0
 
 
+async def test_a_phone_woken_late_still_gets_the_call_with_its_hangup(monkeypatch):
+    """A call's push sometimes reaches the phone 30 to 50 s late (seen on 2026-12-07). With signals
+    kept for 30 s such a phone got only the caller's hangup: it never rang and showed no missed
+    call. Now it gets the offer with the hangup, and shows the call as missed."""
+    mgr = WebSocketManager()
+    start = time.monotonic()
+    clock = {"now": start}
+    monkeypatch.setattr(wsm.time, "monotonic", lambda: clock["now"])
+    call = await _buffer(mgr, "bob", ["call_offer", "call_ice_candidate"])
+    clock["now"] = start + 60  # the caller gives up
+    hangup = await _buffer(mgr, "bob", ["call_hangup"])
+    clock["now"] = start + 90  # the push finally wakes the phone
+
+    phone = FakeSocket()
+    await mgr.register("bob", phone)
+    await mgr.flush_pending_signals("bob", phone)
+    assert phone.sent == call + hangup
+    assert mgr._pending_signal_bytes == 0
+
+
 async def test_flush_does_not_requeue_expired_signals(monkeypatch):
     mgr = WebSocketManager()
     await _buffer(mgr, "bob", ["call_offer"])

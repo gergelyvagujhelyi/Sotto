@@ -55,7 +55,14 @@ class _UnconfirmedOffer:
     created: float = field(default_factory=time.monotonic)
 
 
-_PENDING_SIGNAL_TTL = 30  # seconds — signals older than this are discarded
+# How long a call's signals wait here for a phone that isn't connected; older ones are discarded.
+# Two minutes: a call's push sometimes reaches the phone 30 to 50 s late (seen on 2026-12-07),
+# and a phone woken that late must still find the call. While the caller still calls
+# (up to a minute, the app's RINGING_TIMEOUT_MS) it rings; later it gets the offer together with
+# the caller's hangup and shows a missed call. With 30 s such a phone found nothing (or only the
+# hangup): it never rang, and the call wasn't even in its history. The call's push lasts as long
+# (push.CALL_PUSH_TTL).
+_PENDING_SIGNAL_TTL = 120  # seconds
 _MAX_PENDING_SIGNAL_USERS = 10_000  # global cap on distinct recipient entries
 # Global cap on buffered signal bytes. Without it, signals to many (possibly
 # non-existent) recipients could hold ~10k users x 20 signals x ~73 KB in memory.
