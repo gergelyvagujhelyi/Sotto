@@ -2,6 +2,7 @@ package com.sotto.app.crypto
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -17,8 +18,10 @@ class BouncyCastleUpgradeTest {
     private val provider = BouncyCastlePqcProvider()
     private val old: Map<String, ByteArray> = Properties().apply {
         // Read by path (the build's packaging rules keep .properties off the test classpath).
-        listOf("src/test/resources/bc179-keys.properties", "app/src/test/resources/bc179-keys.properties")
-            .map(::File).first { it.exists() }.inputStream().use { load(it) }
+        val tried = listOf("src/test/resources/bc179-keys.properties", "app/src/test/resources/bc179-keys.properties")
+        val file = tried.map(::File).firstOrNull { it.exists() }
+            ?: error("bc179-keys.properties not found (tried $tried from ${File(".").absolutePath})")
+        file.inputStream().use { load(it) }
     }.let { props -> props.stringPropertyNames().associateWith { hex(props.getProperty(it)) } }
 
     private fun hex(s: String) = ByteArray(s.length / 2) { s.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
@@ -53,8 +56,30 @@ class BouncyCastleUpgradeTest {
     }
 
     @Test
-    fun `new private keys keep the seed-only form, so they can still be wiped after use`() {
-        assertEquals(old.getValue("kemPrivate").size, provider.generateKemKeyPair().decapsulationKey.size)
-        assertEquals(old.getValue("dsaPrivate").size, provider.generateSigningKeyPair().privateKey.size)
+    fun `new private keys keep 1_79's seed-only form byte for byte, so they can still be wiped after use`() {
+        val kem = provider.generateKemKeyPair().decapsulationKey
+        val dsa = provider.generateSigningKeyPair().privateKey
+        // The whole header, not just the size: 1.80+ tags the seed differently at the same length.
+        assertArrayEquals(key("kemPrivate").copyOf(22), kem.copyOf(22))
+        assertArrayEquals(key("dsaPrivate").copyOf(22), dsa.copyOf(22))
+        assertEquals(key("kemPrivate").size, kem.size)
+        assertEquals(key("dsaPrivate").size, dsa.size)
+        // And the wipeable path reads them, old and new.
+        assertNotNull(provider.seedOf(kem, BouncyCastlePqcProvider.ML_KEM_768_PKCS8_HEADER, 64))
+        assertNotNull(provider.seedOf(dsa, BouncyCastlePqcProvider.ML_DSA_65_PKCS8_HEADER, 32))
+        assertNotNull(provider.seedOf(key("kemPrivate"), BouncyCastlePqcProvider.ML_KEM_768_PKCS8_HEADER, 64))
+        assertNotNull(provider.seedOf(key("dsaPrivate"), BouncyCastlePqcProvider.ML_DSA_65_PKCS8_HEADER, 32))
+    }
+
+    @Test
+    fun `a key in Bouncy Castle 1_80+'s own seed-only form also takes the wipeable path, and works`() {
+        val kp = java.security.KeyPairGenerator.getInstance("ML-DSA", "BC").apply {
+            initialize(org.bouncycastle.jcajce.spec.MLDSAParameterSpec.ml_dsa_65)
+        }.generateKeyPair()
+        val since180 = (kp.private as org.bouncycastle.jcajce.interfaces.MLDSAPrivateKey).getPrivateKey(true).encoded
+        assertEquals(0x80.toByte(), since180[20]) // the [0] tag, where 1.79 has 0x04
+        assertNotNull(provider.seedOf(since180, BouncyCastlePqcProvider.ML_DSA_65_PKCS8_HEADER, 32))
+        val signature = provider.sign(key("message"), since180)
+        assertTrue(provider.verify(key("message"), signature, kp.public.encoded))
     }
 }
