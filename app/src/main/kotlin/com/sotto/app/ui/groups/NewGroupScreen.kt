@@ -763,7 +763,7 @@ private fun CandidateRow(
         Column(Modifier.weight(1f)) {
             Text(candidate.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TrustIcon(candidate.trust, size = 12.dp)
+                TrustIcon(candidate.trust, size = 12.dp, said = null)
                 Spacer(Modifier.width(4.dp))
                 Text(
                     trustLabel(candidate.trust),

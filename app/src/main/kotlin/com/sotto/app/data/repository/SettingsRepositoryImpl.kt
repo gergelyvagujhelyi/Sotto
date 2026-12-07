@@ -83,6 +83,7 @@ class SettingsRepositoryImpl @Inject constructor(
             prefs[WEBRTC_VOICE_PROCESSING] = settings.webRtcVoiceProcessing
             settings.callRingtone?.let { prefs[CALL_RINGTONE] = it } ?: prefs.remove(CALL_RINGTONE)
         }
+        com.sotto.app.ui.theme.AmoledStartCopy.write(context, settings.amoledBlack)
     }
 
     /**
@@ -149,6 +150,7 @@ class SettingsRepositoryImpl @Inject constructor(
         keyManager.wipeAll()
         context.deleteDatabase("sotto.db")
         context.settingsDataStore.edit { it.clear() }
+        com.sotto.app.ui.theme.AmoledStartCopy.write(context, false)
         // The account was on this relay; starting over may pick another.
         relayConfig.clear()
         // Kill the process so the Hilt singleton graph (including the now-closed

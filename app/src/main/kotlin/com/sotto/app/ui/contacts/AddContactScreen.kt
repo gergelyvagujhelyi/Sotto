@@ -682,7 +682,7 @@ private fun ContactRow(contact: Contact, first: Boolean, last: Boolean, onOpen: 
                 val trust = contact.trust
                 val label = com.sotto.app.ui.components.trustLabel(trust)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    com.sotto.app.ui.components.TrustIcon(trust, size = 13.dp)
+                    com.sotto.app.ui.components.TrustIcon(trust, size = 13.dp, said = null)
                     Spacer(Modifier.width(5.dp))
                     Text(label, style = MaterialTheme.typography.labelSmall, color = com.sotto.app.ui.components.trustColor(trust), maxLines = 1)
                 }

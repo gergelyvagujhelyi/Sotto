@@ -49,9 +49,14 @@ fun trustLabel(trust: ContactTrust): String = stringResource(
  * shield with "!" not verified.
  */
 @Composable
-fun TrustIcon(trust: ContactTrust, size: Dp, modifier: Modifier = Modifier) {
+fun TrustIcon(
+    trust: ContactTrust,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    // Null where the same words are written beside it, so a screen reader says them once.
+    said: String? = trustLabel(trust),
+) {
     val tint = trustColor(trust)
-    val said = trustLabel(trust)
     Box(modifier.size(size)) {
         Icon(
             if (trust == ContactTrust.NONE) Icons.Rounded.GppMaybe else Icons.Rounded.VerifiedUser,

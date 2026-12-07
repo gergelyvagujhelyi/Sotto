@@ -13,7 +13,8 @@ import com.sotto.app.MainActivity
 import com.sotto.app.domain.repository.SettingsRepository
 import com.sotto.app.ui.call.CallScreen
 import com.sotto.app.ui.theme.SottoTheme
-import com.sotto.app.ui.theme.amoledBlackNow
+import com.sotto.app.ui.theme.AmoledStartCopy
+import com.sotto.app.ui.theme.WindowBackgroundFollows
 import com.sotto.app.ui.theme.rememberAmoledBlack
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
@@ -55,9 +56,11 @@ class CallActivity : ComponentActivity() {
             }
         }
         if (!handle(intent)) return
-        val amoledAtStart = settingsRepository.amoledBlackNow()
+        val amoledAtStart = AmoledStartCopy.read(this)
         setContent {
-            SottoTheme(amoledBlack = rememberAmoledBlack(settingsRepository, amoledAtStart)) {
+            val amoledBlack = rememberAmoledBlack(settingsRepository, amoledAtStart)
+            WindowBackgroundFollows(amoledBlack)
+            SottoTheme(amoledBlack = amoledBlack) {
                 CallScreen(
                     onCallEnded = { finishAndRemoveTask() },
                     onMinimize = {

@@ -1106,6 +1106,7 @@ private fun ChatTopBar(
                                     if (verifiedByCall) com.sotto.app.domain.model.ContactTrust.BY_PHONE
                                     else com.sotto.app.domain.model.ContactTrust.NONE,
                                     size = 13.dp,
+                                    said = null,
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
@@ -1118,7 +1119,7 @@ private fun ChatTopBar(
                         } else if (verifiedInPerson == true) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 // The strongest level in its colour (green), like everywhere else.
-                                com.sotto.app.ui.components.TrustIcon(com.sotto.app.domain.model.ContactTrust.IN_PERSON, size = 13.dp)
+                                com.sotto.app.ui.components.TrustIcon(com.sotto.app.domain.model.ContactTrust.IN_PERSON, size = 13.dp, said = null)
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = stringResource(R.string.chat_verified_in_person),

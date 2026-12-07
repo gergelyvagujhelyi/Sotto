@@ -165,7 +165,8 @@ private val LightColors = lightColorScheme(
     surfaceBright = Color(0xFFF9F9F9),
     surfaceDim = Color(0xFFDADADA),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color.White,
+    // Bottom sheets' colour (ModalBottomSheet): a touch grey, so white QR frames and buttons show on them.
+    surfaceContainerLow = Color(0xFFF7F7F7),
     surfaceContainer = Color.White,
     surfaceContainerHigh = Color(0xFFE8E8E8),
     surfaceContainerHighest = Color(0xFFE0E0E0),
@@ -225,8 +226,9 @@ fun ForcedDarkTheme(content: @Composable () -> Unit) {
     // Read before the override below: the theme the bars return to afterwards.
     val appIsDark = SottoTheme.colors.isDark
     LightSystemBarIconsWhileShown(restoreLightIcons = !appIsDark)
-    // Pure black reaches these screens too (a call, the QR scanner), whichever theme the app shows.
-    AppTheme(darkTheme = true, amoledBlack = LocalAmoledBlack.current, content = content)
+    // Pure black reaches these screens too (a call, the QR scanner) when the app is dark: the
+    // setting is for dark mode, and light mode keeps these screens their usual dark grey.
+    AppTheme(darkTheme = true, amoledBlack = LocalAmoledBlack.current && appIsDark, content = content)
 }
 
 /** The Pure black setting SottoTheme was given, for ForcedDarkTheme's screens inside it. */
