@@ -68,6 +68,21 @@ class DeliveryLogTest {
     }
 
     @Test
+    fun `where a late push's time went is read and kept only for a late push`() {
+        val late = PushConditions(processStartedAt = 40_000, serviceStartedAt = 41_000, standbyBucket = 40, network = PushNetwork.WIFI)
+        var reads = 0
+        log.push(sentAt = 10_000, lowered = false, now = 10_000 + DeliveryLog.LATE_PUSH_MS + 5_000, conditions = { reads++; late })
+        log.push(sentAt = 99_800, lowered = false, now = 100_000, conditions = { reads++; PushConditions(standbyBucket = 10) })
+        assertEquals("not read for the quick push", 1, reads)
+        assertEquals(late, log.state().latePushConditions)
+
+        // A late push whose conditions can't be read doesn't keep the previous one's.
+        log.push(sentAt = 200_000, lowered = true, now = 200_100, conditions = { error("Android said no") })
+        assertEquals(null, log.state().latePushConditions)
+        assertEquals(200_100L, log.state().latePushAt)
+    }
+
+    @Test
     fun `a push's delay is unknown without Google's time and never below zero`() {
         assertEquals(-1L, pushDelay(sentAt = 0, now = 5_000))
         assertEquals(0L, pushDelay(sentAt = 5_200, now = 5_000)) // the phone's clock a little behind

@@ -92,6 +92,43 @@
     <string name="diag_push_value_lowered">%1$s on the way, priority lowered, %2$s</string>
     <!-- %1$s date and time -->
     <string name="diag_push_lowered_value">Priority lowered, %1$s</string>
+    <!-- Under the last late push: where its time went (Diagnostics) -->
+    <string name="diag_late_push_steps">Late push, step by step</string>
+    <!-- %1$s from Google sending the push to Sotto handling it; %2$s and %3$s how long before handling Sotto's process and its push service had started (e.g. "3 h", "1 s") -->
+    <string name="diag_push_steps">%1$s from Google to Sotto handling it · Sotto\'s process had started %2$s before, its push service %3$s before</string>
+    <!-- %1$s from Google sending the push to Sotto handling it -->
+    <string name="diag_push_steps_total">%1$s from Google to Sotto handling it</string>
+    <!-- Under the last late push: the phone's state when Sotto handled it (not necessarily while it was held) -->
+    <string name="diag_late_push_phone">Phone when Sotto handled the late push</string>
+    <!-- Standby group · Doze · battery saver · Sotto's battery setting · network -->
+    <string name="diag_phone_state">%1$s · %2$s · %3$s · %4$s · %5$s</string>
+    <!-- Android's app standby bucket for Sotto -->
+    <string name="diag_standby_active">Standby: active</string>
+    <string name="diag_standby_exempt">Standby: exempt</string>
+    <string name="diag_standby_working_set">Standby: working set</string>
+    <string name="diag_standby_frequent">Standby: frequent</string>
+    <string name="diag_standby_rare">Standby: rare</string>
+    <string name="diag_standby_restricted">Standby: restricted</string>
+    <string name="diag_standby_unknown">Standby: unknown</string>
+    <string name="diag_standby_never">Standby: never used</string>
+    <string name="diag_doze_on">Doze: on</string>
+    <string name="diag_doze_off">Doze: off</string>
+    <string name="diag_doze_unknown">Doze: unknown</string>
+    <string name="diag_saver_on">Battery saver: on</string>
+    <string name="diag_saver_off">Battery saver: off</string>
+    <string name="diag_saver_unknown">Battery saver: unknown</string>
+    <string name="diag_battery_state_unrestricted">Battery: unrestricted</string>
+    <string name="diag_battery_state_optimized">Battery: optimised</string>
+    <string name="diag_battery_state_not_optimized">Battery: not optimised</string>
+    <string name="diag_battery_state_restricted">Battery: restricted</string>
+    <string name="diag_battery_state_unknown">Battery: unknown</string>
+    <string name="diag_net_wifi">Wi-Fi</string>
+    <string name="diag_net_mobile">Mobile data</string>
+    <string name="diag_net_other">Other network</string>
+    <string name="diag_net_none">No network</string>
+    <string name="diag_net_unknown">Network unknown</string>
+    <!-- %1$s the network (e.g. "Wi-Fi") -->
+    <string name="diag_net_vpn">%1$s, VPN on</string>
     <string name="diag_seconds">%1$d s</string>
     <string name="diag_minutes">%1$d min</string>
     <string name="diag_hours">%1$d h</string>

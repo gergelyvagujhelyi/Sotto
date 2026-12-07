@@ -22,6 +22,20 @@ class FcmService : FirebaseMessagingService() {
     @Inject lateinit var webSocketClient: WebSocketClient
     @Inject lateinit var deliveryLog: com.sotto.app.connection.DeliveryLog
 
+    /**
+     * When Android created this service, before Sotto's own setup of it (Hilt): for Diagnostics,
+     * how long Sotto took once Android passed a push on (PushConditions). On the uptime clock,
+     * which a phone setting its time doesn't move.
+     */
+    private var createdElapsed = 0L
+    /** Whether this service already handled something (a push, a registration): then [createdElapsed] isn't a push's start. */
+    private var handledOne = false
+
+    override fun onCreate() {
+        createdElapsed = android.os.SystemClock.elapsedRealtime()
+        super.onCreate()
+    }
+
     // Firebase calls these on a background thread and stops the service as soon as
     // they return; work launched into a scope would be cancelled in onDestroy before
     // its first network call. A short call (registration) runs inside the callback;
@@ -29,6 +43,7 @@ class FcmService : FirebaseMessagingService() {
 
     override fun onRegistered(installationId: String) {
         super.onRegistered(installationId)
+        handledOne = true // a push after this in the same service didn't start it
         // FCM registered this installation (app start, a register() call, or a new installation
         // ID after a restore or data clear): tell the relay where to push. No-op before
         // onboarding; onboarding and every app start register again.
@@ -40,6 +55,11 @@ class FcmService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
+        // For Diagnostics: the moment Android handed Sotto the push, before Sotto's own work on it.
+        val handedAt = System.currentTimeMillis()
+        val handedElapsed = android.os.SystemClock.elapsedRealtime()
+        val serviceCreated = if (handledOne) 0L else createdElapsed
+        handledOne = true
         super.onMessageReceived(message)
 
         // The push notification is a "wake-up" signal only.
@@ -59,9 +79,13 @@ class FcmService : FirebaseMessagingService() {
         // For Settings > Diagnostics: how long Google took, and whether it (or Android) lowered
         // the relay's high priority, which can hold a push back (a phone dozing, an app whose
         // pushes showed nothing). After the fetch is on its way: it must not wait on the disk.
+        // Also where its time went (did Android start Sotto for it, and when?) and what the phone
+        // was like: a late push then shows whether Google and Android held it or Sotto was slow.
         deliveryLog.push(
             sentAt = message.sentTime,
             lowered = message.originalPriority == RemoteMessage.PRIORITY_HIGH && message.priority != RemoteMessage.PRIORITY_HIGH,
+            now = handedAt,
+            conditions = { com.sotto.app.connection.PushConditions.capture(applicationContext, handedAt, handedElapsed, serviceCreated) },
         )
     }
 
@@ -72,6 +96,7 @@ class FcmService : FirebaseMessagingService() {
      */
     override fun onDeletedMessages() {
         super.onDeletedMessages()
+        handledOne = true // a push after this in the same service didn't start it
         webSocketClient.connectUnlessWorking()
         PushSyncWorker.enqueue(applicationContext)
     }

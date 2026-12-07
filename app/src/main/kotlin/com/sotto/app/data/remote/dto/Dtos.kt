@@ -172,6 +172,14 @@ data class CallSignalDto(
     val signature: String = "",
     val pqcSignature: String = "",
     val kemCiphertext: String = "",
+    /**
+     * Set by the relay on an offer it kept for this phone whose caller has hung up since: the
+     * caller's hangup came in the same delivery. The call is shown as missed, without ringing for
+     * it first (CallManager handles the signals of one delivery at the same time, so the offer
+     * could ring before the hangup ended it). Not signed, as it isn't the caller's: it can only
+     * turn a ring into a missed call, and a relay can keep any call from ringing anyway.
+     */
+    val ended: Boolean = false,
 )
 
 @Serializable

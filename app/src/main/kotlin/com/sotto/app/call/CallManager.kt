@@ -309,6 +309,8 @@ class CallManager @Inject constructor(
     /** Calls ("sender|callId") hung up before their offer was seen, so a late
      *  offer doesn't ring for a call that is already over. Guarded by [signalMutex]. */
     private val callsEndedBeforeOffer = LinkedHashMap<String, Long>()
+    /** One missed call at a time is checked against the chat and recorded (handleIncomingSignal). */
+    private val missedCallLock = kotlinx.coroutines.sync.Mutex()
     /** Guards [endCall] against concurrent invocation — only the first caller proceeds. */
     private val endCallGuard = AtomicBoolean(false)
     private val _callError = MutableStateFlow<UiText?>(null)
@@ -542,7 +544,9 @@ class CallManager @Inject constructor(
                 val earlyKey = "${signal.senderId}|${signal.callId}"
                 when (signal.signalType) {
                     "call_offer" -> {
-                        if (callsEndedBeforeOffer.remove(earlyKey) != null) {
+                        // Its hangup came first, or with it in a delivery from the relay (marked
+                        // ended): a missed call, without ringing for it.
+                        if (callsEndedBeforeOffer.remove(earlyKey) != null || signal.ended) {
                             logDebug("Ignoring offer for a call the caller already hung up")
                             earlyIceCandidates.remove(earlyKey)
                             missedCallToRecord = CallState(
@@ -682,7 +686,14 @@ class CallManager @Inject constructor(
                         // can't ring later (once their call is over, say).
                         droppedCallId?.let { sendSignal(signal.senderId, "call_hangup", it, "") }
                         if (missedCallToRecord != null) {
-                            recordCallEvent(missedCallToRecord!!, CallStatus.ENDED)
+                            // Not twice: after a restart the replay check has forgotten the call,
+                            // and the relay may hand its offer and hangup over again.
+                            // Checked and recorded under one lock: two deliveries of it can't both pass.
+                            missedCallLock.withLock {
+                                if (messageDao.getById("call-${missedCallToRecord!!.callId}") == null) {
+                                    recordCallEvent(missedCallToRecord!!, CallStatus.ENDED)
+                                }
+                            }
                         } else if (_callState.value?.callId == signal.callId) {
                             // Confirm to the caller that we're ringing
                             sendSignal(signal.senderId, "call_ringing", signal.callId, "")
@@ -2455,10 +2466,15 @@ class CallManager @Inject constructor(
         /** 0.5 + 1 + 2 + 4 + 8 + 8 + 8 s of waits: about half a minute. */
         private const val MUST_ARRIVE_RETRIES = 8
         private val MUST_ARRIVE_SIGNALS = setOf("call_hangup", "call_reject", "call_busy")
-        /** How long to wait in RINGING before giving up (ms) — caller side. */
-        private const val RINGING_TIMEOUT_MS = 35_000L
+        /**
+         * Caller side: how long a call may go unanswered before the caller gives up (ms). A minute:
+         * the other phone can only ring once its push wakes it, and that push sometimes arrives 30
+         * to 50 s late (seen on 2026-12-07); at 35 s the caller had often given up by then. The relay keeps the call for two minutes (its _PENDING_SIGNAL_TTL), so
+         * a phone woken even later still shows it, as a missed call.
+         */
+        internal const val RINGING_TIMEOUT_MS = 60_000L
         /** Callee ringing timeout — longer than caller's so caller hangup arrives first. */
-        private const val CALLEE_RINGING_TIMEOUT_MS = 45_000L
+        internal const val CALLEE_RINGING_TIMEOUT_MS = 65_000L
         /** Caller side: how long after the answer the media path may take to connect. */
         private const val CONNECT_TIMEOUT_MS = 30_000L
         /** A connected call whose connection dropped ends if it isn't back within this. */
