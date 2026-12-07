@@ -72,7 +72,19 @@ class BouncyCastleUpgradeTest {
     }
 
     @Test
-    fun `a key in Bouncy Castle 1_80+'s own seed-only form also takes the wipeable path, and works`() {
+    fun `an ML-KEM key in Bouncy Castle 1_80+'s own seed-only form also takes the wipeable path, and works`() {
+        val kp = java.security.KeyPairGenerator.getInstance("ML-KEM", "BC").apply {
+            initialize(org.bouncycastle.jcajce.spec.MLKEMParameterSpec.ml_kem_768)
+        }.generateKeyPair()
+        val since180 = (kp.private as org.bouncycastle.jcajce.interfaces.MLKEMPrivateKey).getPrivateKey(true).encoded
+        assertEquals(0x80.toByte(), since180[20]) // the [0] tag, where 1.79 has 0x04
+        assertNotNull(provider.seedOf(since180, BouncyCastlePqcProvider.ML_KEM_768_PKCS8_HEADER, 64))
+        val encapsulated = provider.encapsulate(kp.public.encoded)
+        assertArrayEquals(encapsulated.sharedSecret, provider.decapsulate(encapsulated.ciphertext, since180))
+    }
+
+    @Test
+    fun `an ML-DSA key in Bouncy Castle 1_80+'s own seed-only form also takes the wipeable path, and works`() {
         val kp = java.security.KeyPairGenerator.getInstance("ML-DSA", "BC").apply {
             initialize(org.bouncycastle.jcajce.spec.MLDSAParameterSpec.ml_dsa_65)
         }.generateKeyPair()
