@@ -10,16 +10,16 @@ import org.bouncycastle.asn1.x509.AlgorithmIdentifier
 import org.bouncycastle.asn1.x9.X9ObjectIdentifiers
 import org.bouncycastle.crypto.params.ParametersWithRandom
 import org.bouncycastle.jcajce.spec.KEMKDFSpec
-import org.bouncycastle.pqc.jcajce.provider.util.KdfUtil
+import org.bouncycastle.jcajce.provider.asymmetric.util.KdfUtil
 import org.bouncycastle.jce.provider.BouncyCastleProvider
-import org.bouncycastle.pqc.crypto.mldsa.MLDSAParameters
-import org.bouncycastle.pqc.crypto.mldsa.MLDSAPrivateKeyParameters
-import org.bouncycastle.pqc.crypto.mldsa.MLDSASigner
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMExtractor
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMGenerator
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMParameters
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMPrivateKeyParameters
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMPublicKeyParameters
+import org.bouncycastle.crypto.params.MLDSAParameters
+import org.bouncycastle.crypto.params.MLDSAPrivateKeyParameters
+import org.bouncycastle.crypto.signers.MLDSASigner
+import org.bouncycastle.crypto.kems.MLKEMExtractor
+import org.bouncycastle.crypto.kems.MLKEMGenerator
+import org.bouncycastle.crypto.params.MLKEMParameters
+import org.bouncycastle.crypto.params.MLKEMPrivateKeyParameters
+import org.bouncycastle.crypto.params.MLKEMPublicKeyParameters
 import org.bouncycastle.pqc.crypto.util.PublicKeyFactory
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -66,7 +66,9 @@ class BouncyCastlePqcProvider @Inject constructor() : PqcProvider {
         val kp = kpg.generateKeyPair()
         return KemKeyPair(
             encapsulationKey = kp.public.encoded,
-            decapsulationKey = kp.private.encoded,
+            // Seed-only PKCS#8, as Bouncy Castle 1.79 wrote it: since 1.80 the default adds the
+            // expanded key (2498 bytes), which the wipeable path (seedOf) doesn't read.
+            decapsulationKey = (kp.private as org.bouncycastle.jcajce.interfaces.MLKEMPrivateKey).getPrivateKey(true).encoded,
         )
     }
 
@@ -138,7 +140,8 @@ class BouncyCastlePqcProvider @Inject constructor() : PqcProvider {
         val kp = kpg.generateKeyPair()
         return DsaKeyPair(
             publicKey = kp.public.encoded,
-            privateKey = kp.private.encoded,
+            // Seed-only PKCS#8, as Bouncy Castle 1.79 wrote it (see generateKemKeyPair).
+            privateKey = (kp.private as org.bouncycastle.jcajce.interfaces.MLDSAPrivateKey).getPrivateKey(true).encoded,
         )
     }
 
