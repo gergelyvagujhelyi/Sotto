@@ -51,8 +51,8 @@ class IdentityKeysTest {
     private fun stubIdentity(loaded: KeyPair) {
         every { keyManager.loadIdentityKeyPair() } returns loaded
         every { keyManager.getCreatedAt() } returns 1L
-        every { keyManager.getPqcEncapsulationKey() } returns null
-        every { keyManager.getMlDsaPublicKey() } returns null
+        every { keyManager.getPqcEncapsulationKey() } returns ByteArray(1184) { 5 }
+        every { keyManager.getMlDsaPublicKey() } returns ByteArray(1952) { 6 }
     }
 
     private fun KeyPair.privateKeysWiped() =
@@ -79,7 +79,7 @@ class IdentityKeysTest {
         coEvery { apiService.bootstrapIdentity(any()) } returns
             com.sotto.app.data.remote.dto.BootstrapResponse(userId = "me", shareCode = "x")
 
-        repo.getOrCreateIdentity(com.sotto.app.domain.model.KeyType.CLASSICAL, "invite")
+        repo.getOrCreateIdentity("invite")
 
         assertTrue(loaded.privateKeysWiped())
     }
@@ -88,13 +88,15 @@ class IdentityKeysTest {
     fun `keys that don't match the share code are refused`() = runTest {
         val enc = Base64.getEncoder()
         val realId = ByteArray(32) { 1 }; val realSign = ByteArray(32) { 2 }
-        val code = KeyFingerprint.shareCode(KeyFingerprint.compute(realId, realSign, ByteArray(0), ByteArray(0)))
+        val realKem = ByteArray(1184) { 5 }; val realMlDsa = ByteArray(1952) { 6 }
+        val code = KeyFingerprint.shareCode(KeyFingerprint.compute(realId, realSign, realKem, realMlDsa))
         assertEquals(16, code.length) // 12 bytes, base64url
 
         every { keyManager.getUserId() } returns "me"
         coEvery { apiService.resolveShareCode(code) } returns ResolveShareCodeResponse(
             userId = "peer", publicSigningKey = enc.encodeToString(ByteArray(32) { 9 }),
-            publicIdentityKey = enc.encodeToString(realId), pqcEncapsulationKey = "",
+            publicIdentityKey = enc.encodeToString(realId), pqcEncapsulationKey = enc.encodeToString(realKem),
+            pqcSigningKey = enc.encodeToString(realMlDsa),
         )
         try {
             repo.addContact(code)

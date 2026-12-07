@@ -174,17 +174,6 @@ class KeyManager @Inject constructor(
             .commit()
     }
 
-    /** Remove all post-quantum keys (KEM and ML-DSA), e.g. for a classical-only identity. */
-    fun clearPqcKeys() {
-        encryptedPrefs.edit()
-            .remove(KEY_PQC_ENCAPSULATION)
-            .remove(KEY_PQC_DECAPSULATION)
-            .remove(KEY_MLDSA_PUBLIC)
-            .remove(KEY_MLDSA_PRIVATE)
-            .commit()
-        privateKeys.delete(KEY_PQC_DECAPSULATION, KEY_MLDSA_PRIVATE)
-    }
-
     fun storeMlDsaKeys(publicKey: ByteArray, privateKey: ByteArray) {
         privateKeys.write(KEY_MLDSA_PRIVATE, privateKey)
         encryptedPrefs.edit()
@@ -339,7 +328,7 @@ class KeyManager @Inject constructor(
 
     /**
      * Generate a dual-signed auth token:
-     * ``<user_id>.<timestamp_ms>.<ed25519_sig>[.<mldsa_sig>]``
+     * ``<user_id>.<timestamp_ms>.<ed25519_sig>.<mldsa_sig>`` (the relay refuses one without ML-DSA)
      *
      * Centralised here so KtorApiService and WebSocketClient stay in sync.
      */
@@ -355,18 +344,16 @@ class KeyManager @Inject constructor(
         // a crash, whether it took them (it accepts a token only from the keys it holds).
         val signature = if (staged) signWith(PENDING_PRIVATE_SIGNING, payloadBytes) else sign(payloadBytes)
         val sigB64 = android.util.Base64.encodeToString(signature, android.util.Base64.NO_WRAP)
-        // With ML-DSA keys the relay requires the ML-DSA signature too: a failure
-        // throws here rather than sending a token it would only refuse. A rotation that kept
-        // the ML-DSA key has no staged one: the active one signs.
+        // The relay requires the ML-DSA signature too: no key (or a failure) throws here rather
+        // than sending a token it would only refuse. A rotation that kept the ML-DSA key has no
+        // staged one: the active one signs.
         val mlDsaKey = (if (staged) privateKey(PENDING_MLDSA_PRIVATE) else null) ?: getMlDsaPrivateKey()
-        val pqcSig = mlDsaKey?.let { mlDsaPrivKey ->
-            try {
-                "." + android.util.Base64.encodeToString(
-                    pqcProvider.sign(payloadBytes, mlDsaPrivKey), android.util.Base64.NO_WRAP)
-            } finally {
-                mlDsaPrivKey.fill(0)
-            }
-        } ?: ""
+            ?: throw IllegalStateException("No ML-DSA key: the relay requires an ML-DSA signed token")
+        val pqcSig = try {
+            "." + android.util.Base64.encodeToString(pqcProvider.sign(payloadBytes, mlDsaKey), android.util.Base64.NO_WRAP)
+        } finally {
+            mlDsaKey.fill(0)
+        }
         return "$payload.$sigB64$pqcSig"
     }
 

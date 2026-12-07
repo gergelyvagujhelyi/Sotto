@@ -82,7 +82,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.sotto.app.R
 import com.sotto.app.domain.model.DisplayNames
-import com.sotto.app.domain.model.KeyType
 import com.sotto.app.ui.components.AuroraBackground
 import com.sotto.app.ui.components.AuroraTextField
 import com.sotto.app.ui.components.GlassCard
@@ -140,8 +139,7 @@ fun OnboardingScreen(
         onScanInvite = onScanInvite,
         onRelayConfirm = viewModel::confirmRelay,
         onChooseAnotherRelay = viewModel::chooseAnotherRelay,
-        onPrivacyContinue = viewModel::advanceToKeySelection,
-        onKeySelected = viewModel::selectKeyType,
+        onPrivacyContinue = viewModel::advanceToNameEntry,
         onNameContinue = viewModel::submitName,
         onNameSkip = { viewModel.submitName(null) },
         onAllowNotifications = {
@@ -161,7 +159,6 @@ fun OnboardingContent(
     state: OnboardingState,
     onWelcomeContinue: () -> Unit,
     onPrivacyContinue: () -> Unit,
-    onKeySelected: (KeyType) -> Unit,
     onNameContinue: (String) -> Unit,
     onNameSkip: () -> Unit,
     onAllowNotifications: () -> Unit,
@@ -197,7 +194,6 @@ fun OnboardingContent(
                         onChooseAnother = onChooseAnotherRelay,
                     )
                     OnboardingState.PrivacyExplainer -> PrivacyStep(onPrivacyContinue)
-                    OnboardingState.KeySelection -> KeySelectionStep(onKeySelected)
                     OnboardingState.NameEntry -> NameStep(onNameContinue, onNameSkip)
                     OnboardingState.NotificationPermission -> NotificationStep(onAllowNotifications, onSkipNotifications)
                     // Keep the generating screen up while navigation takes over.
@@ -263,124 +259,6 @@ private fun PrivacyStep(onContinue: () -> Unit) {
     }
 }
 
-@Composable
-private fun KeySelectionStep(onSelected: (KeyType) -> Unit) {
-    // Saveable: the choice must survive rotation, or it silently reverts to hybrid.
-    var selected by rememberSaveable { mutableStateOf(KeyType.HYBRID_POST_QUANTUM) }
-
-    OnboardingPage(
-        step = 3,
-        hero = { HeroOrb(Icons.Rounded.Key, size = 104.dp) },
-        title = { PageTitle(stringResource(R.string.onboarding_keys_title)) },
-        subtitle = stringResource(R.string.onboarding_keys_subtitle),
-        primaryText = stringResource(R.string.common_continue),
-        onPrimary = { onSelected(selected) },
-    ) {
-        Column(
-            modifier = Modifier.selectableGroup(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            KeyOptionCard(
-                title = stringResource(R.string.onboarding_keys_pq_title),
-                algorithms = "ML-KEM-768 + X25519",
-                description = stringResource(R.string.onboarding_keys_pq_description),
-                tag = stringResource(R.string.onboarding_keys_recommended),
-                recommended = true,
-                isSelected = selected == KeyType.HYBRID_POST_QUANTUM,
-                onClick = { selected = KeyType.HYBRID_POST_QUANTUM },
-            )
-            KeyOptionCard(
-                title = stringResource(R.string.onboarding_keys_standard_title),
-                algorithms = "X25519 + Ed25519",
-                description = stringResource(R.string.onboarding_keys_standard_description),
-                tag = stringResource(R.string.onboarding_keys_legacy),
-                recommended = false,
-                isSelected = selected == KeyType.CLASSICAL,
-                onClick = { selected = KeyType.CLASSICAL },
-            )
-        }
-    }
-}
-
-@Composable
-private fun KeyOptionCard(
-    title: String,
-    algorithms: String,
-    description: String,
-    tag: String,
-    recommended: Boolean,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-) {
-    val aurora = Aurora.colors
-    val colors = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.large
-    val fill by animateColorAsState(
-        if (isSelected) colors.primary.copy(alpha = if (aurora.isDark) 0.12f else 0.08f) else aurora.glass,
-        label = "keyCardFill",
-    )
-    GlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .selectable(selected = isSelected, role = Role.RadioButton, onClick = onClick),
-        shape = shape,
-        fill = fill,
-        border = if (isSelected) {
-            BorderStroke(1.5.dp, Brush.linearGradient(aurora.brand))
-        } else {
-            BorderStroke(1.dp, aurora.glassBorder)
-        },
-    ) {
-        Row(verticalAlignment = Alignment.Top) {
-            SelectionDot(isSelected)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(title, style = MaterialTheme.typography.titleMedium)
-                    TagChip(tag, highlighted = recommended)
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(algorithms, style = MaterialTheme.typography.labelMedium, color = colors.primary)
-                Spacer(Modifier.height(6.dp))
-                Text(description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-/** Radio indicator: a gradient disc with a check when selected, a ring otherwise. */
-@Composable
-private fun SelectionDot(selected: Boolean) {
-    val aurora = Aurora.colors
-    Box(
-        modifier = Modifier
-            .padding(top = 1.dp)
-            .size(24.dp)
-            .clip(CircleShape)
-            .then(
-                if (selected) {
-                    Modifier.background(Brush.linearGradient(aurora.brand))
-                } else {
-                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), CircleShape)
-                },
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (selected) {
-            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-        }
-    }
-}
-
-/**
- * Where the account will live. First an invite link (opened, pasted, as a whole message too, or
- * scanned), which holds the relay and the code together, or the address of a relay that needs no
- * invite; then, once the relay answered, its host to confirm.
- */
 @Composable
 private fun RelayChoiceStep(
     state: OnboardingState.RelayChoice,
@@ -453,7 +331,7 @@ private fun StepError(message: UiText) {
 private fun NameStep(onContinue: (String) -> Unit, onSkip: () -> Unit) {
     var name by rememberSaveable { mutableStateOf("") }
     OnboardingPage(
-        step = 4,
+        step = 3,
         hero = { HeroOrb(Icons.Rounded.Badge) },
         title = { PageTitle(stringResource(R.string.onboarding_name_title)) },
         subtitle = stringResource(R.string.onboarding_name_subtitle),
@@ -480,7 +358,7 @@ private fun NameStep(onContinue: (String) -> Unit, onSkip: () -> Unit) {
 @Composable
 private fun NotificationStep(onAllow: () -> Unit, onSkip: () -> Unit) {
     OnboardingPage(
-        step = 5,
+        step = 4,
         hero = { HeroOrb(Icons.Rounded.Notifications) },
         title = { PageTitle(stringResource(R.string.onboarding_notifications_title)) },
         subtitle = stringResource(R.string.onboarding_notifications_subtitle),
@@ -571,7 +449,7 @@ private fun OnboardingPage(
             .padding(horizontal = 24.dp),
     ) {
         if (step != null) {
-            StepIndicator(step = step, total = 6, modifier = Modifier.padding(top = 16.dp))
+            StepIndicator(step = step, total = 5, modifier = Modifier.padding(top = 16.dp))
         }
         BoxWithConstraints(Modifier.weight(1f)) {
             Column(

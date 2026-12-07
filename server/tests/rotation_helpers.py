@@ -18,12 +18,17 @@ def endorse(
 ) -> dict:
     """Return ``body`` plus the rotation endorsement signed by the OLD keys.
 
-    New PQC keys fall back to the old ones when absent, mirroring the server.
+    Absent (None) new PQC keys are endorsed as the old ones, which lets tests send
+    a well-endorsed rotation without them (the relay refuses it: every rotation
+    brings both new PQC keys). The ML-DSA-65 endorsement is added when
+    ``mldsa_private`` is given (the relay always requires it).
     """
     new_pqc_enc = body.get("pqc_encapsulation_key")
     if new_pqc_enc is None:
         new_pqc_enc = old_pqc_enc_b64
-    new_pqc_sign = body.get("pqc_signing_key") or old_pqc_sign_b64
+    new_pqc_sign = body.get("pqc_signing_key")
+    if new_pqc_sign is None:
+        new_pqc_sign = old_pqc_sign_b64
 
     old_fp = compute_fingerprint(old_identity_b64, old_signing_b64, old_pqc_enc_b64, old_pqc_sign_b64)
     new_fp = compute_fingerprint(

@@ -15,7 +15,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import config
-from app.auth import key_lookup_auth, verify_auth_token
+from app.auth import (
+    _extract_mldsa_raw_pk,
+    _verify_mldsa_signature,
+    extract_mlkem_raw_pk,
+    key_lookup_auth,
+    verify_auth_token,
+)
 from app.database import get_db
 from app.models.db import AttachmentRecipient, DeliveryReceipt, Identity, Invite, PendingMessage, RateLimit, ReadReceipt, RetiredShareCode
 from app.services import invites
@@ -49,6 +55,10 @@ async def bootstrap_identity(
     of ALL public keys (see ``compute_fingerprint``). Clients recompute the
     fingerprint when resolving a share code, so the server cannot substitute keys.
 
+    Every account has both post-quantum keys (ML-KEM-768 encapsulation key,
+    ML-DSA-65 signing key) next to its X25519/Ed25519 keys: a sign-up without
+    them, or with keys of the wrong size, is refused (no classical-only accounts).
+
     On an invite-only relay (``INVITE_ONLY``) every account after its first one
     needs a member's one-time invite (``invite_code``), used up in this same
     transaction. Signing up again with the very same keys returns that account,
@@ -66,15 +76,8 @@ async def bootstrap_identity(
             base64.b64decode(value, validate=True)
         except Exception:
             raise HTTPException(status_code=400, detail=f"Invalid base64 in {field_name}")
-    for field_name, value in [
-        ("pqc_encapsulation_key", request.pqc_encapsulation_key),
-        ("pqc_signing_key", request.pqc_signing_key),
-    ]:
-        if value:
-            try:
-                base64.b64decode(value, validate=True)
-            except Exception:
-                raise HTTPException(status_code=400, detail=f"Invalid base64 in {field_name}")
+    _check_pqc_encapsulation_key(request.pqc_encapsulation_key)
+    _check_pqc_signing_key(request.pqc_signing_key)
 
     user_id = secrets.token_hex(8)  # 16 chars
     share_code = _derive_share_code(
@@ -236,9 +239,15 @@ async def rotate_keys(
 
     The caller must also endorse the new key set with the *current* keys
     (``rotation_signature`` / ``rotation_pqc_signature`` over
-    ``rotation_payload(user_id, old_fingerprint, new_fingerprint)``). The
-    endorsement is published with the key bundle; contacts accept the new
-    keys only if it verifies against the keys they already trust.
+    ``rotation_payload(user_id, old_fingerprint, new_fingerprint)``), both
+    always required. The endorsement is published with the key bundle;
+    contacts accept the new keys only if it verifies against the keys they
+    already trust.
+
+    A rotation renews the whole key set: it must bring a new ML-KEM-768 key and
+    a new ML-DSA-65 key (with its own proof of possession). Omitting either
+    (``None``) or clearing it (``""``) is refused, so an account never loses a
+    post-quantum key.
     """
     # Before any signature check: failed attempts count too.
     if not await rotation_limiter.allow(x_user_id):
@@ -260,23 +269,31 @@ async def rotate_keys(
         logging.getLogger(__name__).warning("Key proof validation error: %s", e)
         raise HTTPException(status_code=400, detail="New key proof-of-possession failed")
 
+    # Neither post-quantum key can be removed: an attacker who compromises
+    # Ed25519 could otherwise downgrade the account from hybrid PQC+Ed25519
+    # auth back to Ed25519-only, exactly what hybrid PQC auth is there to prevent.
+    if request.pqc_signing_key == "":
+        raise HTTPException(status_code=400, detail="Cannot clear PQC signing key")
+    if request.pqc_encapsulation_key == "":
+        raise HTTPException(status_code=400, detail="Cannot clear PQC encapsulation key")
+    # A rotation renews the whole key set: new classical keys with an old post-quantum key
+    # would mix key generations (the app always sends both new ones).
+    if request.pqc_signing_key is None or request.pqc_encapsulation_key is None:
+        raise HTTPException(status_code=400, detail="A key rotation must include new PQC keys")
+    _check_pqc_encapsulation_key(request.pqc_encapsulation_key)
+
     # Verify ML-DSA-65 proof-of-possession for the new PQC signing key.
-    # If a PQC key is provided, proof is REQUIRED — otherwise an attacker
-    # could inject an arbitrary key without proving possession.
-    if request.pqc_signing_key:
-        if not request.pqc_key_proof:
-            raise HTTPException(status_code=400, detail="pqc_key_proof required when rotating PQC signing key")
-        from app.auth import _extract_mldsa_raw_pk, _verify_mldsa_signature
-        try:
-            pqc_pub_bytes = base64.b64decode(request.pqc_signing_key, validate=True)
-            pqc_proof_sig = base64.b64decode(request.pqc_key_proof, validate=True)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid base64 in PQC key rotation")
-        raw_pk = _extract_mldsa_raw_pk(pqc_pub_bytes)
-        if raw_pk is None:
-            raise HTTPException(status_code=400, detail="Invalid ML-DSA-65 public key format")
-        if not _verify_mldsa_signature(raw_pk, request.pqc_signing_key.encode("utf-8"), pqc_proof_sig):
-            raise HTTPException(status_code=400, detail="PQC key proof-of-possession failed")
+    # REQUIRED — otherwise an attacker could inject an arbitrary key without
+    # proving possession.
+    raw_pk = _check_pqc_signing_key(request.pqc_signing_key)
+    if not request.pqc_key_proof:
+        raise HTTPException(status_code=400, detail="pqc_key_proof required when rotating PQC signing key")
+    try:
+        pqc_proof_sig = base64.b64decode(request.pqc_key_proof, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 in PQC key rotation")
+    if not _verify_mldsa_signature(raw_pk, request.pqc_signing_key.encode("utf-8"), pqc_proof_sig):
+        raise HTTPException(status_code=400, detail="PQC key proof-of-possession failed")
 
     result = await db.execute(
         select(Identity).where(Identity.user_id == x_user_id)
@@ -285,35 +302,23 @@ async def rotate_keys(
     if identity is None:
         raise HTTPException(status_code=404, detail="User not found")
 
-    # Prevent clearing an existing PQC signing key without a valid new one.
-    # An attacker who compromises Ed25519 could otherwise downgrade the user
-    # from hybrid PQC+Ed25519 auth back to Ed25519-only by sending an empty
-    # pqc_signing_key — exactly the scenario hybrid PQC auth is designed to prevent.
-    if identity.pqc_signing_key and not request.pqc_signing_key:
-        raise HTTPException(status_code=400, detail="Cannot clear PQC signing key once set")
+    # Every account has an ML-DSA-65 key (it signs in with it): the endorsement
+    # below needs it. One without can't sign in either; refuse rather than guess.
+    if not identity.pqc_signing_key:
+        raise HTTPException(status_code=400, detail="Account has no PQC signing key")
 
     # Contacts can't set up sessions without an identity key (bootstrap requires one too).
     if not request.public_identity_key:
         raise HTTPException(status_code=400, detail="public_identity_key is required")
 
-    # Validate key fields as well-formed Base64 (matching bootstrap validation)
-    for field_name, value in [
-        ("public_identity_key", request.public_identity_key),
-        ("pqc_encapsulation_key", request.pqc_encapsulation_key),
-    ]:
-        if not value:
-            continue
-        try:
-            base64.b64decode(value, validate=True)
-        except Exception:
-            raise HTTPException(status_code=400, detail=f"Invalid base64 in {field_name}")
+    # Validate as well-formed Base64 (matching bootstrap validation)
+    try:
+        base64.b64decode(request.public_identity_key, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 in public_identity_key")
 
-    new_pqc_encapsulation_key = (
-        request.pqc_encapsulation_key
-        if request.pqc_encapsulation_key is not None
-        else identity.pqc_encapsulation_key
-    )
-    new_pqc_signing_key = request.pqc_signing_key or identity.pqc_signing_key
+    new_pqc_encapsulation_key = request.pqc_encapsulation_key
+    new_pqc_signing_key = request.pqc_signing_key
 
     # Verify the endorsement of the new key set by the CURRENT keys. Clients
     # verify this themselves; checking it here makes a broken rotation fail
@@ -335,19 +340,18 @@ async def rotate_keys(
         old_ed_key.verify(endorsement_sig, payload)
     except Exception:
         raise HTTPException(status_code=400, detail="Rotation endorsement signature invalid")
-    if identity.pqc_signing_key:
-        from app.auth import _extract_mldsa_raw_pk, _verify_mldsa_signature
-        try:
-            endorsement_pqc_sig = base64.b64decode(request.rotation_pqc_signature, validate=True)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid base64 in rotation_pqc_signature")
-        old_raw_pk = _extract_mldsa_raw_pk(base64.b64decode(identity.pqc_signing_key))
-        if (
-            not endorsement_pqc_sig
-            or old_raw_pk is None
-            or not _verify_mldsa_signature(old_raw_pk, payload, endorsement_pqc_sig)
-        ):
-            raise HTTPException(status_code=400, detail="Rotation ML-DSA endorsement invalid")
+    # The ML-DSA-65 endorsement is always required (every account has the key).
+    try:
+        endorsement_pqc_sig = base64.b64decode(request.rotation_pqc_signature, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 in rotation_pqc_signature")
+    old_raw_pk = _extract_mldsa_raw_pk(base64.b64decode(identity.pqc_signing_key))
+    if (
+        not endorsement_pqc_sig
+        or old_raw_pk is None
+        or not _verify_mldsa_signature(old_raw_pk, payload, endorsement_pqc_sig)
+    ):
+        raise HTTPException(status_code=400, detail="Rotation ML-DSA endorsement invalid")
 
     identity.public_signing_key = request.public_signing_key
     identity.public_identity_key = request.public_identity_key
@@ -397,6 +401,29 @@ def _lp(data: bytes) -> bytes:
     return len(data).to_bytes(4, "big") + data
 
 
+def _decode_pqc_key(field_name: str, value: str) -> bytes:
+    if not value:
+        raise HTTPException(status_code=400, detail=f"{field_name} is required")
+    try:
+        return base64.b64decode(value, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 in {field_name}")
+
+
+def _check_pqc_encapsulation_key(value: str) -> None:
+    """400 unless [value] is an ML-KEM-768 encapsulation key (raw 1184 bytes or SPKI)."""
+    if extract_mlkem_raw_pk(_decode_pqc_key("pqc_encapsulation_key", value)) is None:
+        raise HTTPException(status_code=400, detail="pqc_encapsulation_key is not an ML-KEM-768 public key")
+
+
+def _check_pqc_signing_key(value: str) -> bytes:
+    """The raw key; 400 unless [value] is an ML-DSA-65 public key (raw 1952 bytes or SPKI)."""
+    raw_pk = _extract_mldsa_raw_pk(_decode_pqc_key("pqc_signing_key", value))
+    if raw_pk is None:
+        raise HTTPException(status_code=400, detail="pqc_signing_key is not an ML-DSA-65 public key")
+    return raw_pk
+
+
 def _same_keys(identity: Identity, request: BootstrapRequest) -> bool:
     return (
         identity.public_signing_key == request.public_signing_key
@@ -416,7 +443,8 @@ def compute_fingerprint(
 
     Must match the client's ``KeyFingerprint.compute``:
     ``SHA-256(domain || LP(identity) || LP(signing) || LP(pqc_enc) || LP(pqc_sign))``
-    where LP is a 4-byte big-endian length prefix and empty keys are zero-length.
+    where LP is a 4-byte big-endian length prefix (an empty key, which no account
+    has any more, would be zero-length).
     Raises ``ValueError`` on malformed base64.
     """
     h = hashlib.sha256(FINGERPRINT_DOMAIN)

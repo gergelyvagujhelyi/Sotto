@@ -5,7 +5,7 @@ import base64
 import pytest
 from httpx import AsyncClient
 
-from tests.auth_helpers import generate_ed25519_keypair, make_auth_header
+from tests.auth_helpers import FAKE_KEM_CIPHERTEXT, FAKE_PQC_SIGNATURE, pqc_bootstrap_fields, generate_ed25519_keypair, make_auth_header
 
 
 async def _bootstrap_user(client: AsyncClient, label: str) -> dict:
@@ -15,7 +15,7 @@ async def _bootstrap_user(client: AsyncClient, label: str) -> dict:
         json={
             "public_signing_key": pub_key_b64,
             "public_identity_key": base64.b64encode(f"id_{label}_padding!".encode()).decode(),
-            "pqc_encapsulation_key": "",
+            **pqc_bootstrap_fields(private_key),
         },
     )
     data = resp.json()
@@ -54,7 +54,7 @@ async def test_relay_signal_requires_auth(client: AsyncClient):
             "recipient_id": "someone",
             "signal_type": "call_offer",
             "call_id": "abc",
-            "encrypted_payload": "data",
+            "pqc_signature": FAKE_PQC_SIGNATURE, "kem_ciphertext": FAKE_KEM_CIPHERTEXT, "encrypted_payload": "data",
         },
     )
     assert resp.status_code == 422
@@ -72,7 +72,7 @@ async def test_relay_signal_to_offline_user(client: AsyncClient):
             "recipient_id": bob["user_id"],
             "signal_type": "call_offer",
             "call_id": "call123",
-            "encrypted_payload": "encrypted_sdp",
+            "pqc_signature": FAKE_PQC_SIGNATURE, "kem_ciphertext": FAKE_KEM_CIPHERTEXT, "encrypted_payload": "encrypted_sdp",
         },
         headers=_auth(alice),
     )
@@ -90,7 +90,7 @@ async def test_rest_call_offers_are_limited(client: AsyncClient):
 
     def offer(i: int) -> dict:
         return {"recipient_id": bob["user_id"], "signal_type": "call_offer",
-                "call_id": f"c{i}", "encrypted_payload": "sdp"}
+                "call_id": f"c{i}", "pqc_signature": FAKE_PQC_SIGNATURE, "kem_ciphertext": FAKE_KEM_CIPHERTEXT, "encrypted_payload": "sdp"}
 
     for i in range(MAX_CALL_OFFERS_PER_MINUTE):
         assert (await client.post("/v1/calls/signal", json=offer(i), headers=_auth(alice))).status_code == 200
@@ -116,7 +116,7 @@ async def test_signals_to_unknown_recipients_are_not_buffered(client: AsyncClien
     alice = await _bootstrap_user(client, "alice")
     resp = await client.post("/v1/calls/signal", headers=_auth(alice), json={
         "recipient_id": "0123456789abcdef", "signal_type": "call_ringing",
-        "call_id": "c1", "encrypted_payload": "x" * 1000,
+        "call_id": "c1", "pqc_signature": FAKE_PQC_SIGNATURE, "encrypted_payload": "x" * 1000,
     })
     assert resp.status_code == 200
     assert resp.json()["delivered"] is False
@@ -136,13 +136,13 @@ async def test_one_sender_cannot_fill_the_signal_buffer(client: AsyncClient):
     for i in range(60):
         await client.post("/v1/calls/signal", headers=_auth(attacker), json={
             "recipient_id": victims[i % 10]["user_id"], "signal_type": "call_ringing",
-            "call_id": f"x{i}", "encrypted_payload": "A" * 60000,
+            "call_id": f"x{i}", "pqc_signature": FAKE_PQC_SIGNATURE, "encrypted_payload": "A" * 60000,
         })
     assert ws_manager._pending_signal_bytes <= wsm._MAX_PENDING_SIGNAL_BYTES_PER_SENDER
 
     resp = await client.post("/v1/calls/signal", headers=_auth(caller), json={
         "recipient_id": callee["user_id"], "signal_type": "call_offer",
-        "call_id": "real", "encrypted_payload": "B" * 10000,
+        "call_id": "real", "pqc_signature": FAKE_PQC_SIGNATURE, "kem_ciphertext": FAKE_KEM_CIPHERTEXT, "encrypted_payload": "B" * 10000,
     })
     assert resp.status_code == 200
     assert callee["user_id"] in ws_manager._pending_call_signals
@@ -159,7 +159,7 @@ async def test_signal_rate_limit_is_shared_by_rest_and_websocket(client: AsyncCl
         assert await call_rate_limiter.allow_call_signal(alice["user_id"])
     resp = await client.post("/v1/calls/signal", headers=_auth(alice), json={
         "recipient_id": bob["user_id"], "signal_type": "call_ringing",
-        "call_id": "c1", "encrypted_payload": "",
+        "call_id": "c1", "pqc_signature": FAKE_PQC_SIGNATURE, "encrypted_payload": "",
     })
     assert resp.status_code == 429
     _clear_signal_buffer()
@@ -212,7 +212,7 @@ async def test_ice_restart_is_buffered_for_an_offline_peer_and_never_pushed(clie
 
     resp = await client.post("/v1/calls/signal", headers=_auth(alice), json={
         "recipient_id": bob["user_id"], "signal_type": "call_ice_restart",
-        "call_id": "c1", "encrypted_payload": "restart",
+        "call_id": "c1", "pqc_signature": FAKE_PQC_SIGNATURE, "encrypted_payload": "restart",
     })
     assert resp.status_code == 200
     assert resp.json()["delivered"] is False
@@ -243,7 +243,7 @@ async def test_call_verify_is_forwarded_and_never_pushed(client: AsyncClient, mo
 
     resp = await client.post("/v1/calls/signal", headers=_auth(alice), json={
         "recipient_id": bob["user_id"], "signal_type": "call_verify",
-        "call_id": "c1", "encrypted_payload": "commit",
+        "call_id": "c1", "pqc_signature": FAKE_PQC_SIGNATURE, "encrypted_payload": "commit",
     })
     assert resp.status_code == 200
     buffered = [json.loads(p)["type"] for _, p in ws_manager._pending_call_signals[bob["user_id"]]]
@@ -269,7 +269,7 @@ async def test_a_call_offer_wakes_an_offline_phone_with_a_call_push(client: Asyn
 
     resp = await client.post("/v1/calls/signal", headers=_auth(alice), json={
         "recipient_id": bob["user_id"], "signal_type": "call_offer",
-        "call_id": "c-offer", "encrypted_payload": "offer",
+        "call_id": "c-offer", "pqc_signature": FAKE_PQC_SIGNATURE, "kem_ciphertext": FAKE_KEM_CIPHERTEXT, "encrypted_payload": "offer",
     })
     assert resp.status_code == 200
     assert resp.json()["delivered"] is False
@@ -288,7 +288,60 @@ async def test_ice_restarts_count_toward_the_signal_limit_not_the_offer_limit(cl
     for i in range(call_rate_limiter.MAX_CALL_OFFERS_PER_MINUTE + 2):
         resp = await client.post("/v1/calls/signal", headers=_auth(alice), json={
             "recipient_id": bob["user_id"], "signal_type": "call_ice_restart",
-            "call_id": "c1", "encrypted_payload": f"r{i}",
+            "call_id": "c1", "pqc_signature": FAKE_PQC_SIGNATURE, "encrypted_payload": f"r{i}",
         })
         assert resp.status_code == 200
+    _clear_signal_buffer()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("signal_type", ["call_offer", "call_answer", "call_ice_candidate", "call_hangup"])
+async def test_signal_without_pqc_signature_is_refused(client: AsyncClient, signal_type: str):
+    """Every call signal carries an ML-DSA-65 signature: the relay refuses one without."""
+    _clear_signal_buffer()
+    alice = await _bootstrap_user(client, "nopqc_alice")
+    bob = await _bootstrap_user(client, "nopqc_bob")
+    body = {
+        "recipient_id": bob["user_id"], "signal_type": signal_type, "call_id": "c1",
+        "encrypted_payload": "x", "kem_ciphertext": FAKE_KEM_CIPHERTEXT,
+    }
+    assert (await client.post("/v1/calls/signal", headers=_auth(alice), json=body)).status_code == 422
+    body["pqc_signature"] = ""
+    assert (await client.post("/v1/calls/signal", headers=_auth(alice), json=body)).status_code == 422
+    from app.services.websocket_manager import ws_manager
+    assert bob["user_id"] not in ws_manager._pending_call_signals
+
+
+@pytest.mark.asyncio
+async def test_call_offer_without_kem_ciphertext_is_refused(client: AsyncClient, monkeypatch):
+    """Every call is post-quantum: an offer without its ML-KEM-768 ciphertext is refused,
+    before it counts against the offer limit or wakes anyone."""
+    import app.routers.calling as calling
+
+    pushed = []
+
+    async def fake_push(**kwargs):
+        pushed.append(kwargs)
+
+    monkeypatch.setattr(calling, "send_push_notification", fake_push)
+    _clear_signal_buffer()
+    alice = await _bootstrap_user(client, "nokem_alice")
+    bob = await _bootstrap_user(client, "nokem_bob")
+    await client.post("/v1/push/register", json={"token": "bob-token"}, headers=_auth(bob))
+    body = {
+        "recipient_id": bob["user_id"], "signal_type": "call_offer", "call_id": "c1",
+        "encrypted_payload": "offer", "pqc_signature": FAKE_PQC_SIGNATURE,
+    }
+    resp = await client.post("/v1/calls/signal", headers=_auth(alice), json=body)
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "kem_ciphertext is required on a call offer"
+    resp = await client.post("/v1/calls/signal", headers=_auth(alice), json=dict(body, kem_ciphertext=""))
+    assert resp.status_code == 400
+    assert pushed == []
+    from app.services.websocket_manager import ws_manager
+    assert bob["user_id"] not in ws_manager._pending_call_signals
+
+    # Other signals need none.
+    ringing = dict(body, signal_type="call_ringing")
+    assert (await client.post("/v1/calls/signal", headers=_auth(alice), json=ringing)).status_code == 200
     _clear_signal_buffer()

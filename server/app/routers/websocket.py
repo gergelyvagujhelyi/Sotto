@@ -113,9 +113,10 @@ async def websocket_endpoint(
 
         token = msg["token"]
 
-        # Verify signed auth token against stored public key
+        # Verify signed auth token against stored public keys: both the Ed25519
+        # and the ML-DSA-65 signature, always (four parts).
         parts = token.split(".")
-        if len(parts) < 3 or len(parts) > 4:
+        if len(parts) != 4:
             await websocket.send_text(
                 json.dumps({"type": "error", "message": "Authentication failed"})
             )

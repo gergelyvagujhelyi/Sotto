@@ -103,7 +103,7 @@ class GroupKeys @Inject constructor(
     }
 }
 
-/** Signs as this account and checks signatures (ADR-15: Ed25519, plus ML-DSA-65 when there's a key). */
+/** Signs as this account and checks signatures (ADR-15: Ed25519 and ML-DSA-65, both required). */
 @Singleton
 class AccountGroupSignatures @Inject constructor(
     private val keyManager: com.sotto.app.crypto.KeyManager,
@@ -112,7 +112,7 @@ class AccountGroupSignatures @Inject constructor(
 ) : GroupSignatures {
     override fun sign(data: ByteArray): Pair<String, String> {
         val ed = Base64.getEncoder().encodeToString(keyManager.sign(data))
-        val mlDsaKey = keyManager.getMlDsaPrivateKey() ?: return ed to ""
+        val mlDsaKey = keyManager.getMlDsaPrivateKey() ?: throw IllegalStateException("No ML-DSA key: can't sign")
         return try {
             ed to Base64.getEncoder().encodeToString(pqcProvider.sign(data, mlDsaKey))
         } finally {
@@ -127,9 +127,8 @@ class AccountGroupSignatures @Inject constructor(
             return false
         }
         if (!runCatching { classical.verify(data, ed, keys.ed25519) }.getOrDefault(false)) return false
-        if (keys.mlDsa.isEmpty()) return true
-        // A post-quantum account must sign with ML-DSA too: dropping it would be a downgrade.
-        if (pqcSignature.isEmpty()) return false
+        // ML-DSA is required: there are no classical-only accounts, and dropping it would be a downgrade.
+        if (keys.mlDsa.isEmpty() || pqcSignature.isEmpty()) return false
         val pq = try {
             Base64.getDecoder().decode(pqcSignature)
         } catch (_: IllegalArgumentException) {

@@ -464,15 +464,19 @@ class CallManager @Inject constructor(
                     logWarn("Call signal signature verification failed for ${signal.senderId.take(8)}")
                     return@launch
                 }
-                // ML-DSA-65 post-quantum signature verification.
-                // If the contact has a PQC signing key, the signature is REQUIRED —
-                // allowing it to be omitted would let an attacker who breaks Ed25519
-                // bypass the hybrid auth model (same enforcement as MessageRepositoryImpl).
-                if (contact.pqcSigningKey.isNotEmpty() && signal.pqcSignature.isEmpty()) {
-                    logWarn("ML-DSA signature missing from PQC-capable sender ${signal.senderId.take(8)}")
+                // ML-DSA-65 post-quantum signature verification: REQUIRED, as for messages
+                // (MessageRepositoryImpl). Allowing it to be omitted would let an attacker who
+                // breaks Ed25519 bypass the hybrid auth model. A legacy contact stored without its
+                // ML-DSA key gets it from a matching bundle first (ContactKeyVerifier).
+                if (contact.pqcSigningKey.isEmpty() && !needsPersist) {
+                    val known = keyVerifier.check(signal.senderId) as? com.sotto.app.crypto.KeyCheck.Known
+                    if (known != null) contact = known.contact
+                }
+                if (contact.pqcSigningKey.isEmpty() || signal.pqcSignature.isEmpty()) {
+                    logWarn("Rejecting call signal from ${signal.senderId.take(8)} without ML-DSA")
                     return@launch
                 }
-                if (signal.pqcSignature.isNotEmpty() && contact.pqcSigningKey.isNotEmpty()) {
+                run {
                     try {
                         val pqcSig = Base64.decode(signal.pqcSignature, Base64.NO_WRAP)
                         val pqcValid = pqcProvider.verify(sigPayload, pqcSig, contact.pqcSigningKey)
@@ -2124,19 +2128,20 @@ class CallManager @Inject constructor(
             lengthPrefixed(encrypted.toByteArray(Charsets.UTF_8)) +
             lengthPrefixed(kemCt.toByteArray(Charsets.UTF_8))
         val signature = Base64.encodeToString(keyManager.sign(sigPayload), Base64.NO_WRAP)
-        // ML-DSA-65 post-quantum signature (if local keys are available)
+        // ML-DSA-65 post-quantum signature: required. Without it the other phone drops the
+        // signal, so it isn't sent at all (a failed send, which the caller handles).
         val pqcSig = try {
             val mlDsaPrivKey = keyManager.getMlDsaPrivateKey()
-            if (mlDsaPrivKey != null) {
-                try {
-                    Base64.encodeToString(pqcProvider.sign(sigPayload, mlDsaPrivKey), Base64.NO_WRAP)
-                } finally {
-                    mlDsaPrivKey.fill(0)
-                }
-            } else ""
+                ?: throw IllegalStateException("no ML-DSA key")
+            try {
+                Base64.encodeToString(pqcProvider.sign(sigPayload, mlDsaPrivKey), Base64.NO_WRAP)
+            } finally {
+                mlDsaPrivKey.fill(0)
+            }
         } catch (e: Exception) {
-            logWarn("ML-DSA signing failed, sending without PQC signature: ${e.message}")
-            ""
+            if (e is CancellationException) throw e
+            logWarn("ML-DSA signing failed, not sending $signalType: ${e.message}")
+            return null
         }
         val request = CallSignalRequest(
             recipientId = peerId,

@@ -77,6 +77,7 @@ class DirectFileTransferTest {
     private val contact = ContactEntity(
         userId = "peer", displayName = "Astrid",
         publicIdentityKey = ByteArray(32) { 1 }, publicSigningKey = ByteArray(32) { 2 },
+        pqcSigningKey = ByteArray(1952) { 3 },
         verified = true,
     )
     private val storeId = "0123456789abcdef0123456789abcdef"
@@ -122,6 +123,10 @@ class DirectFileTransferTest {
         coEvery { contactDao.getByUserId("peer") } returns contact
         coEvery { cryptoEngine.hasSendableSession(any()) } returns true
         coEvery { cryptoEngine.verify(any(), any(), any()) } returns true
+        // Both signatures are required, on what this phone sends and what it receives.
+        every { pqcProvider.verify(any(), any(), any()) } returns true
+        every { pqcProvider.sign(any(), any()) } returns ByteArray(16) { 5 }
+        every { keyManager.getMlDsaPrivateKey() } answers { ByteArray(32) { 7 } }
         coEvery { cryptoEngine.sessionInfo(any()) } returns null
         coEvery { cryptoEngine.encrypt(any(), any()) } answers {
             sent += String(secondArg<ByteArray>())
@@ -141,7 +146,7 @@ class DirectFileTransferTest {
         }
 
         coEvery { apiService.fetchPendingMessages() } answers { takeInbox() }
-        coEvery { cryptoEngine.decrypt(any(), any(), any()) } answers {
+        coEvery { cryptoEngine.decrypt(any(), any()) } answers {
             plaintexts.getValue(String(secondArg<EncryptedEnvelope>().ciphertext)).toByteArray()
         }
         coEvery { apiService.getIceServers() } returns IceServersResponse(listOf(IceServerDto("stun:stun.example:3478")))

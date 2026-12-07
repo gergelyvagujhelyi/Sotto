@@ -11,16 +11,12 @@ import time
 
 import pytest
 
-from tests.auth_helpers import generate_ed25519_keypair
-from tests.auth_helpers import fresh_ts_ms
+from tests.auth_helpers import pqc_bootstrap_fields, generate_ed25519_keypair, make_classical_token, make_token
 
 
 def _make_token(private_key, user_id: str) -> str:
-    ts = str(fresh_ts_ms())
-    payload = f"{user_id}.{ts}"
-    sig = private_key.sign(payload.encode("utf-8"))
-    sig_b64 = base64.b64encode(sig).decode()
-    return f"{payload}.{sig_b64}"
+    """A dual-signed (Ed25519 + ML-DSA-65) token."""
+    return make_token(private_key, user_id)
 
 
 def _bootstrap_user_sync(tc, label: str) -> dict:
@@ -31,7 +27,7 @@ def _bootstrap_user_sync(tc, label: str) -> dict:
         json={
             "public_signing_key": pub_key_b64,
             "public_identity_key": base64.b64encode(f"id_{label}_padding!".encode()).decode(),
-            "pqc_encapsulation_key": "",
+            **pqc_bootstrap_fields(private_key),
         },
     )
     data = resp.json()
@@ -112,6 +108,21 @@ def test_ws_auth_wrong_key():
             ws.send_text(json.dumps({"type": "auth", "token": token}))
             resp = json.loads(ws.receive_text())
             assert resp["type"] == "error"
+
+
+def test_ws_auth_refuses_a_three_part_token():
+    """An Ed25519-only token (no ML-DSA-65 part) is refused on the socket too."""
+    from starlette.testclient import TestClient
+    from app.main import app
+
+    with TestClient(app) as tc:
+        user = _bootstrap_user_sync(tc, "ws_classical")
+        token = make_classical_token(user["private_key"], user["user_id"])
+
+        with tc.websocket_connect("/v1/ws") as ws:
+            ws.send_text(json.dumps({"type": "auth", "token": token}))
+            resp = json.loads(ws.receive_text())
+            assert resp == {"type": "error", "message": "Authentication failed"}
 
 
 def test_ws_auth_ok_names_the_relay_version_and_whether_its_app_is_out():

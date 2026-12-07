@@ -2,19 +2,21 @@ package com.sotto.app.domain.repository
 
 import com.sotto.app.domain.model.Contact
 import com.sotto.app.domain.model.Identity
-import com.sotto.app.domain.model.KeyType
 import kotlinx.coroutines.flow.Flow
 
 interface IdentityRepository {
-    /** [inviteCode]: a member's one-time invite, for a relay that takes new people only by invite. */
-    suspend fun getOrCreateIdentity(keyType: KeyType = KeyType.CLASSICAL, inviteCode: String = ""): Identity
+    /**
+     * The account, made if there's none yet, always with post-quantum keys (ML-KEM-768 and
+     * ML-DSA-65) beside X25519 and Ed25519. [inviteCode]: a member's one-time invite, for a relay
+     * that takes new people only by invite.
+     */
+    suspend fun getOrCreateIdentity(inviteCode: String = ""): Identity
     suspend fun hasIdentity(): Boolean
     suspend fun getIdentity(): Identity?
     suspend fun addContact(shareCode: String): Contact
     fun getContacts(): Flow<List<Contact>>
     suspend fun getContact(userId: String): Contact?
     suspend fun rotateIdentityKeys()
-    suspend fun fetchKeyBundle(userId: String): Contact?
     fun isPqcSession(peerId: String): Boolean
     fun observePqcSession(peerId: String): Flow<Boolean>
     fun observeContact(userId: String): Flow<Contact?>

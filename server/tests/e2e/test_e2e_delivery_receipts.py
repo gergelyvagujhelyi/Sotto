@@ -6,6 +6,7 @@ import pytest
 from httpx import AsyncClient
 
 from tests.e2e.conftest import User, bootstrap_user
+from tests.auth_helpers import FAKE_PQC_SIGNATURE
 
 
 async def send(client: AsyncClient, sender: User, recipient: User, client_message_id: str) -> str:
@@ -14,7 +15,7 @@ async def send(client: AsyncClient, sender: User, recipient: User, client_messag
         json={
             "recipient_id": recipient.user_id,
             "encrypted_body": base64.b64encode(b"ciphertext").decode(),
-            "nonce": base64.b64encode(b"nonce_12bytes").decode(),
+            "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": base64.b64encode(b"nonce_12bytes").decode(),
             "signature": base64.b64encode(b"sig").decode(),
             "client_message_id": client_message_id,
         },

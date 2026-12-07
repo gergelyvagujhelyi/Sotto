@@ -9,10 +9,11 @@ from app import config
 from app.models.db import RateLimit
 from app.services import rate_limiter
 from tests.test_messages import _auth, _bootstrap_user
+from tests.auth_helpers import FAKE_PQC_SIGNATURE
 
 
 def _send(to: dict, n: int = 0) -> dict:
-    return {"recipient_id": to["user_id"], "encrypted_body": f"x{n}", "nonce": "n"}
+    return {"recipient_id": to["user_id"], "encrypted_body": f"x{n}", "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "n"}
 
 
 @pytest.fixture

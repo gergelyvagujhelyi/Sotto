@@ -114,7 +114,6 @@ class RatchetSessionManager @Inject constructor(
     override suspend fun decrypt(
         peer: PeerKeys,
         envelope: EncryptedEnvelope,
-        requirePqc: Boolean,
     ): ByteArray = mutex.withLock {
         val headerBytes = envelope.nonce
         val header = try {
@@ -130,13 +129,15 @@ class RatchetSessionManager @Inject constructor(
         if (init != null) {
             val known = record.findByTag(init.sessionTag)
             if (known != null) {
+                if (!known.pqcEstablished) throw SecurityException("A session without ML-KEM is no longer accepted")
                 return@withLock decryptInto(peer.userId, record, known, header, envelope.ciphertext, headerBytes)
             }
             if (init.sessionTag in record.seenTags) {
                 throw DuplicateMessageException("Replayed init for an expired session")
             }
-            if (requirePqc && init.kemCiphertext == null) {
-                throw SecurityException("Peer is post-quantum capable but started a classical-only session")
+            if (init.kemCiphertext == null) {
+                // Every session has ML-KEM: one started without it is refused, whoever sent it.
+                throw SecurityException("A session without ML-KEM is refused")
             }
 
             val candidate = createResponderSession(peer, init)
@@ -168,7 +169,8 @@ class RatchetSessionManager @Inject constructor(
         var duplicate: DuplicateMessageException? = null
         // Why each session failed (they can differ: wrong chain in one, a bad tag in another).
         val errors = mutableListOf<Exception>()
-        for (state in record.all()) {
+        // Only sessions with ML-KEM: one from before it was required no longer counts.
+        for (state in record.all().filter { it.pqcEstablished }) {
             try {
                 return@withLock decryptInto(peer.userId, record, state, header, envelope.ciphertext, headerBytes)
             } catch (e: DuplicateMessageException) {
@@ -219,7 +221,7 @@ class RatchetSessionManager @Inject constructor(
     override suspend fun hasSendableSession(peer: PeerKeys): Boolean = mutex.withLock {
         val record = loadRecord(peer.userId) ?: return@withLock false
         record.remoteIdentityKey.contentEquals(peer.publicIdentityKey) &&
-            record.current?.sendingChainKey != null
+            record.current?.sendingChainKey != null && record.current?.pqcEstablished == true
     }
 
     override suspend fun sign(data: ByteArray): ByteArray = keyManager.sign(data)
@@ -232,9 +234,12 @@ class RatchetSessionManager @Inject constructor(
 
     // ── Session construction ─────────────────────────────────────────
 
-    /** Current session if it can send, otherwise a newly created initiator session. */
+    /**
+     * Current session if it can send and has ML-KEM, otherwise a newly created initiator session
+     * (always with ML-KEM).
+     */
     private fun sendableSession(peer: PeerKeys, record: SessionRecord): RatchetState {
-        record.current?.takeIf { it.sendingChainKey != null }?.let { return it }
+        record.current?.takeIf { it.sendingChainKey != null && it.pqcEstablished }?.let { return it }
         val state = createInitiatorSession(peer)
         record.archiveCurrent()
         record.current = state
@@ -244,15 +249,13 @@ class RatchetSessionManager @Inject constructor(
     }
 
     private fun createInitiatorSession(peer: PeerKeys): RatchetState = keyManager.withIdentityKeyPair { local ->
-        var kemSecret = ByteArray(0)
-        var kemCiphertext: ByteArray? = null
-        if (peer.pqcEncapsulationKey.isNotEmpty()) {
-            // If the peer advertises PQC, encapsulation MUST succeed — falling back
-            // to classical would be a silent downgrade.
-            val enc = pqcProvider.encapsulate(peer.pqcEncapsulationKey)
-            kemSecret = enc.sharedSecret
-            kemCiphertext = enc.ciphertext
+        // Every session has ML-KEM: no peer key, no session (there is no classical-only one).
+        if (peer.pqcEncapsulationKey.isEmpty()) {
+            throw SecurityException("No ML-KEM key for ${peer.userId.take(8)}: a session needs one")
         }
+        val enc = pqcProvider.encapsulate(peer.pqcEncapsulationKey)
+        val kemSecret = enc.sharedSecret
+        val kemCiphertext: ByteArray? = enc.ciphertext
         val pqc = kemSecret.isNotEmpty()
 
         val sk = deriveSessionSecret(
@@ -274,21 +277,18 @@ class RatchetSessionManager @Inject constructor(
     } ?: throw IllegalStateException("No local identity")
 
     private fun createResponderSession(peer: PeerKeys, init: SessionInit): RatchetState = keyManager.withIdentityKeyPair { local ->
-        var kemSecret = ByteArray(0)
-        val kemCt = init.kemCiphertext
-        if (kemCt != null) {
-            val ct = try {
-                Base64.getDecoder().decode(kemCt)
-            } catch (e: IllegalArgumentException) {
-                throw SecurityException("Invalid KEM ciphertext encoding", e)
-            }
-            val dk = keyManager.getPqcDecapsulationKey()
-                ?: throw IllegalStateException("Received KEM ciphertext but no local decapsulation key")
-            try {
-                kemSecret = pqcProvider.decapsulate(ct, dk)
-            } finally {
-                dk.fill(0)
-            }
+        val kemCt = init.kemCiphertext ?: throw SecurityException("A session without ML-KEM is refused")
+        val ct = try {
+            Base64.getDecoder().decode(kemCt)
+        } catch (e: IllegalArgumentException) {
+            throw SecurityException("Invalid KEM ciphertext encoding", e)
+        }
+        val dk = keyManager.getPqcDecapsulationKey()
+            ?: throw IllegalStateException("Received KEM ciphertext but no local decapsulation key")
+        val kemSecret = try {
+            pqcProvider.decapsulate(ct, dk)
+        } finally {
+            dk.fill(0)
         }
         val pqc = kemSecret.isNotEmpty()
 
