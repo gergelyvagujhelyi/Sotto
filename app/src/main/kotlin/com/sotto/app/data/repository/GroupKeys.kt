@@ -86,8 +86,8 @@ class GroupKeys @Inject constructor(
             // Saved without its ML-DSA key, which every signature check now needs: the verifier
             // fills it in from a bundle that matches the keys we trust (else the check fails).
             // Once a minute at most: a backlog of group messages would ask the relay for each.
-            mlDsaLookups[userId] = System.currentTimeMillis()
-            keyVerifier.check(userId)
+            // An answer counts for a minute; no answer (the relay unreachable) is tried next time.
+            if (keyVerifier.check(userId) !is KeyCheck.Unavailable) mlDsaLookups[userId] = System.currentTimeMillis()
             contact = contactDao.getByUserId(userId) ?: return null
         }
         return SigningKeys(contact.publicSigningKey, contact.pqcSigningKey)

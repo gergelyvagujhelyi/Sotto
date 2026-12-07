@@ -485,9 +485,13 @@ class CallManager @Inject constructor(
                         if (contact.pqcSigningKey.isEmpty() &&
                             (lastLookup == null || System.currentTimeMillis() - lastLookup > ML_DSA_LOOKUP_GAP_MS)
                         ) {
-                            val known = keyVerifier.check(signal.senderId) as? com.sotto.app.crypto.KeyCheck.Known
-                            if (known != null) contact = known.contact
-                            mlDsaLookups[signal.senderId] = System.currentTimeMillis()
+                            val result = keyVerifier.check(signal.senderId)
+                            if (result is com.sotto.app.crypto.KeyCheck.Known) contact = result.contact
+                            // An answer counts for a minute; no answer (the relay unreachable) is
+                            // tried again with the next signal.
+                            if (result !is com.sotto.app.crypto.KeyCheck.Unavailable) {
+                                mlDsaLookups[signal.senderId] = System.currentTimeMillis()
+                            }
                         }
                     } finally {
                         lookupLock.unlock()

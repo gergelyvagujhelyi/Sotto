@@ -141,8 +141,10 @@ class ContactKeyVerifier @Inject constructor(
                 // Legacy contact (no fingerprint, or no ML-DSA key stored): backfill them now that
                 // the keys we already trusted are confirmed to be part of this bundle. ML-DSA
                 // signatures are required, so a contact without the key couldn't be verified.
+                // Only those two columns: a whole-row upsert could undo a change made meanwhile
+                // (a new name, a verification) by the sync or the UI.
+                contactDao.backfillKeys(contact.userId, keys.fingerprintHex, keys.pqcSigningKey)
                 contact.copy(keyFingerprint = keys.fingerprintHex, pqcSigningKey = keys.pqcSigningKey)
-                    .also { contactDao.upsert(it) }
             } else contact
             return KeyCheck.Known(keys, updated, rotated = false)
         }

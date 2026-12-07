@@ -44,12 +44,13 @@ class MlDsaBackfillTest {
         coEvery { contacts.getAllWithKeys() } returns listOf(legacy, complete)
         coEvery { contacts.getByUserId("old") } returns legacy
         coEvery { api.fetchKeyBundle("old", any()) } returns bundle("old")
-        val saved = slot<ContactEntity>()
-        coEvery { contacts.upsert(capture(saved)) } returns Unit
+        val saved = slot<ByteArray>()
+        coEvery { contacts.backfillKeys("old", fingerprint, capture(saved)) } returns Unit
 
         assertEquals(0, verifier.backfillMissingMlDsaKeys())
 
-        assertArrayEquals(mlDsa, saved.captured.pqcSigningKey)
+        assertArrayEquals(mlDsa, saved.captured)
+        coVerify(exactly = 0) { contacts.upsert(any()) } // only the two columns, never the whole row
         coVerify(exactly = 0) { api.fetchKeyBundle("new", any()) }
     }
 
@@ -65,5 +66,6 @@ class MlDsaBackfillTest {
 
         assertEquals(1, verifier.backfillMissingMlDsaKeys())
         coVerify(exactly = 0) { contacts.upsert(any()) }
+        coVerify(exactly = 0) { contacts.backfillKeys(any(), any(), any()) }
     }
 }
