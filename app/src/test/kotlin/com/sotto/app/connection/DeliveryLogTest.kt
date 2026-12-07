@@ -83,6 +83,13 @@ class DeliveryLogTest {
     }
 
     @Test
+    fun `a push noted after a later one doesn't become the last push`() {
+        log.push(sentAt = 50_000, lowered = false, now = 51_000)
+        log.push(sentAt = 40_000, lowered = false, now = 41_000)
+        assertEquals(51_000L, log.state().pushAt)
+    }
+
+    @Test
     fun `a push's delay is unknown without Google's time and never below zero`() {
         assertEquals(-1L, pushDelay(sentAt = 0, now = 5_000))
         assertEquals(0L, pushDelay(sentAt = 5_200, now = 5_000)) // the phone's clock a little behind

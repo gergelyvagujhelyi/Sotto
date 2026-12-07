@@ -24,13 +24,15 @@ class FcmService : FirebaseMessagingService() {
 
     /**
      * When Android created this service, before Sotto's own setup of it (Hilt): for Diagnostics,
-     * how long Sotto took once Android passed a push on (PushConditions). A service that handles
-     * several pushes keeps its first one's time.
+     * how long Sotto took once Android passed a push on (PushConditions). On the uptime clock,
+     * which a phone setting its time doesn't move.
      */
-    private var createdAt = 0L
+    private var createdElapsed = 0L
+    /** Whether this service already handled a push: then [createdElapsed] is that push's start, not this one's. */
+    private var handledOne = false
 
     override fun onCreate() {
-        createdAt = System.currentTimeMillis()
+        createdElapsed = android.os.SystemClock.elapsedRealtime()
         super.onCreate()
     }
 
@@ -54,6 +56,9 @@ class FcmService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         // For Diagnostics: the moment Android handed Sotto the push, before Sotto's own work on it.
         val handedAt = System.currentTimeMillis()
+        val handedElapsed = android.os.SystemClock.elapsedRealtime()
+        val serviceCreated = if (handledOne) 0L else createdElapsed
+        handledOne = true
         super.onMessageReceived(message)
 
         // The push notification is a "wake-up" signal only.
@@ -79,7 +84,7 @@ class FcmService : FirebaseMessagingService() {
             sentAt = message.sentTime,
             lowered = message.originalPriority == RemoteMessage.PRIORITY_HIGH && message.priority != RemoteMessage.PRIORITY_HIGH,
             now = handedAt,
-            conditions = { com.sotto.app.connection.PushConditions.capture(applicationContext, createdAt) },
+            conditions = { com.sotto.app.connection.PushConditions.capture(applicationContext, handedAt, handedElapsed, serviceCreated) },
         )
     }
 

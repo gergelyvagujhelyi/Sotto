@@ -130,6 +130,8 @@ internal fun phoneState(c: com.sotto.app.connection.PushConditions): UiText {
         c.backgroundRestricted == true -> com.sotto.app.R.string.diag_battery_state_restricted
         c.batteryOptimized == true -> com.sotto.app.R.string.diag_battery_state_optimized
         c.batteryOptimized == false && c.backgroundRestricted == false -> com.sotto.app.R.string.diag_battery_state_unrestricted
+        // Android 8 can't say whether background use is restricted; only this much is known.
+        c.batteryOptimized == false -> com.sotto.app.R.string.diag_battery_state_not_optimized
         else -> com.sotto.app.R.string.diag_battery_state_unknown
     }
     val network = UiText.res(

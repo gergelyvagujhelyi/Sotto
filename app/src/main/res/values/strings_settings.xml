@@ -119,6 +119,7 @@
     <string name="diag_saver_unknown">Battery saver: unknown</string>
     <string name="diag_battery_state_unrestricted">Battery: unrestricted</string>
     <string name="diag_battery_state_optimized">Battery: optimised</string>
+    <string name="diag_battery_state_not_optimized">Battery: not optimised</string>
     <string name="diag_battery_state_restricted">Battery: restricted</string>
     <string name="diag_battery_state_unknown">Battery: unknown</string>
     <string name="diag_net_wifi">Wi-Fi</string>

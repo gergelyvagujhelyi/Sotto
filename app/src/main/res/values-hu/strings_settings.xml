@@ -101,6 +101,7 @@
     <string name="diag_saver_unknown">Energiatakarékos mód: ismeretlen</string>
     <string name="diag_battery_state_unrestricted">Akkumulátor: korlátlan</string>
     <string name="diag_battery_state_optimized">Akkumulátor: optimalizált</string>
+    <string name="diag_battery_state_not_optimized">Akkumulátor: nem optimalizált</string>
     <string name="diag_battery_state_restricted">Akkumulátor: korlátozott</string>
     <string name="diag_battery_state_unknown">Akkumulátor: ismeretlen</string>
     <string name="diag_net_wifi">Wi-Fi</string>

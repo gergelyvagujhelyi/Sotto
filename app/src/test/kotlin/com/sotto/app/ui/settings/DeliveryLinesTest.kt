@@ -123,6 +123,9 @@ class DeliveryLinesTest {
             ),
             unknown,
         )
+        // Android 8: not optimised is known, a background restriction isn't.
+        val oreo = phoneState(com.sotto.app.connection.PushConditions(batteryOptimized = false)) as UiText.Res
+        assertEquals(UiText.res(R.string.diag_battery_state_not_optimized), oreo.args[3])
         val names = mapOf(
             5 to R.string.diag_standby_exempt, 10 to R.string.diag_standby_active, 20 to R.string.diag_standby_working_set,
             30 to R.string.diag_standby_frequent, 40 to R.string.diag_standby_rare, 45 to R.string.diag_standby_restricted,

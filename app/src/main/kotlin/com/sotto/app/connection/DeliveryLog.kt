@@ -105,6 +105,8 @@ class DeliveryLog @Inject constructor(@ApplicationContext private val context: C
 
     @Synchronized
     private fun writePush(now: Long, delay: Long, lowered: Boolean, late: Boolean, encoded: String?) {
+        // A push timed before one already kept, written after it (it was slower to note): not the last.
+        if (try { prefs.getLong(PUSH_AT, 0) > now } catch (_: Exception) { false }) return
         quietly { prefs.edit {
             putLong(PUSH_AT, now)
             putLong(PUSH_DELAY, delay)

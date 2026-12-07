@@ -7,7 +7,6 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
-import android.os.SystemClock
 
 /**
  * Where a late push's time went, and what the phone was like as Sotto handled it, for Settings >
@@ -82,11 +81,13 @@ data class PushConditions(
         }
 
         /**
-         * The conditions now, in Sotto's push service that Android created at [serviceStartedAt].
-         * Never throws: a reading Android refuses is left unknown.
+         * The conditions for a push Android handed to Sotto at [handedAt] (wall clock), when the
+         * phone's uptime clock read [handedElapsed]. The starts are worked out on the uptime clock
+         * from that one moment, so a wall clock set meanwhile can't skew them. [serviceCreatedElapsed]:
+         * when Android created the push service (uptime clock), 0 if it had handled a push before
+         * (its start would be that push's). Never throws: a reading Android refuses stays unknown.
          */
-        fun capture(context: Context, serviceStartedAt: Long): PushConditions {
-            val now = System.currentTimeMillis()
+        fun capture(context: Context, handedAt: Long, handedElapsed: Long, serviceCreatedElapsed: Long): PushConditions {
             fun <T> read(default: T, block: () -> T): T = try {
                 block()
             } catch (_: Exception) {
@@ -95,10 +96,8 @@ data class PushConditions(
             val power = read(null) { context.getSystemService(PowerManager::class.java) }
             val connectivity = read(null) { context.getSystemService(ConnectivityManager::class.java) }
             return PushConditions(
-                processStartedAt = read(0L) {
-                    now - (SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
-                },
-                serviceStartedAt = serviceStartedAt,
+                processStartedAt = read(0L) { handedAt - (handedElapsed - android.os.Process.getStartElapsedRealtime()) },
+                serviceStartedAt = if (serviceCreatedElapsed > 0) handedAt - (handedElapsed - serviceCreatedElapsed) else 0,
                 standbyBucket = read(0) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         context.getSystemService(UsageStatsManager::class.java)?.appStandbyBucket ?: 0
@@ -136,11 +135,12 @@ data class PushConditions(
             }
             val network = of(caps) ?: if (vpn) {
                 @Suppress("DEPRECATION") // the only way to see the networks beneath a VPN
-                connectivity.allNetworks.asSequence()
+                val beneath = connectivity.allNetworks
                     .mapNotNull { connectivity.getNetworkCapabilities(it) }
                     .filter { !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
                     .mapNotNull { of(it) }
-                    .firstOrNull()
+                // Both up (mobile data kept on beside Wi-Fi): Android sends traffic over the Wi-Fi.
+                if (PushNetwork.WIFI in beneath) PushNetwork.WIFI else beneath.firstOrNull()
             } else {
                 null
             }
