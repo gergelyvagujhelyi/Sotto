@@ -1117,17 +1117,13 @@ private fun ChatTopBar(
                             }
                         } else if (verifiedInPerson == true) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Rounded.VerifiedUser,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(11.dp),
-                                    tint = colors.tertiary,
-                                )
+                                // The strongest level in its colour (green), like everywhere else.
+                                com.sotto.app.ui.components.TrustIcon(com.sotto.app.domain.model.ContactTrust.IN_PERSON, size = 13.dp)
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = stringResource(R.string.chat_verified_in_person),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = colors.tertiary,
+                                    color = com.sotto.app.ui.components.trustColor(com.sotto.app.domain.model.ContactTrust.IN_PERSON),
                                     maxLines = 1,
                                 )
                             }

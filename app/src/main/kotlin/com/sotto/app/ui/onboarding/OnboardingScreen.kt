@@ -216,6 +216,11 @@ private fun WelcomeStep(onContinue: () -> Unit) {
     }
 }
 
+/**
+ * Where the account will live. First an invite link (opened, pasted, as a whole message too, or
+ * scanned), which holds the relay and the code together, or the address of a relay that needs no
+ * invite; then, once the relay answered, its host to confirm.
+ */
 @Composable
 private fun RelayChoiceStep(
     state: OnboardingState.RelayChoice,

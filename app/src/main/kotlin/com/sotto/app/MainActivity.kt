@@ -44,12 +44,14 @@ import com.sotto.app.ui.call.OngoingCallBar
 import com.sotto.app.ui.contacts.PREFILLED_SHARE_CODE_KEY
 import com.sotto.app.ui.navigation.ChatNavGraph
 import com.sotto.app.ui.navigation.Routes
+import androidx.core.graphics.drawable.toDrawable
 import com.sotto.app.ui.theme.SottoTheme
+import com.sotto.app.ui.theme.amoledBlackNow
+import com.sotto.app.ui.theme.rememberAmoledBlack
 import com.sotto.app.update.AppUpdateNotifier
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -110,10 +112,17 @@ class MainActivity : ComponentActivity() {
         callNotifier.createChannels()
         appUpdateNotifier.createChannel(onlyIfExists = true)
 
+        // Pure black (Settings), known before the first frame so it doesn't open grey.
+        val amoledAtStart = settingsRepository.amoledBlackNow()
         setContent {
-            // The pure black dark theme, if the user turned it on (Settings).
-            val amoledBlack by remember { settingsRepository.getPrivacySettings().map { it.amoledBlack } }
-                .collectAsState(initial = false)
+            val amoledBlack = rememberAmoledBlack(settingsRepository, amoledAtStart)
+            // The window behind Compose (seen during transitions) follows it: black, or colors.xml's grey.
+            val black = amoledBlack && androidx.compose.foundation.isSystemInDarkTheme()
+            androidx.compose.runtime.SideEffect {
+                window.setBackgroundDrawable(
+                    (if (black) android.graphics.Color.BLACK else getColor(R.color.window_background)).toDrawable(),
+                )
+            }
             SottoTheme(amoledBlack = amoledBlack) {
                 var showDbResetDialog by remember {
                     mutableStateOf(DatabaseModule.databaseWasReset)

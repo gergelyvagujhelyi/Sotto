@@ -224,7 +224,6 @@ private annotation class ThemePreviews
 @ThemePreviews @Composable private fun ConnectedCallPreview() = SottoTheme { DesignSample("call-connected") }
 @ThemePreviews @Composable private fun SetupNamePreview() = SottoTheme { DesignSample("onboarding-name") }
 @ThemePreviews @Composable private fun WelcomePreview() = SottoTheme { DesignSample("onboarding-welcome") }
-@ThemePreviews @Composable private fun KeysPreview() = SottoTheme { DesignSample("onboarding-keys") }
 @ThemePreviews @Composable private fun SettingsPreview() = SottoTheme { DesignSample("settings") }
 @ThemePreviews @Composable private fun InviteSheetPreview() = SottoTheme { DesignSample("invite-sheet") }
 @ThemePreviews @Composable private fun JoinRelayPreview() = SottoTheme { DesignSample("onboarding-relay") }

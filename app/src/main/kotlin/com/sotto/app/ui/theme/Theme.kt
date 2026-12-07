@@ -60,7 +60,8 @@ private fun sottoColors(scheme: ColorScheme, dark: Boolean) = SottoColors(
     onBubbleOutgoing = scheme.onPrimaryContainer,
     bubbleOutgoingMeta = scheme.onPrimaryContainer.copy(alpha = 0.65f),
     bubbleOutgoingTick = scheme.onPrimaryContainer.copy(alpha = 0.5f),
-    bubbleIncoming = scheme.surfaceContainerHigh,
+    // White in light mode, like the cards: a light grey bubble barely stood off the light grey background.
+    bubbleIncoming = if (dark) scheme.surfaceContainerHigh else scheme.surfaceContainer,
     readTick = if (dark) Color(0xFF5EF2D6) else Color(0xFF0E9F8A),
     card = scheme.surfaceContainer,
     iconCircle = if (dark) scheme.background else scheme.surfaceContainerHigh,
@@ -164,7 +165,7 @@ private val LightColors = lightColorScheme(
     surfaceBright = Color(0xFFF9F9F9),
     surfaceDim = Color(0xFFDADADA),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF7F7F7),
+    surfaceContainerLow = Color.White,
     surfaceContainer = Color.White,
     surfaceContainerHigh = Color(0xFFE8E8E8),
     surfaceContainerHighest = Color(0xFFE0E0E0),
@@ -209,7 +210,7 @@ fun SottoTheme(
             }
         }
     }
-    CompositionLocalProvider(LocalReduceMotion provides systemOff) {
+    CompositionLocalProvider(LocalReduceMotion provides systemOff, LocalAmoledBlack provides amoledBlack) {
         AppTheme(darkTheme = darkTheme, amoledBlack = amoledBlack, content = content)
     }
 }
@@ -224,8 +225,12 @@ fun ForcedDarkTheme(content: @Composable () -> Unit) {
     // Read before the override below: the theme the bars return to afterwards.
     val appIsDark = SottoTheme.colors.isDark
     LightSystemBarIconsWhileShown(restoreLightIcons = !appIsDark)
-    AppTheme(darkTheme = true, content = content)
+    // Pure black reaches these screens too (a call, the QR scanner), whichever theme the app shows.
+    AppTheme(darkTheme = true, amoledBlack = LocalAmoledBlack.current, content = content)
 }
+
+/** The Pure black setting SottoTheme was given, for ForcedDarkTheme's screens inside it. */
+private val LocalAmoledBlack = staticCompositionLocalOf { false }
 
 @Composable
 private fun AppTheme(darkTheme: Boolean, amoledBlack: Boolean = false, content: @Composable () -> Unit) {

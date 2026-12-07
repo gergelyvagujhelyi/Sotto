@@ -697,8 +697,9 @@ fun SettingsContent(
                     )
                 }
 
-                // Android 13+ keeps a language per app; before that, or on a phone without
-                // Android's page for it, the phone's language applies and there's no section.
+                // Pure black, and the language: Android 13+ keeps a language per app; before that,
+                // or on a phone without Android's page for it, the phone's language applies and
+                // there's no Language row.
                 val context = LocalContext.current
                 val languagePage = remember(context) { languageSettingsIntent(context) }
                 Spacer(Modifier.height(16.dp))
