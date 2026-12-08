@@ -143,6 +143,7 @@ import com.sotto.app.ui.components.cardSurface
 import com.sotto.app.ui.components.isExiting
 import com.sotto.app.ui.components.rememberDateFormats
 import com.sotto.app.ui.components.rememberToday
+import com.sotto.app.ui.components.paddingThatGivesWay
 import com.sotto.app.ui.contacts.RemoveContactDialog
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.resolve
@@ -1889,7 +1890,10 @@ private fun Composer(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
+            .padding(start = 6.dp, end = 12.dp)
+            // Over the keyboard with the phone on its side there is less room than the field and
+            // this padding take: the padding gives way, so the field keeps its height.
+            .paddingThatGivesWay(top = 8.dp, bottom = 10.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
         if (recordState == RecordState.IDLE) {
