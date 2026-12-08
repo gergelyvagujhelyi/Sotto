@@ -22,15 +22,6 @@
     <string name="onboarding_privacy_relay_body">The relay server sees only encrypted envelopes — it cannot read your messages.</string>
     <string name="onboarding_privacy_warning">Important: If you lose this device without a backup, your identity and message history cannot be recovered.</string>
 
-    <!-- Key type -->
-    <string name="onboarding_keys_title">Choose your key type</string>
-    <string name="onboarding_keys_subtitle">This determines the cryptographic algorithms used for your identity.</string>
-    <string name="onboarding_keys_pq_title">Post-Quantum</string>
-    <string name="onboarding_keys_pq_description">Protects against future quantum computers. Uses NIST-standardized algorithms alongside classical crypto as a safety net.</string>
-    <string name="onboarding_keys_recommended">Recommended</string>
-    <string name="onboarding_keys_standard_title">Standard</string>
-    <string name="onboarding_keys_standard_description">Battle-tested, fast, and trusted by millions.</string>
-    <string name="onboarding_keys_legacy">Legacy</string>
 
     <!-- Invite and relay -->
     <string name="onboarding_invite_title">Your invite</string>

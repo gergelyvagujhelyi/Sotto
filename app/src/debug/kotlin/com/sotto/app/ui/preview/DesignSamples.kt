@@ -104,7 +104,7 @@ internal fun DesignSample(name: String) {
             onToggleMute = {},
             onToggleSpeaker = {},
         )
-        "onboarding-welcome", "onboarding-relay", "onboarding-privacy", "onboarding-keys", "onboarding-name",
+        "onboarding-welcome", "onboarding-relay", "onboarding-privacy", "onboarding-name",
         "onboarding-notifications", "onboarding-generating" -> OnboardingContent(
             state = when (name) {
                 "onboarding-welcome" -> OnboardingState.Welcome
@@ -116,14 +116,12 @@ internal fun DesignSample(name: String) {
                     inviterShareCode = SampleData.SHARE_CODE,
                 )
                 "onboarding-privacy" -> OnboardingState.PrivacyExplainer
-                "onboarding-keys" -> OnboardingState.KeySelection
                 "onboarding-name" -> OnboardingState.NameEntry
                 "onboarding-notifications" -> OnboardingState.NotificationPermission
                 else -> OnboardingState.CreatingIdentity
             },
             onWelcomeContinue = {},
             onPrivacyContinue = {},
-            onKeySelected = {},
             onNameContinue = {},
             onNameSkip = {},
             onAllowNotifications = {},
@@ -230,7 +228,6 @@ private annotation class ThemePreviews
 @ThemePreviews @Composable private fun ConnectedCallPreview() = SottoTheme { DesignSample("call-connected") }
 @ThemePreviews @Composable private fun SetupNamePreview() = SottoTheme { DesignSample("onboarding-name") }
 @ThemePreviews @Composable private fun WelcomePreview() = SottoTheme { DesignSample("onboarding-welcome") }
-@ThemePreviews @Composable private fun KeysPreview() = SottoTheme { DesignSample("onboarding-keys") }
 @ThemePreviews @Composable private fun SettingsPreview() = SottoTheme { DesignSample("settings") }
 @ThemePreviews @Composable private fun InviteSheetPreview() = SottoTheme { DesignSample("invite-sheet") }
 @ThemePreviews @Composable private fun JoinRelayPreview() = SottoTheme { DesignSample("onboarding-relay") }

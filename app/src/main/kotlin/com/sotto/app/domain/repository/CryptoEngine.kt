@@ -31,10 +31,9 @@ interface CryptoEngine {
      * responder side of a new session. Decryption is transactional: a message
      * that fails to decrypt never changes or deletes session state.
      *
-     * @param requirePqc reject a new session from this peer that lacks ML-KEM.
      * @throws DuplicateMessageException for replays / already-consumed messages.
      */
-    suspend fun decrypt(peer: PeerKeys, envelope: EncryptedEnvelope, requirePqc: Boolean = false): ByteArray
+    suspend fun decrypt(peer: PeerKeys, envelope: EncryptedEnvelope): ByteArray
 
     /** Stop sending on the current session (the next send starts a new one).
      *  Older sessions are kept for a while to decrypt in-flight messages. */

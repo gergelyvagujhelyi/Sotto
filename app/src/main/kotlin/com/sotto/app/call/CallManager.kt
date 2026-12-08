@@ -311,6 +311,10 @@ class CallManager @Inject constructor(
     private val callsEndedBeforeOffer = LinkedHashMap<String, Long>()
     /** One missed call at a time is checked against the chat and recorded (handleIncomingSignal). */
     private val missedCallLock = kotlinx.coroutines.sync.Mutex()
+    /** When a contact's missing ML-DSA key was last looked up (sender id → ms), for call signals. */
+    private val mlDsaLookups = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** One such lookup at a time per sender (see handleIncomingSignal). */
+    private val mlDsaLookupLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
     /** Guards [endCall] against concurrent invocation — only the first caller proceeds. */
     private val endCallGuard = AtomicBoolean(false)
     private val _callError = MutableStateFlow<UiText?>(null)
@@ -464,15 +468,40 @@ class CallManager @Inject constructor(
                     logWarn("Call signal signature verification failed for ${signal.senderId.take(8)}")
                     return@launch
                 }
-                // ML-DSA-65 post-quantum signature verification.
-                // If the contact has a PQC signing key, the signature is REQUIRED —
-                // allowing it to be omitted would let an attacker who breaks Ed25519
-                // bypass the hybrid auth model (same enforcement as MessageRepositoryImpl).
-                if (contact.pqcSigningKey.isNotEmpty() && signal.pqcSignature.isEmpty()) {
-                    logWarn("ML-DSA signature missing from PQC-capable sender ${signal.senderId.take(8)}")
+                // ML-DSA-65 post-quantum signature verification: REQUIRED, as for messages
+                // (MessageRepositoryImpl). Allowing it to be omitted would let an attacker who
+                // breaks Ed25519 bypass the hybrid auth model. A legacy contact stored without its
+                // ML-DSA key gets it from a matching bundle first (ContactKeyVerifier).
+                // One lookup at a time per sender, and once a minute at most: a call is dozens of
+                // signals, handled at once. Those that come while it runs wait for it, then read the
+                // contact it filled in (they used to skip it and be dropped).
+                if (contact.pqcSigningKey.isEmpty() && !needsPersist) {
+                    val lookupLock = mlDsaLookupLocks.computeIfAbsent(signal.senderId) { kotlinx.coroutines.sync.Mutex() }
+                    lookupLock.lock()
+                    try {
+                        val stored = contactDao.getByUserId(signal.senderId)
+                        if (stored != null && stored.pqcSigningKey.isNotEmpty()) contact = stored
+                        val lastLookup = mlDsaLookups[signal.senderId]
+                        if (contact.pqcSigningKey.isEmpty() &&
+                            (lastLookup == null || System.currentTimeMillis() - lastLookup > ML_DSA_LOOKUP_GAP_MS)
+                        ) {
+                            val result = keyVerifier.check(signal.senderId)
+                            if (result is com.sotto.app.crypto.KeyCheck.Known) contact = result.contact
+                            // An answer counts for a minute; no answer (the relay unreachable) is
+                            // tried again with the next signal.
+                            if (result !is com.sotto.app.crypto.KeyCheck.Unavailable) {
+                                mlDsaLookups[signal.senderId] = System.currentTimeMillis()
+                            }
+                        }
+                    } finally {
+                        lookupLock.unlock()
+                    }
+                }
+                if (contact.pqcSigningKey.isEmpty() || signal.pqcSignature.isEmpty()) {
+                    logWarn("Rejecting call signal from ${signal.senderId.take(8)} without ML-DSA")
                     return@launch
                 }
-                if (signal.pqcSignature.isNotEmpty() && contact.pqcSigningKey.isNotEmpty()) {
+                run {
                     try {
                         val pqcSig = Base64.decode(signal.pqcSignature, Base64.NO_WRAP)
                         val pqcValid = pqcProvider.verify(sigPayload, pqcSig, contact.pqcSigningKey)
@@ -2124,19 +2153,20 @@ class CallManager @Inject constructor(
             lengthPrefixed(encrypted.toByteArray(Charsets.UTF_8)) +
             lengthPrefixed(kemCt.toByteArray(Charsets.UTF_8))
         val signature = Base64.encodeToString(keyManager.sign(sigPayload), Base64.NO_WRAP)
-        // ML-DSA-65 post-quantum signature (if local keys are available)
+        // ML-DSA-65 post-quantum signature: required. Without it the other phone drops the
+        // signal, so it isn't sent at all (a failed send, which the caller handles).
         val pqcSig = try {
             val mlDsaPrivKey = keyManager.getMlDsaPrivateKey()
-            if (mlDsaPrivKey != null) {
-                try {
-                    Base64.encodeToString(pqcProvider.sign(sigPayload, mlDsaPrivKey), Base64.NO_WRAP)
-                } finally {
-                    mlDsaPrivKey.fill(0)
-                }
-            } else ""
+                ?: throw IllegalStateException("no ML-DSA key")
+            try {
+                Base64.encodeToString(pqcProvider.sign(sigPayload, mlDsaPrivKey), Base64.NO_WRAP)
+            } finally {
+                mlDsaPrivKey.fill(0)
+            }
         } catch (e: Exception) {
-            logWarn("ML-DSA signing failed, sending without PQC signature: ${e.message}")
-            ""
+            if (e is CancellationException) throw e
+            logWarn("ML-DSA signing failed, not sending $signalType: ${e.message}")
+            return null
         }
         val request = CallSignalRequest(
             recipientId = peerId,
@@ -2454,6 +2484,8 @@ class CallManager @Inject constructor(
         private const val TAG = "CallManager"
         private const val MAX_PENDING_ICE_CANDIDATES = 100
         private const val SIGNATURE_TTL_MS = 5 * 60 * 1000L // 5 minutes
+        /** A contact stored without its ML-DSA key is looked up again at most this often. */
+        private const val ML_DSA_LOOKUP_GAP_MS = 60_000L
         /** Offers older/newer than this are rejected (covers clock skew between phones;
          *  matches [SIGNATURE_TTL_MS] so the duplicate cache covers the rest). */
         private const val OFFER_MAX_SKEW_MS = SIGNATURE_TTL_MS

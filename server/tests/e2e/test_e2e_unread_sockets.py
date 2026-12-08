@@ -8,8 +8,14 @@ from dataclasses import dataclass
 
 import pytest
 
-from tests.e2e.conftest import Ed25519PrivateKey, serialization
-from tests.auth_helpers import fresh_ts_ms
+from tests.e2e.conftest import Ed25519PrivateKey
+from tests.auth_helpers import (
+    FAKE_KEM_CIPHERTEXT,
+    FAKE_PQC_SIGNATURE,
+    generate_ed25519_keypair,
+    make_token,
+    pqc_bootstrap_fields,
+)
 
 
 @dataclass
@@ -18,20 +24,18 @@ class Phone:
     key: Ed25519PrivateKey
 
     def token(self) -> str:
-        payload = f"{self.user_id}.{fresh_ts_ms()}"
-        return f"{payload}.{base64.b64encode(self.key.sign(payload.encode())).decode()}"
+        return make_token(self.key, self.user_id)
 
     def auth(self) -> dict:
         return {"Authorization": f"Bearer {self.token()}"}
 
 
 def boot(tc, label: str, with_push: bool = False) -> Phone:
-    key = Ed25519PrivateKey.generate()
-    pub = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    key, pub_b64 = generate_ed25519_keypair()
     resp = tc.post("/v1/identity/bootstrap", json={
-        "public_signing_key": base64.b64encode(pub).decode(),
+        "public_signing_key": pub_b64,
         "public_identity_key": base64.b64encode(f"id_{label}_{time.monotonic_ns()}".encode()).decode(),
-        "pqc_encapsulation_key": "",
+        **pqc_bootstrap_fields(key),
     })
     phone = Phone(resp.json()["user_id"], key)
     if with_push:
@@ -52,6 +56,8 @@ def signal(tc, sender: Phone, recipient: Phone, signal_type: str, call_id: str, 
         "recipient_id": recipient.user_id,
         "signal_type": signal_type,
         "call_id": call_id,
+        "pqc_signature": FAKE_PQC_SIGNATURE,
+        "kem_ciphertext": FAKE_KEM_CIPHERTEXT if signal_type == "call_offer" else "",
         "encrypted_payload": payload,
     }, headers=sender.auth())
     assert resp.status_code == 200, resp.text
@@ -148,7 +154,7 @@ def send_message(tc, sender: Phone, recipient: Phone, client_id: str) -> str:
     resp = tc.post("/v1/messages/send", json={
         "recipient_id": recipient.user_id,
         "encrypted_body": base64.b64encode(b"ciphertext").decode(),
-        "nonce": base64.b64encode(b"nonce_12bytes").decode(),
+        "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": base64.b64encode(b"nonce_12bytes").decode(),
         "signature": base64.b64encode(b"sig").decode(),
         "client_message_id": client_id,
     }, headers=sender.auth())

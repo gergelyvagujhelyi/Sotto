@@ -39,10 +39,10 @@ class AuthTokenTest {
     }
 
     @Test
-    fun `a classical account's token has no ML-DSA part`() {
+    fun `an account without an ML-DSA key gets no token, not one the relay would refuse`() {
         every { keyManager.getMlDsaPrivateKey() } returns null
 
-        assertEquals(3, keyManager.generateAuthToken(pqc).split(".").size)
+        assertThrows(IllegalStateException::class.java) { keyManager.generateAuthToken(pqc) }
     }
 
     @Test
@@ -55,7 +55,8 @@ class AuthTokenTest {
 
     @Test
     fun `tokens made in quick succession all differ, so the relay can refuse a replayed one`() {
-        every { keyManager.getMlDsaPrivateKey() } returns null
+        every { keyManager.getMlDsaPrivateKey() } answers { ByteArray(32) }
+        every { pqc.sign(any(), any()) } returns ByteArray(8) { 2 }
 
         val tokens = (1..500).map { keyManager.generateAuthToken(pqc) }
 

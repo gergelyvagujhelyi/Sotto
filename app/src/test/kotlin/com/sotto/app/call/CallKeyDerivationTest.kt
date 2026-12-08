@@ -33,7 +33,7 @@ class CallKeyDerivationTest {
         pqc = BouncyCastlePqcProvider()
     }
 
-    private inner class Side(val userId: String, withPqc: Boolean = true) {
+    private inner class Side(val userId: String) {
         val identity: KeyPair
         val kemPublic: ByteArray
         var kemPrivate: ByteArray?
@@ -48,14 +48,9 @@ class CallKeyDerivationTest {
             val sign = classical.generateSigningKeyPair()
             val ka = classical.generateKeyAgreementKeyPair()
             identity = KeyPair(sign.first, sign.second, ka.first, ka.second)
-            if (withPqc) {
-                val kem = pqc.generateKemKeyPair()
-                kemPublic = kem.encapsulationKey
-                kemPrivate = kem.decapsulationKey
-            } else {
-                kemPublic = ByteArray(0)
-                kemPrivate = null
-            }
+            val kem = pqc.generateKemKeyPair()
+            kemPublic = kem.encapsulationKey
+            kemPrivate = kem.decapsulationKey
             every { keyManager.loadIdentityKeyPair() } answers {
                 KeyPair(
                     identity.publicSigningKey.copyOf(), identity.privateSigningKey.copyOf(),
@@ -100,15 +95,25 @@ class CallKeyDerivationTest {
     }
 
     @Test
-    fun `caller and callee get matching keys without ML-KEM`() {
-        val caller = Side("alice", withPqc = false)
-        val callee = Side("bob", withPqc = false)
-        val a = caller.derivation.derive("bob", callee.verified(), inboundKem = null, incoming = false)
-        assertNull(a.outboundKemCiphertext)
-        val b = callee.derivation.derive("alice", caller.verified(), inboundKem = null, incoming = true)
+    fun `a caller won't call without the callee's ML-KEM key`() {
+        val caller = Side("alice")
+        val callee = Side("bob")
+        try {
+            caller.derivation.derive("bob", callee.verified(kem = ByteArray(0)), inboundKem = null, incoming = false)
+            fail("call keys made without ML-KEM")
+        } catch (_: SecurityException) {
+        }
+    }
 
-        assertArrayEquals(a.keys.sendKey, b.keys.receiveKey)
-        assertFalse(a.keys.pqcEstablished || b.keys.pqcEstablished)
+    @Test
+    fun `a callee refuses an offer without ML-KEM`() {
+        val caller = Side("alice")
+        val callee = Side("bob")
+        try {
+            callee.derivation.derive("alice", caller.verified(), inboundKem = null, incoming = true)
+            fail("call keys made without ML-KEM")
+        } catch (_: SecurityException) {
+        }
     }
 
     @Test

@@ -1,8 +1,8 @@
 """E2E key rotation tests: rotate → re-auth → PQC downgrade prevention.
 
 Tests the full key lifecycle including proof-of-possession, PQC key
-rotation with ML-DSA proofs, and the security invariant that PQC keys
-cannot be cleared once set.
+rotation with ML-DSA proofs, and the security invariant that every rotation
+brings new PQC keys and none can be cleared.
 """
 
 import base64
@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives import serialization
 from httpx import AsyncClient
 
 from tests.e2e.conftest import User, bootstrap_user
+from tests.auth_helpers import FAKE_PQC_SIGNATURE
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -38,6 +39,7 @@ async def test_rotate_keys_then_reauth(client: AsyncClient, alice: User):
     new_pk, new_pub_b64 = _new_ed25519()
     new_id_key = base64.b64encode(b"rotated_identity_key!").decode()
     proof = _ed25519_proof(new_pk, new_pub_b64)
+    new_pqc, pqc_fields = alice.new_pqc()
 
     resp = await client.put(
         "/v1/identity/me/keys",
@@ -45,6 +47,7 @@ async def test_rotate_keys_then_reauth(client: AsyncClient, alice: User):
             "public_signing_key": new_pub_b64,
             "public_identity_key": new_id_key,
             "new_key_proof": proof,
+            **pqc_fields,
         }),
         headers=alice.auth_header(),
     )
@@ -56,9 +59,8 @@ async def test_rotate_keys_then_reauth(client: AsyncClient, alice: User):
     old_resp = await client.get("/v1/messages/pending", headers=alice.auth_header())
     assert old_resp.status_code == 401
 
-    # New key works — build header manually
-    alice.ed25519_private = new_pk
-    alice.ed25519_pub_b64 = new_pub_b64
+    # New keys work
+    alice.adopt(new_pk, new_pub_b64, new_pqc)
     new_resp = await client.get("/v1/messages/pending", headers=alice.auth_header())
     assert new_resp.status_code == 200
 
@@ -69,20 +71,25 @@ async def test_rotate_updates_key_bundle(client: AsyncClient, alice: User):
     new_pk, new_pub_b64 = _new_ed25519()
     new_id_key = base64.b64encode(b"new_bundle_id_key!!!").decode()
     proof = _ed25519_proof(new_pk, new_pub_b64)
+    new_pqc, pqc_fields = alice.new_pqc()
 
-    await client.put(
+    resp = await client.put(
         "/v1/identity/me/keys",
         json=alice.endorse({
             "public_signing_key": new_pub_b64,
             "public_identity_key": new_id_key,
             "new_key_proof": proof,
+            **pqc_fields,
         }),
         headers=alice.auth_header(),
     )
+    assert resp.status_code == 200, resp.text
 
     bundle = (await client.get(f"/v1/identity/{alice.user_id}/keys")).json()
     assert bundle["public_signing_key"] == new_pub_b64
     assert bundle["public_identity_key"] == new_id_key
+    assert bundle["pqc_encapsulation_key"] == new_pqc.mlkem_public_b64
+    assert bundle["pqc_signing_key"] == new_pqc.mldsa_public_b64
 
 
 @pytest.mark.asyncio
@@ -93,6 +100,7 @@ async def test_rotate_updates_share_code(client: AsyncClient, alice: User):
     new_pk, new_pub_b64 = _new_ed25519()
     new_id_key = base64.b64encode(b"different_id_key!!!!").decode()
     proof = _ed25519_proof(new_pk, new_pub_b64)
+    _, pqc_fields = alice.new_pqc()
 
     resp = await client.put(
         "/v1/identity/me/keys",
@@ -100,6 +108,7 @@ async def test_rotate_updates_share_code(client: AsyncClient, alice: User):
             "public_signing_key": new_pub_b64,
             "public_identity_key": new_id_key,
             "new_key_proof": proof,
+            **pqc_fields,
         }),
         headers=alice.auth_header(),
     )
@@ -139,14 +148,16 @@ async def test_rotate_bad_proof_rejected(client: AsyncClient, alice: User):
 
 
 @pytest.mark.asyncio
-async def test_rotate_with_pqc_keys(client: AsyncClient, alice_pqc: User):
-    """Rotate both Ed25519 and ML-DSA keys with valid proofs."""
+async def test_rotate_with_pqc_keys(client: AsyncClient, alice: User):
+    """Rotate Ed25519, ML-KEM-768 and ML-DSA-65 keys with valid proofs."""
+    from pqcrypto.kem.ml_kem_768 import generate_keypair as kem_keygen
     from pqcrypto.sign.ml_dsa_65 import generate_keypair as dsa_keygen, sign as dsa_sign
 
     new_pk, new_pub_b64 = _new_ed25519()
     new_id_key = base64.b64encode(b"pqc_rotated_id_key!!").decode()
     ed_proof = _ed25519_proof(new_pk, new_pub_b64)
 
+    new_kem_pub_b64 = base64.b64encode(kem_keygen()[0]).decode()
     new_dsa_pub, new_dsa_priv = dsa_keygen()
     new_dsa_pub_b64 = base64.b64encode(new_dsa_pub).decode()
     pqc_proof = base64.b64encode(
@@ -155,30 +166,32 @@ async def test_rotate_with_pqc_keys(client: AsyncClient, alice_pqc: User):
 
     resp = await client.put(
         "/v1/identity/me/keys",
-        json=alice_pqc.endorse({
+        json=alice.endorse({
             "public_signing_key": new_pub_b64,
             "public_identity_key": new_id_key,
             "new_key_proof": ed_proof,
+            "pqc_encapsulation_key": new_kem_pub_b64,
             "pqc_signing_key": new_dsa_pub_b64,
             "pqc_key_proof": pqc_proof,
         }),
-        headers=alice_pqc.auth_header(),
+        headers=alice.auth_header(),
     )
     assert resp.status_code == 200
 
-    # Verify new PQC key is stored
-    bundle = (await client.get(f"/v1/identity/{alice_pqc.user_id}/keys")).json()
+    # Verify new PQC keys are stored
+    bundle = (await client.get(f"/v1/identity/{alice.user_id}/keys")).json()
+    assert bundle["pqc_encapsulation_key"] == new_kem_pub_b64
     assert bundle["pqc_signing_key"] == new_dsa_pub_b64
 
     # Auth with new dual-signed token works
-    alice_pqc.ed25519_private = new_pk
-    alice_pqc.mldsa_private = new_dsa_priv
-    resp = await client.get("/v1/messages/pending", headers=alice_pqc.auth_header())
+    alice.ed25519_private = new_pk
+    alice.mldsa_private = new_dsa_priv
+    resp = await client.get("/v1/messages/pending", headers=alice.auth_header())
     assert resp.status_code == 200
 
 
 @pytest.mark.asyncio
-async def test_cannot_clear_pqc_key_once_set(client: AsyncClient, alice_pqc: User):
+async def test_cannot_clear_pqc_key_once_set(client: AsyncClient, alice: User):
     """Security: PQC signing key cannot be removed — prevents auth downgrade."""
     new_pk, new_pub_b64 = _new_ed25519()
     ed_proof = _ed25519_proof(new_pk, new_pub_b64)
@@ -188,38 +201,72 @@ async def test_cannot_clear_pqc_key_once_set(client: AsyncClient, alice_pqc: Use
         "/v1/identity/me/keys",
         json={
             "public_signing_key": new_pub_b64,
-            "public_identity_key": alice_pqc.identity_key_b64,
+            "public_identity_key": alice.identity_key_b64,
             "new_key_proof": ed_proof,
             "pqc_signing_key": "",
         },
-        headers=alice_pqc.auth_header(),
+        headers=alice.auth_header(),
     )
     assert resp.status_code == 400
     assert "Cannot clear PQC" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
-async def test_cannot_clear_pqc_key_with_null(client: AsyncClient, alice_pqc: User):
-    """Security: sending null pqc_signing_key also blocked."""
+async def test_cannot_clear_pqc_encapsulation_key(client: AsyncClient, alice: User):
+    """Security: the ML-KEM-768 key can't be removed either, even with a valid endorsement."""
     new_pk, new_pub_b64 = _new_ed25519()
     ed_proof = _ed25519_proof(new_pk, new_pub_b64)
 
     resp = await client.put(
         "/v1/identity/me/keys",
-        json={
+        json=alice.endorse({
             "public_signing_key": new_pub_b64,
-            "public_identity_key": alice_pqc.identity_key_b64,
+            "public_identity_key": alice.identity_key_b64,
             "new_key_proof": ed_proof,
-            "pqc_signing_key": None,
-        },
-        headers=alice_pqc.auth_header(),
+            "pqc_encapsulation_key": "",
+        }),
+        headers=alice.auth_header(),
     )
     assert resp.status_code == 400
     assert "Cannot clear PQC" in resp.json()["detail"]
+    bundle = (await client.get(f"/v1/identity/{alice.user_id}/keys")).json()
+    assert bundle["pqc_encapsulation_key"] == alice.pqc_ek_b64
 
 
 @pytest.mark.asyncio
-async def test_pqc_rotation_without_proof_rejected(client: AsyncClient, alice_pqc: User):
+@pytest.mark.parametrize("omitted", [
+    ("pqc_encapsulation_key",),
+    ("pqc_signing_key", "pqc_key_proof"),
+    ("pqc_encapsulation_key", "pqc_signing_key", "pqc_key_proof"),
+])
+@pytest.mark.parametrize("as_null", [False, True])
+async def test_rotation_without_new_pqc_keys_is_refused(client: AsyncClient, alice: User, omitted, as_null):
+    """A rotation renews the whole key set: leaving out (or nulling) either post-quantum
+    key is refused, even with a valid endorsement, and nothing changes."""
+    before = (await client.get(f"/v1/identity/{alice.user_id}/keys")).json()
+    new_pk, new_pub_b64 = _new_ed25519()
+    _, pqc_fields = alice.new_pqc()
+    body = {
+        "public_signing_key": new_pub_b64,
+        "public_identity_key": alice.identity_key_b64,
+        "new_key_proof": _ed25519_proof(new_pk, new_pub_b64),
+        **pqc_fields,
+    }
+    for field in omitted:
+        if as_null and field != "pqc_key_proof":
+            body[field] = None
+        else:
+            del body[field]
+
+    resp = await client.put("/v1/identity/me/keys", json=alice.endorse(body), headers=alice.auth_header())
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "A key rotation must include new PQC keys"
+    assert (await client.get(f"/v1/identity/{alice.user_id}/keys")).json() == before
+    assert (await client.get("/v1/messages/pending", headers=alice.auth_header())).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_pqc_rotation_without_proof_rejected(client: AsyncClient, alice: User):
     """PQC key rotation without proof-of-possession is rejected."""
     from pqcrypto.sign.ml_dsa_65 import generate_keypair as dsa_keygen
 
@@ -227,19 +274,22 @@ async def test_pqc_rotation_without_proof_rejected(client: AsyncClient, alice_pq
     ed_proof = _ed25519_proof(new_pk, new_pub_b64)
     new_dsa_pub, _ = dsa_keygen()
     new_dsa_pub_b64 = base64.b64encode(new_dsa_pub).decode()
+    new_pqc, _ = alice.new_pqc()
 
     resp = await client.put(
         "/v1/identity/me/keys",
         json={
             "public_signing_key": new_pub_b64,
-            "public_identity_key": alice_pqc.identity_key_b64,
+            "public_identity_key": alice.identity_key_b64,
             "new_key_proof": ed_proof,
+            "pqc_encapsulation_key": new_pqc.mlkem_public_b64,
             "pqc_signing_key": new_dsa_pub_b64,
             # Missing pqc_key_proof
         },
-        headers=alice_pqc.auth_header(),
+        headers=alice.auth_header(),
     )
     assert resp.status_code == 400
+    assert resp.json()["detail"] == "pqc_key_proof required when rotating PQC signing key"
 
 
 # ── Account deletion ─────────────────────────────────────────────────
@@ -257,7 +307,7 @@ async def test_delete_identity_clears_everything(client: AsyncClient):
         json={
             "recipient_id": bob.user_id,
             "encrypted_body": "goodbye",
-            "nonce": "n",
+            "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "n",
         },
         headers=alice.auth_header(),
     )
@@ -285,19 +335,19 @@ async def _rotate(client: AsyncClient, user: User, *, good_proof: bool = True) -
     new_pk, new_pub_b64 = _new_ed25519()
     new_id_key = base64.b64encode(new_pub_b64.encode()[:24]).decode()
     proof_key = new_pk if good_proof else _new_ed25519()[0]
+    new_pqc, pqc_fields = user.new_pqc()
     resp = await client.put(
         "/v1/identity/me/keys",
         json=user.endorse({
             "public_signing_key": new_pub_b64,
             "public_identity_key": new_id_key,
             "new_key_proof": _ed25519_proof(proof_key, new_pub_b64),
+            **pqc_fields,
         }),
         headers=user.auth_header(),
     )
     if resp.status_code == 200:
-        user.ed25519_private = new_pk
-        user.ed25519_pub_b64 = new_pub_b64
-        user.identity_key_b64 = new_id_key
+        user.adopt(new_pk, new_pub_b64, new_pqc, new_id_key)
     return resp.status_code
 
 

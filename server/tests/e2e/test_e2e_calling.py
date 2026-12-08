@@ -12,7 +12,13 @@ import pytest
 from httpx import AsyncClient
 
 from tests.e2e.conftest import User, bootstrap_user
-from tests.auth_helpers import fresh_ts_ms
+from tests.auth_helpers import (
+    FAKE_KEM_CIPHERTEXT,
+    FAKE_PQC_SIGNATURE,
+    generate_ed25519_keypair,
+    make_token,
+    pqc_bootstrap_fields,
+)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -25,9 +31,12 @@ async def send_signal(
     signal_type: str,
     call_id: str = "call_001",
     payload: str = "encrypted_sdp",
-    pqc_signature: str = "",
-    kem_ciphertext: str = "",
+    pqc_signature: str = FAKE_PQC_SIGNATURE,
+    kem_ciphertext: str | None = None,
 ) -> dict:
+    if kem_ciphertext is None:
+        # Every offer carries its ML-KEM-768 ciphertext; other signals none.
+        kem_ciphertext = FAKE_KEM_CIPHERTEXT if signal_type == "call_offer" else ""
     resp = await client.post(
         "/v1/calls/signal",
         json={
@@ -79,13 +88,13 @@ async def test_full_call_signal_flow(client: AsyncClient, alice: User, bob: User
 
 
 @pytest.mark.asyncio
-async def test_call_offer_with_kem_ciphertext(client: AsyncClient, alice_pqc: User, bob_pqc: User):
+async def test_call_offer_with_kem_ciphertext(client: AsyncClient, alice: User, bob: User):
     """PQC call_offer includes kem_ciphertext and pqc_signature fields."""
     kem_ct = base64.b64encode(b"mlkem768_ciphertext_placeholder").decode()
     pqc_sig = base64.b64encode(b"mldsa65_call_sig").decode()
 
     r = await send_signal(
-        client, alice_pqc, bob_pqc,
+        client, alice, bob,
         "call_offer",
         call_id="pqc_call",
         kem_ciphertext=kem_ct,
@@ -121,7 +130,7 @@ async def test_invalid_signal_type_rejected(client: AsyncClient, alice: User, bo
             "recipient_id": bob.user_id,
             "signal_type": "invalid_type",
             "call_id": "c",
-            "encrypted_payload": "x",
+            "pqc_signature": FAKE_PQC_SIGNATURE, "encrypted_payload": "x",
         },
         headers=alice.auth_header(),
     )
@@ -136,7 +145,7 @@ async def test_cannot_signal_self(client: AsyncClient, alice: User):
             "recipient_id": alice.user_id,
             "signal_type": "call_offer",
             "call_id": "c",
-            "encrypted_payload": "x",
+            "pqc_signature": FAKE_PQC_SIGNATURE, "kem_ciphertext": FAKE_KEM_CIPHERTEXT, "encrypted_payload": "x",
         },
         headers=alice.auth_header(),
     )
@@ -151,7 +160,7 @@ async def test_signal_requires_auth(client: AsyncClient, bob: User):
             "recipient_id": bob.user_id,
             "signal_type": "call_offer",
             "call_id": "c",
-            "encrypted_payload": "x",
+            "pqc_signature": FAKE_PQC_SIGNATURE, "kem_ciphertext": FAKE_KEM_CIPHERTEXT, "encrypted_payload": "x",
         },
     )
     assert resp.status_code == 422
@@ -178,18 +187,15 @@ def test_ws_call_signal_delivery():
 
     with TestClient(app) as tc:
         # Bootstrap both users
-        from tests.e2e.conftest import Ed25519PrivateKey, serialization
         import time as _time
 
         def _boot(label):
-            pk = Ed25519PrivateKey.generate()
-            pub = pk.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-            pub_b64 = base64.b64encode(pub).decode()
+            pk, pub_b64 = generate_ed25519_keypair()
             id_key = base64.b64encode(f"id_{label}_{_time.monotonic_ns()}".encode()).decode()
             resp = tc.post("/v1/identity/bootstrap", json={
                 "public_signing_key": pub_b64,
                 "public_identity_key": id_key,
-                "pqc_encapsulation_key": "",
+                **pqc_bootstrap_fields(pk),
             })
             return resp.json()["user_id"], pk
 
@@ -197,10 +203,7 @@ def test_ws_call_signal_delivery():
         bob_id, bob_pk = _boot("ws_bob")
 
         def _token(pk, uid):
-            ts = str(fresh_ts_ms())
-            payload = f"{uid}.{ts}"
-            sig = pk.sign(payload.encode())
-            return f"{payload}.{base64.b64encode(sig).decode()}"
+            return make_token(pk, uid)
 
         def _auth(pk, uid):
             return {"Authorization": f"Bearer {_token(pk, uid)}"}
@@ -216,7 +219,7 @@ def test_ws_call_signal_delivery():
                 "recipient_id": bob_id,
                 "signal_type": "call_offer",
                 "call_id": "ws_call_1",
-                "encrypted_payload": "offer_sdp",
+                "pqc_signature": FAKE_PQC_SIGNATURE, "kem_ciphertext": FAKE_KEM_CIPHERTEXT, "encrypted_payload": "offer_sdp",
             }, headers=_auth(alice_pk, alice_id))
             assert resp.status_code == 200
             assert resp.json()["delivered"] is True
@@ -236,18 +239,15 @@ def test_ws_ice_restart_delivery():
 
     with TestClient(app) as tc:
         # Bootstrap both users
-        from tests.e2e.conftest import Ed25519PrivateKey, serialization
         import time as _time
 
         def _boot(label):
-            pk = Ed25519PrivateKey.generate()
-            pub = pk.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-            pub_b64 = base64.b64encode(pub).decode()
+            pk, pub_b64 = generate_ed25519_keypair()
             id_key = base64.b64encode(f"id_{label}_{_time.monotonic_ns()}".encode()).decode()
             resp = tc.post("/v1/identity/bootstrap", json={
                 "public_signing_key": pub_b64,
                 "public_identity_key": id_key,
-                "pqc_encapsulation_key": "",
+                **pqc_bootstrap_fields(pk),
             })
             return resp.json()["user_id"], pk
 
@@ -255,10 +255,7 @@ def test_ws_ice_restart_delivery():
         bob_id, bob_pk = _boot("ws_bob_restart")
 
         def _token(pk, uid):
-            ts = str(fresh_ts_ms())
-            payload = f"{uid}.{ts}"
-            sig = pk.sign(payload.encode())
-            return f"{payload}.{base64.b64encode(sig).decode()}"
+            return make_token(pk, uid)
 
         def _auth(pk, uid):
             return {"Authorization": f"Bearer {_token(pk, uid)}"}
@@ -274,7 +271,7 @@ def test_ws_ice_restart_delivery():
                 "recipient_id": bob_id,
                 "signal_type": "call_ice_restart",
                 "call_id": "ws_call_restart",
-                "encrypted_payload": "restart_sdp",
+                "pqc_signature": FAKE_PQC_SIGNATURE, "encrypted_payload": "restart_sdp",
             }, headers=_auth(alice_pk, alice_id))
             assert resp.status_code == 200
             assert resp.json()["delivered"] is True

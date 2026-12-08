@@ -21,15 +21,6 @@
     <string name="onboarding_privacy_relay_body">A szerver csak titkosított borítékokat lát – az üzeneteidet nem tudja elolvasni.</string>
     <string name="onboarding_privacy_warning">Fontos: ha biztonsági mentés nélkül elveszíted ezt az eszközt, az identitásod és az üzenetelőzményeid nem állíthatók vissza.</string>
 
-    <!-- Key type -->
-    <string name="onboarding_keys_title">Válassz kulcstípust</string>
-    <string name="onboarding_keys_subtitle">Ez dönti el, milyen kriptográfiai algoritmusok védik az identitásodat.</string>
-    <string name="onboarding_keys_pq_title">Posztkvantumos</string>
-    <string name="onboarding_keys_pq_description">Véd a jövő kvantumszámítógépei ellen. NIST-szabványos algoritmusokat használ, mellettük biztonsági hálóként a klasszikus titkosítás is ott van.</string>
-    <string name="onboarding_keys_recommended">Ajánlott</string>
-    <string name="onboarding_keys_standard_title">Normál</string>
-    <string name="onboarding_keys_standard_description">Bevált, gyors, és milliók bíznak benne.</string>
-    <string name="onboarding_keys_legacy">Hagyományos</string>
 
     <!-- Invite and relay -->
     <string name="onboarding_invite_title">A meghívód</string>

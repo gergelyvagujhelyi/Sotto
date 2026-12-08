@@ -10,7 +10,7 @@ from httpx import AsyncClient
 
 from app.routers.identity import compute_fingerprint, rotation_payload, share_code_from_fingerprint
 from tests.e2e.conftest import User, bootstrap_user
-from tests.auth_helpers import fresh_ts_ms
+from tests.auth_helpers import fresh_ts_ms, generate_pqc_keys, pqc_rotation_fields
 
 
 def _b64(data: bytes) -> str:
@@ -24,10 +24,12 @@ def _new_ed25519():
 
 
 def _rotation_body(new_pk, new_pub_b64: str, new_id_b64: str) -> dict:
+    """A rotation to new keys, the post-quantum ones included (always required)."""
     return {
         "public_signing_key": new_pub_b64,
         "public_identity_key": new_id_b64,
         "new_key_proof": _b64(new_pk.sign(new_pub_b64.encode("utf-8"))),
+        **pqc_rotation_fields(generate_pqc_keys()),
     }
 
 
@@ -44,7 +46,7 @@ def test_share_code_matches_client_fingerprint_vector():
 
 @pytest.mark.asyncio
 async def test_bootstrap_share_code_commits_to_all_keys(client: AsyncClient):
-    user = await bootstrap_user(client, pqc=True, label="fp")
+    user = await bootstrap_user(client, label="fp")
     expected = share_code_from_fingerprint(compute_fingerprint(
         user.identity_key_b64, user.ed25519_pub_b64, user.pqc_ek_b64, user.mldsa_public_b64,
     ))
@@ -68,7 +70,10 @@ async def test_rotation_endorsed_by_wrong_key_rejected(client: AsyncClient, alic
     body = alice.endorse(_rotation_body(new_pk, new_pub, _b64(b"new_identity_wrong_signer")))
     # Re-sign the endorsement with the NEW key instead of the old one
     old_fp = bytes.fromhex(body["rotation_prev_fingerprint"])
-    new_fp = compute_fingerprint(body["public_identity_key"], body["public_signing_key"], "", "")
+    new_fp = compute_fingerprint(
+        body["public_identity_key"], body["public_signing_key"],
+        body["pqc_encapsulation_key"], body["pqc_signing_key"],
+    )
     body["rotation_signature"] = _b64(new_pk.sign(rotation_payload(alice.user_id, old_fp, new_fp)))
     resp = await client.put("/v1/identity/me/keys", json=body, headers=alice.auth_header())
     assert resp.status_code == 400
@@ -84,7 +89,7 @@ async def test_rotation_endorsement_must_reference_current_keys(client: AsyncCli
 
 
 @pytest.mark.asyncio
-async def test_pqc_rotation_requires_mldsa_endorsement(client: AsyncClient, alice_pqc: User):
+async def test_pqc_rotation_requires_mldsa_endorsement(client: AsyncClient, alice: User):
     from pqcrypto.sign.ml_dsa_65 import generate_keypair, sign
 
     new_pk, new_pub = _new_ed25519()
@@ -93,23 +98,25 @@ async def test_pqc_rotation_requires_mldsa_endorsement(client: AsyncClient, alic
     body = _rotation_body(new_pk, new_pub, _b64(b"pqc_new_identity_key"))
     body["pqc_signing_key"] = new_dsa_b64
     body["pqc_key_proof"] = _b64(sign(new_dsa_priv, new_dsa_b64.encode("utf-8")))
-    body = alice_pqc.endorse(body)
+    body = alice.endorse(body)
 
     missing = dict(body, rotation_pqc_signature="")
-    resp = await client.put("/v1/identity/me/keys", json=missing, headers=alice_pqc.auth_header())
+    resp = await client.put("/v1/identity/me/keys", json=missing, headers=alice.auth_header())
     assert resp.status_code == 400
 
     bogus = dict(body, rotation_pqc_signature=_b64(b"\x00" * 3309))
-    resp = await client.put("/v1/identity/me/keys", json=bogus, headers=alice_pqc.auth_header())
+    resp = await client.put("/v1/identity/me/keys", json=bogus, headers=alice.auth_header())
     assert resp.status_code == 400
 
-    resp = await client.put("/v1/identity/me/keys", json=body, headers=alice_pqc.auth_header())
+    resp = await client.put("/v1/identity/me/keys", json=body, headers=alice.auth_header())
     assert resp.status_code == 200
 
 
 @pytest.mark.asyncio
 async def test_bundle_publishes_verifiable_endorsement(client: AsyncClient, alice: User):
-    old_fp = compute_fingerprint(alice.identity_key_b64, alice.ed25519_pub_b64, "", "")
+    old_fp = compute_fingerprint(
+        alice.identity_key_b64, alice.ed25519_pub_b64, alice.pqc_ek_b64, alice.mldsa_public_b64,
+    )
     old_pub = Ed25519PublicKey.from_public_bytes(base64.b64decode(alice.ed25519_pub_b64))
 
     new_pk, new_pub = _new_ed25519()
@@ -136,11 +143,11 @@ async def test_bundle_publishes_verifiable_endorsement(client: AsyncClient, alic
 
 
 @pytest.mark.asyncio
-async def test_auth_rejects_invalid_mldsa_signature(client: AsyncClient, alice_pqc: User):
+async def test_auth_rejects_invalid_mldsa_signature(client: AsyncClient, alice: User):
     """Regression: an invalid ML-DSA token signature must not be accepted."""
     ts = str(fresh_ts_ms())
-    payload = f"{alice_pqc.user_id}.{ts}"
-    ed_sig = _b64(alice_pqc.ed25519_private.sign(payload.encode("utf-8")))
+    payload = f"{alice.user_id}.{ts}"
+    ed_sig = _b64(alice.ed25519_private.sign(payload.encode("utf-8")))
     bogus_pqc = _b64(b"\x00" * 3309)
     resp = await client.get(
         "/v1/messages/pending",
@@ -149,5 +156,5 @@ async def test_auth_rejects_invalid_mldsa_signature(client: AsyncClient, alice_p
     assert resp.status_code == 401
 
     # A genuine dual-signed token still works
-    resp = await client.get("/v1/messages/pending", headers=alice_pqc.auth_header())
+    resp = await client.get("/v1/messages/pending", headers=alice.auth_header())
     assert resp.status_code == 200

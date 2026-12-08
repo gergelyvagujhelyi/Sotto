@@ -213,7 +213,12 @@ class AddContactViewModel @Inject constructor(
                 _shareCodeInput.value = ""
             } catch (e: Exception) {
                 android.util.Log.e("AddContactVM", "Failed to add contact", e)
-                _state.value = AddContactState.Error(UiText.res(R.string.contacts_error_add_failed))
+                _state.value = AddContactState.Error(
+                    UiText.res(
+                        if (e is com.sotto.app.domain.repository.NoPostQuantumKeysException) R.string.contacts_error_no_pq_keys
+                        else R.string.contacts_error_add_failed,
+                    ),
+                )
             }
         }
     }

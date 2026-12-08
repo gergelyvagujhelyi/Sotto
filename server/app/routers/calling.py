@@ -40,6 +40,9 @@ async def relay_signal(
         raise HTTPException(status_code=400, detail="Invalid signal type")
     if request.recipient_id == x_user_id:
         raise HTTPException(status_code=400, detail="Cannot signal self")
+    # Every call is post-quantum: an offer carries the ML-KEM-768 ciphertext.
+    if request.signal_type == "call_offer" and not request.kem_ciphertext:
+        raise HTTPException(status_code=400, detail="kem_ciphertext is required on a call offer")
 
     # Per-user rate limit.
     if not await allow_call_signal(x_user_id):

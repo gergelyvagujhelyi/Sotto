@@ -47,16 +47,16 @@ class SessionResetSender @Inject constructor(
 
         val sigPayload = buildMessageSigPayload(senderId, recipientId, nonceBytes, bodyBytes)
         val signature = keyManager.sign(sigPayload)
-        // A signing failure throws rather than sending without ML-DSA: the receiver
-        // drops a PQC account's control message without it, so it would be lost while
-        // the caller thought it was sent (and wouldn't try again).
-        val pqcSigB64 = keyManager.getMlDsaPrivateKey()?.let { mlDsaPrivKey ->
-            try {
-                Base64.encodeToString(pqcProvider.sign(sigPayload, mlDsaPrivKey), Base64.NO_WRAP)
-            } finally {
-                mlDsaPrivKey.fill(0)
-            }
-        } ?: ""
+        // ML-DSA is required, and a signing failure throws rather than sending without it: the
+        // receiver drops a control message without it, so it would be lost while the caller
+        // thought it was sent (and wouldn't try again).
+        val mlDsaPrivKey = keyManager.getMlDsaPrivateKey()
+            ?: throw IllegalStateException("No ML-DSA key: can't sign the control message")
+        val pqcSigB64 = try {
+            Base64.encodeToString(pqcProvider.sign(sigPayload, mlDsaPrivKey), Base64.NO_WRAP)
+        } finally {
+            mlDsaPrivKey.fill(0)
+        }
 
         val request = SendMessageRequest(
             recipientId = recipientId,
