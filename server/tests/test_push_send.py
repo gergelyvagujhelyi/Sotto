@@ -96,3 +96,10 @@ async def test_a_call_push_ends_before_the_relay_drops_the_call_and_never_collap
     assert android.ttl == push.CALL_PUSH_TTL
     assert push.CALL_PUSH_TTL.total_seconds() <= wsm._PENDING_SIGNAL_TTL - 20
     assert android.collapse_key is None
+
+
+async def test_a_call_push_says_it_is_for_a_call(sent):
+    # The app signs in afresh for it even when it is connected: the relay may have kept the call
+    # beside a connection that never got it. Still no sender, and nothing about the call.
+    assert await push.send_push_notification(fid=FID, recipient_id="u1", sender_id="u2", for_call=True)
+    assert sent[0].data == {"type": "call"}
