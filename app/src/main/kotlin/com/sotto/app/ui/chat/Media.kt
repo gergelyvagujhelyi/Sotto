@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -88,9 +89,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -532,6 +535,75 @@ private fun PhotoThumb(message: Message) {
     }
 }
 
+/**
+ * Photos sent together (one album, MessageMedia.album) in one bubble: two to a row, the
+ * first across the whole width when there's an odd number. A tap opens that photo; holding
+ * or double-tapping any of them acts on the album's bubble, as on a single photo.
+ */
+@Composable
+internal fun AlbumGrid(photos: List<Message>) {
+    val label = pluralStringResource(R.plurals.chat_album, photos.size, photos.size)
+    val rows = remember(photos) {
+        val odd = photos.size % 2 == 1
+        buildList {
+            if (odd) add(photos.subList(0, 1))
+            addAll(photos.drop(if (odd) 1 else 0).chunked(2))
+        }
+    }
+    Column(
+        Modifier
+            .width(264.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .semantics { contentDescription = label },
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        rows.forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                row.forEach { photo ->
+                    AlbumTile(photo, Modifier.weight(1f).aspectRatio(if (row.size == 1) 2f else 1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumTile(message: Message, modifier: Modifier) {
+    val host = LocalChatMedia.current ?: return
+    val photo by rememberPhoto(message.id, maxSide = 480)
+    Box(
+        modifier
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+            .mediaClickable(onClickLabel = stringResource(R.string.chat_photo_open)) { host.openPhoto(message.id) },
+        contentAlignment = Alignment.Center,
+    ) {
+        val p = photo
+        if (p != null) {
+            Image(p, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            Icon(
+                if (message.id in failedPhotos) Icons.Rounded.BrokenImage else Icons.Rounded.Image,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+        if (message.media?.hd == true) {
+            Text(
+                "HD",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+        }
+    }
+}
+
 /** A photo on its own, full screen: pinch to zoom, drag to move, Back or ✕ to close. */
 @Composable
 fun PhotoViewer(messageId: String, message: Message?, onDismiss: () -> Unit) {
@@ -843,16 +915,19 @@ internal fun RecordingBar(
 }
 
 /**
- * A picked photo before it's sent, as in WhatsApp: the photo, an HD switch at the top
- * (off: the shrunk photo only; on: also its full-size copy), and the caption with Send.
- * Drawn over the chat in the app's own window (not a dialog), so the system bars and the
- * keyboard are kept clear the same way the composer keeps them clear.
+ * Picked photos before they're sent, as in WhatsApp: the chosen photo, an HD switch at the
+ * top (off: the shrunk photos only; on: also their full-size copies), and the caption with
+ * Send. With several, a strip of them under the photo picks which one shows, and a button
+ * at the top takes it out ([onRemove]). Drawn over the chat in the app's own window (not a
+ * dialog), so the system bars and the keyboard are kept clear the same way the composer
+ * keeps them clear.
  */
 @Composable
 fun PhotoSendScreen(
-    uri: android.net.Uri,
+    uris: List<android.net.Uri>,
     initialCaption: String,
     initialHd: Boolean,
+    onRemove: (android.net.Uri) -> Unit,
     onSend: (caption: String, hd: Boolean) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -860,9 +935,15 @@ fun PhotoSendScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     var caption by remember { mutableStateOf(initialCaption) }
     var hd by remember { mutableStateOf(initialHd) }
-    val preview by produceState<ImageBitmap?>(null, uri) {
-        value = withContext(Dispatchers.Default) {
-            runCatching { com.sotto.app.media.PhotoShrinker.decodeUpright(context, uri, 2048)?.asImageBitmap() }.getOrNull()
+    var shownUri by remember { mutableStateOf(uris.first()) }
+    // The shown one was taken out: the one now in its place (or the last).
+    val shown = shownUri.takeIf { it in uris } ?: uris.last()
+    // Read (true) with the picture, or null when this phone can't decode it (HEIC on some phones).
+    val preview by produceState<Pair<Boolean, ImageBitmap?>>(false to null, shown) {
+        // Not the last one while this one is read: what's shown is what the bin takes out.
+        value = false to null
+        value = true to withContext(Dispatchers.Default) {
+            runCatching { com.sotto.app.media.PhotoShrinker.decodeUpright(context, shown, 2048)?.asImageBitmap() }.getOrNull()
         }
     }
     androidx.activity.compose.BackHandler(onBack = onDismiss)
@@ -885,6 +966,18 @@ fun PhotoSendScreen(
                 Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.chat_photo_dont_send), tint = Color.White)
             }
             Spacer(Modifier.weight(1f))
+            if (uris.size > 1) {
+                IconButton(
+                    onClick = {
+                        val index = uris.indexOf(shown)
+                        shownUri = uris.getOrNull(index + 1) ?: uris.getOrNull(index - 1) ?: shown
+                        onRemove(shown)
+                    },
+                ) {
+                    Icon(Icons.Rounded.Delete, contentDescription = stringResource(R.string.chat_photo_remove), tint = Color.White)
+                }
+                Spacer(Modifier.width(8.dp))
+            }
             // The quality switch: HD sends the full-size copy too.
             val hdColors = if (hd) Color.White to Color.Black else Color.White.copy(alpha = 0.16f) to Color.White
             val hdState = stringResource(if (hd) R.string.chat_photo_hd_on else R.string.chat_photo_hd_off)
@@ -907,11 +1000,35 @@ fun PhotoSendScreen(
                 .fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            val p = preview
-            if (p != null) {
-                Image(p, contentDescription = stringResource(R.string.chat_photo_to_send), contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-            } else {
-                CircularProgressIndicator(color = Color.White)
+            val (read, p) = preview
+            when {
+                p != null -> Image(p, contentDescription = stringResource(R.string.chat_photo_to_send), contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                read -> Icon(
+                    Icons.Rounded.BrokenImage,
+                    contentDescription = stringResource(R.string.chat_error_photo_unreadable),
+                    tint = Color.White.copy(alpha = 0.7f),
+                    modifier = Modifier.size(56.dp),
+                )
+                else -> CircularProgressIndicator(color = Color.White)
+            }
+        }
+        if (uris.size > 1) {
+            androidx.compose.foundation.lazy.LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+            ) {
+                items(uris.size, key = { uris[it].toString() }) { i ->
+                    val uri = uris[i]
+                    PickedPhotoThumb(
+                        uri = uri,
+                        selected = uri == shown,
+                        label = stringResource(R.string.chat_photo_number, i + 1, uris.size),
+                        onClick = { shownUri = uri },
+                    )
+                }
             }
         }
         Row(
@@ -934,16 +1051,49 @@ fun PhotoSendScreen(
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(10.dp))
+            val sendLabel = pluralStringResource(R.plurals.chat_photos_send, uris.size, uris.size)
             Box(
                 Modifier
                     .size(52.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primary)
-                    .clickable(role = Role.Button, onClickLabel = stringResource(R.string.chat_photo_send)) { onSend(caption.trim(), hd) },
+                    .clickable(role = Role.Button, onClickLabel = sendLabel) { onSend(caption.trim(), hd) },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.ArrowUpward, contentDescription = stringResource(R.string.chat_photo_send), tint = MaterialTheme.colorScheme.onPrimary)
+                Icon(Icons.Rounded.ArrowUpward, contentDescription = sendLabel, tint = MaterialTheme.colorScheme.onPrimary)
             }
+        }
+    }
+}
+
+/** One of several picked photos in [PhotoSendScreen]'s strip; the [selected] one is outlined. */
+@Composable
+private fun PickedPhotoThumb(uri: android.net.Uri, selected: Boolean, label: String, onClick: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val thumb by produceState<Pair<Boolean, ImageBitmap?>>(false to null, uri) {
+        value = true to withContext(Dispatchers.Default) {
+            runCatching { com.sotto.app.media.PhotoShrinker.decodeUpright(context, uri, 192)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    Box(
+        Modifier
+            .size(56.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.16f))
+            .then(
+                if (selected) Modifier.border(2.dp, Color.White, RoundedCornerShape(10.dp)) else Modifier,
+            )
+            .clickable(role = Role.Tab, onClick = onClick)
+            .semantics {
+                contentDescription = label
+                this.selected = selected
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val (read, p) = thumb
+        when {
+            p != null -> Image(p, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            read -> Icon(Icons.Rounded.BrokenImage, contentDescription = null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(24.dp))
         }
     }
 }

@@ -20,7 +20,9 @@ import com.sotto.app.domain.usecase.SendMessageUseCase
 import com.sotto.app.ui.text.UiText
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -203,43 +205,79 @@ class GroupChatViewModel @Inject constructor(
         }
     }
 
-    fun sendPhoto(uri: android.net.Uri, hd: Boolean = false, caption: String = "") {
-        if (!canSend()) return
+    /** Sends the photos at [uris] as one album; see ChatViewModel.sendPhotos. */
+    fun sendPhotos(uris: List<android.net.Uri>, hd: Boolean = false, caption: String = "") {
+        if (uris.isEmpty() || !canSend()) return
         val replyTo = replyingTo.value
         val composer = draft.trim()
         if (caption.length > SendMessageUseCase.MAX_MESSAGE_LENGTH) {
             _error.value = UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH)
             return
         }
-        viewModelScope.launch {
-            val photo = withContext(Dispatchers.Default) {
-                runCatching { com.sotto.app.media.PhotoShrinker.shrink(appContext, uri) }.getOrNull()
-            }
-            if (photo == null) {
-                _error.value = UiText.res(R.string.chat_error_photo_unreadable)
-                return@launch
-            }
-            val made = if (hd) {
-                withContext(Dispatchers.Default) {
-                    runCatching {
-                        com.sotto.app.media.PhotoShrinker.shrink(
-                            appContext, uri,
-                            maxBytes = MediaPayload.HD_MAX_BYTES.toInt(),
-                            maxSide = com.sotto.app.media.PhotoShrinker.HD_SIDE,
-                            qualities = com.sotto.app.media.PhotoShrinker.HD_QUALITIES,
-                        )
-                    }.getOrNull()
+        val picked = uris.take(MediaPayload.MAX_ALBUM)
+        val album = if (picked.size > 1) MediaPayload.newAlbumId() else null
+        // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
+        album?.let(AlbumSends::start)
+        viewModelScope.launch(NonCancellable) {
+            var held = emptyList<android.net.Uri>()
+            try {
+                var index = 0
+                held = com.sotto.app.media.PhotoShrinker.holdPicked(appContext, picked)
+                for (uri in held) {
+                    val photo = com.sotto.app.media.PhotoShrinker.prepare(appContext, uri, hd)
+                    if (photo == null) {
+                        _error.value = UiText.res(R.string.chat_error_photo_unreadable)
+                        continue
+                    }
+                    if (photo.hdFailed) _error.value = UiText.res(R.string.chat_error_hd_failed)
+                    val first = index == 0
+                    val sent = sendMediaNow(
+                        MessageMedia(MediaKind.PHOTO, "image/jpeg", width = photo.normal.width, height = photo.normal.height, album = album, albumIndex = index),
+                        photo.normal.bytes,
+                        if (first) caption else "",
+                        if (first) replyTo else null,
+                        photo.full?.bytes,
+                    )
+                    // A failed photo that was stored stays as failed (and goes again), caption and
+                    // all; one that wasn't leaves its place, and the caption, to the next.
+                    if (sent || album == null || isStored(album, index)) index++
+                    if (first && sent && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
+                    // Left the group meanwhile, say: the rest wouldn't go either. Read from the
+                    // repository: the screen's flow stops a few seconds after the user leaves it.
+                    if (groups.observeGroup(groupId).first()?.status?.canSend != true) break
                 }
-            } else {
-                null
+            } finally {
+                com.sotto.app.media.PhotoShrinker.releasePicked(appContext, held)
+                album?.let(AlbumSends::end)
             }
-            if (hd && made == null) _error.value = UiText.res(R.string.chat_error_hd_failed)
-            val full = made?.takeIf { maxOf(it.width, it.height) > maxOf(photo.width, photo.height) }
-            val sent = sendMediaNow(
-                MessageMedia(MediaKind.PHOTO, "image/jpeg", width = photo.width, height = photo.height),
-                photo.bytes, caption, replyTo, full?.bytes,
-            )
-            if (sent && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
+        }
+    }
+
+    /** Whether our photo [index] of [album] is in the chat (stored, even if its send failed). */
+    private suspend fun isStored(album: String, index: Int): Boolean =
+        groups.observeMessages(groupId).first().any { it.isOutgoing && it.media?.album == album && it.media.albumIndex == index }
+
+    /**
+     * Unsends an album's [messages], all of them even if the user leaves the chat; meanwhile
+     * the album counts as in flight, so it isn't offered for unsending a second time.
+     */
+    fun unsendAll(messages: List<Message>) {
+        val unsendable = messages.filter { it.canUnsend }
+        if (unsendable.isEmpty() || !canSend()) return
+        val album = unsendable.first().media?.album
+        album?.let(AlbumSends::start)
+        viewModelScope.launch(NonCancellable) {
+            try {
+                for (message in unsendable) {
+                    try {
+                        groups.unsend(message.id)
+                    } catch (e: Exception) {
+                        _error.value = UiText.res(R.string.chat_error_unsend)
+                    }
+                }
+            } finally {
+                album?.let(AlbumSends::end)
+            }
         }
     }
 

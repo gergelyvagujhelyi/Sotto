@@ -16,6 +16,13 @@ import kotlin.math.roundToInt
 class ShrunkPhoto(val bytes: ByteArray, val width: Int, val height: Int)
 
 /**
+ * A picked photo made ready to send: the [normal] copy that travels in the message, and with
+ * HD its [full]-size copy (null when it's no bigger than the normal one). [hdFailed]: HD was
+ * asked for but couldn't be made (out of memory, say).
+ */
+class PreparedPhoto(val normal: ShrunkPhoto, val full: ShrunkPhoto?, val hdFailed: Boolean)
+
+/**
  * Shrinks a picked photo to travel inline (ADR-29): at most [MAX_SIDE] px on the long
  * side, turned upright, and re-encoded as JPEG at the best quality that fits in
  * [MediaPayload.MAX_BYTES]. Re-encoding keeps no metadata, so the photo's location,
@@ -27,6 +34,65 @@ object PhotoShrinker {
     const val HD_SIDE = 4096
     val HD_QUALITIES = intArrayOf(90, 85, 80)
     private val QUALITIES = intArrayOf(82, 72, 62, 52, 42)
+
+    /**
+     * Copies picked photos into this app's cache at once: an album is read one photo at a time
+     * over many seconds, and the picker's permission to read them may end with the screen
+     * that asked (on older phones). A photo that can't be copied keeps its own address (it
+     * fails to open later, and the user hears it). [releasePicked] deletes the copies, and
+     * [clearPicked] any a send left behind when the process ended.
+     */
+    suspend fun holdPicked(context: Context, uris: List<Uri>): List<Uri> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val dir = pickedDir(context).apply { mkdirs() }
+            uris.map { uri ->
+                runCatching {
+                    val file = java.io.File.createTempFile("photo", ".img", dir)
+                    try {
+                        val input = context.contentResolver.openInputStream(uri) ?: error("unreadable")
+                        input.use { i -> file.outputStream().use { i.copyTo(it) } }
+                    } catch (e: Exception) {
+                        file.delete()
+                        throw e
+                    }
+                    Uri.fromFile(file)
+                }.getOrDefault(uri)
+            }
+        }
+
+    /** Deletes the copies [holdPicked] made: only files in its own folder, never a photo it was given. */
+    fun releasePicked(context: Context, uris: List<Uri>) {
+        val dir = pickedDir(context).canonicalFile
+        uris.filter { it.scheme == "file" }.mapNotNull { uri -> uri.path?.let { java.io.File(it).canonicalFile } }
+            .filter { it.parentFile == dir }
+            .forEach { it.delete() }
+    }
+
+    /** At start, before any send: the copies of a send the process didn't live to finish. */
+    fun clearPicked(context: Context) {
+        pickedDir(context).listFiles()?.forEach { it.delete() }
+    }
+
+    private fun pickedDir(context: Context) = java.io.File(context.cacheDir, "picked")
+
+    /**
+     * The photo at [uri] shrunk to send, off the main thread, and with [hd] its full-size copy
+     * too. Null when it isn't a picture this phone can decode.
+     */
+    suspend fun prepare(context: Context, uri: Uri, hd: Boolean): PreparedPhoto? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val normal = runCatching { shrink(context, uri) }.getOrNull() ?: return@withContext null
+            val made = if (hd) {
+                runCatching {
+                    shrink(context, uri, maxBytes = MediaPayload.HD_MAX_BYTES.toInt(), maxSide = HD_SIDE, qualities = HD_QUALITIES)
+                }.getOrNull()
+            } else {
+                null
+            }
+            // Not for a picture that's no bigger than the normal one anyway.
+            val full = made?.takeIf { max(it.width, it.height) > max(normal.width, normal.height) }
+            PreparedPhoto(normal, full, hdFailed = hd && made == null)
+        }
 
     /** Null when the file isn't a picture this phone can decode. */
     fun shrink(

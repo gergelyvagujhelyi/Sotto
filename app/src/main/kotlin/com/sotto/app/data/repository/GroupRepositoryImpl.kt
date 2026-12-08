@@ -326,6 +326,8 @@ class GroupRepositoryImpl @Inject constructor(
             mediaSize = hdBytes?.size?.toLong() ?: 0,
             mediaState = if (hdKey != null) FileState.UPLOADING.wire else null,
             hdKey = hdKey,
+            albumId = media.album?.takeIf { media.kind == MediaKind.PHOTO },
+            albumIndex = media.albumIndex.takeIf { media.kind == MediaKind.PHOTO && media.album != null } ?: 0,
         )
         try {
             messageDao.insert(row)
@@ -402,7 +404,7 @@ class GroupRepositoryImpl @Inject constructor(
             val hd = row.hdKey?.let { hdKey ->
                 MediaPayload.Hd(row.attachmentId ?: throw IllegalStateException("HD copy not uploaded"), hdKey, row.mediaSize)
             }
-            val media = MessageMedia(kind, row.mediaMime.orEmpty(), row.mediaDurationMs, row.mediaWidth, row.mediaHeight)
+            val media = MessageMedia(kind, row.mediaMime.orEmpty(), row.mediaDurationMs, row.mediaWidth, row.mediaHeight, album = row.albumId, albumIndex = row.albumIndex)
             return MediaPayload.encode(media, bytes, row.plaintext, null, hd)
         }
         return row.plaintext
@@ -1386,6 +1388,8 @@ class GroupRepositoryImpl @Inject constructor(
             attachmentId = file?.id?.ifEmpty { null } ?: media?.hd?.id,
             hdKey = media?.hd?.key,
             thumbnail = file?.thumbnail,
+            albumId = media?.media?.album,
+            albumIndex = media?.media?.albumIndex ?: 0,
             groupId = group.id,
             groupMessageId = packet.id,
             relayId = inbound.relayId,
@@ -1611,6 +1615,7 @@ class GroupRepositoryImpl @Inject constructor(
         isOutgoing = isOutgoing,
         replyTo = replyToId?.let { ReplyRef(it, replyQuote.orEmpty(), replyToOwn) },
         media = media(),
+        album = albumId,
     )
 
     companion object {

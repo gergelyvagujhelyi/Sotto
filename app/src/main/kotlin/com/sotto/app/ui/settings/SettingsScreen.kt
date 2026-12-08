@@ -775,6 +775,8 @@ fun SettingsContent(
                     }
                 }
 
+                // Its own group, apart from Get new keys: a gap, as between the other groups.
+                Spacer(Modifier.height(16.dp))
                 SettingsGroup {
                     SettingsRow(
                         icon = Icons.Rounded.MonitorHeart,
