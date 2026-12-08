@@ -21,7 +21,6 @@ import com.sotto.app.ui.text.UiText
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -170,7 +169,6 @@ class GroupChatViewModel @Inject constructor(
     /** Unsend our [message] for every member (ADR-36); only while the user is one of them. */
     fun unsend(message: Message) {
         if (!message.canUnsend || !canSend()) return
-        message.media?.album?.let { stoppedAlbums += it }
         viewModelScope.launch {
             try {
                 groups.unsend(message.id)
@@ -218,43 +216,61 @@ class GroupChatViewModel @Inject constructor(
         val picked = uris.take(MediaPayload.MAX_ALBUM)
         val album = if (picked.size > 1) MediaPayload.newAlbumId() else null
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
+        album?.let(AlbumSends::start)
         viewModelScope.launch(NonCancellable) {
-            var index = 0
-            // Copies handed to the relay so far: each photo is one per member, and the relay takes
-            // a burst of 160 from an account, then 4 a second. Past 120, the photos are paced at
-            // that rate, so a big group's album isn't refused halfway and resent in pieces.
-            var copies = 0
-            for (uri in picked) {
-                if (album != null && album in stoppedAlbums) break
-                val photo = com.sotto.app.media.PhotoShrinker.prepare(appContext, uri, hd)
-                if (photo == null) {
-                    _error.value = UiText.res(R.string.chat_error_photo_unreadable)
-                    continue
+            try {
+                var index = 0
+                for (uri in picked) {
+                    val photo = com.sotto.app.media.PhotoShrinker.prepare(appContext, uri, hd)
+                    if (photo == null) {
+                        _error.value = UiText.res(R.string.chat_error_photo_unreadable)
+                        continue
+                    }
+                    if (photo.hdFailed) _error.value = UiText.res(R.string.chat_error_hd_failed)
+                    // One copy per member: a big group's album is paced under the relay's limit, so it
+                    // isn't refused halfway and resent in pieces.
+                    if (album != null) CopyPacer.relay.take(memberCopies())
+                    val first = index == 0
+                    val sent = sendMediaNow(
+                        MessageMedia(MediaKind.PHOTO, "image/jpeg", width = photo.normal.width, height = photo.normal.height, album = album, albumIndex = index),
+                        photo.normal.bytes,
+                        if (first) caption else "",
+                        if (first) replyTo else null,
+                        photo.full?.bytes,
+                    )
+                    // A failed send still counts: its photo stays as failed (and goes again), caption and all.
+                    index++
+                    if (first && sent && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
+                    // Left the group meanwhile, say: the rest wouldn't go either.
+                    if (group.value?.status?.canSend != true) break
                 }
-                if (photo.hdFailed) _error.value = UiText.res(R.string.chat_error_hd_failed)
-                val members = (group.value?.memberCount ?: 1).coerceAtLeast(1)
-                if (copies + members > PACE_AFTER_COPIES) delay(members * 60_000L / RELAY_COPIES_PER_MINUTE)
-                if (album != null && album in stoppedAlbums) break
-                val first = index == 0
-                val sent = sendMediaNow(
-                    MessageMedia(MediaKind.PHOTO, "image/jpeg", width = photo.normal.width, height = photo.normal.height, album = album, albumIndex = index),
-                    photo.normal.bytes,
-                    if (first) caption else "",
-                    if (first) replyTo else null,
-                    photo.full?.bytes,
-                )
-                copies += members
-                // A failed send still counts: its photo stays as failed (and goes again), caption and all.
-                index++
-                if (first && sent && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
-                // Left the group meanwhile, say: the rest wouldn't go either.
-                if (group.value?.status?.canSend != true) return@launch
+            } finally {
+                album?.let(AlbumSends::end)
             }
         }
     }
 
-    /** Albums the user unsent while their photos were still being sent: the rest aren't sent. */
-    private val stoppedAlbums = java.util.Collections.synchronizedSet(HashSet<String>())
+    /** How many copies a message to this group makes: one per member besides the user. */
+    private fun memberCopies(): Int = ((group.value?.memberCount ?: 2) - 1).coerceAtLeast(1)
+
+    /**
+     * Unsends an album's [messages]: each is a copy to every member, so in a big group they're
+     * paced like the album's sending was. Not stopped by leaving the chat.
+     */
+    fun unsendAll(messages: List<Message>) {
+        val unsendable = messages.filter { it.canUnsend }
+        if (unsendable.isEmpty() || !canSend()) return
+        viewModelScope.launch(NonCancellable) {
+            for (message in unsendable) {
+                if (unsendable.size > 1) CopyPacer.relay.take(memberCopies())
+                try {
+                    groups.unsend(message.id)
+                } catch (e: Exception) {
+                    _error.value = UiText.res(R.string.chat_error_unsend)
+                }
+            }
+        }
+    }
 
     private suspend fun sendMediaNow(media: MessageMedia, bytes: ByteArray, caption: String, replyTo: Message?, hdBytes: ByteArray? = null): Boolean {
         if (replyTo != null && replyingTo.value?.id == replyTo.id) cancelReply()
@@ -394,9 +410,5 @@ class GroupChatViewModel @Inject constructor(
         const val TAG = "GroupChatVM"
         const val KEY_DRAFT = "group_composer_draft"
         const val KEY_REPLY_TO = "group_composer_reply_to"
-
-        /** The relay's group token bucket (160 copies at once, 240 a minute): an album keeps under it. */
-        private const val PACE_AFTER_COPIES = 120
-        private const val RELAY_COPIES_PER_MINUTE = 240
     }
 }

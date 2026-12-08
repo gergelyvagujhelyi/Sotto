@@ -566,6 +566,8 @@ fun ChatContent(
     onReact: (Message, String) -> Unit = { _, _ -> },
     /** Unsend our message (ADR-36), once the user confirmed. */
     onUnsend: (Message) -> Unit = {},
+    /** Unsend an album's photos (a group paces them); by default one by one with [onUnsend]. */
+    onUnsendAlbum: ((List<Message>) -> Unit)? = null,
     /** Send a recorded voice message, or the photo picked. */
     onSendVoice: (com.sotto.app.media.VoiceRecording) -> Unit = {},
     onSendPhotos: (List<android.net.Uri>, Boolean, String) -> Unit = { _, _, _ -> },
@@ -707,14 +709,19 @@ fun ChatContent(
     var pickFor by remember { mutableStateOf<String?>(null) }
     // Our message the user picked Unsend for: asked first (kept over a rotation).
     var unsendFor by rememberSaveable { mutableStateOf<String?>(null) }
+    // Albums whose photos are still being handed over: they can't be unsent yet.
+    val albumsSending by AlbumSends.inFlight.collectAsState()
     unsendFor?.let { id ->
         val target = messages.firstOrNull { it.id == id }?.takeIf { it.canUnsend && group?.canSend != false }
-        // An album's bubble unsends every photo sent with it.
+        // An album's bubble unsends every photo sent with it, once all of them are out (one still
+        // going would arrive anyway).
         val album = target?.albumId
-        val targets = if (target == null || album == null) listOfNotNull(target) else {
-            messages.filter { it.albumId == album && it.senderId == target.senderId && it.canUnsend }
+        val photos = if (target == null || album == null) listOfNotNull(target) else {
+            messages.filter { it.albumId == album && it.senderId == target.senderId }
         }
-        if (target == null) {
+        val stillGoing = album != null && (album in albumsSending || photos.any { it.state == MessageState.SENDING })
+        val targets = photos.filter { it.canUnsend }
+        if (target == null || stillGoing) {
             // Gone, or no longer unsendable (it was unsent, or is being sent again). Not before the
             // history is in: after a restart the list starts empty, and the question should stay.
             if (historyLoaded) LaunchedEffect(id) { unsendFor = null }
@@ -724,7 +731,7 @@ fun ChatContent(
                 photos = if (album != null) targets.size else 0,
                 onConfirm = {
                     unsendFor = null
-                    targets.forEach(onUnsend)
+                    if (album != null && onUnsendAlbum != null) onUnsendAlbum(targets) else targets.forEach(onUnsend)
                 },
                 onDismiss = { unsendFor = null },
             )
@@ -811,7 +818,7 @@ fun ChatContent(
         try {
             // The rows may be being rebuilt (a message just arrived): wait a moment for this one.
             val index = kotlinx.coroutines.withTimeoutOrNull(2_000) {
-                androidx.compose.runtime.snapshotFlow { currentRows.value.indexOfFirst { it.key == "m:$id" } }.first { it >= 0 }
+                androidx.compose.runtime.snapshotFlow { currentRows.value.indexOfFirst { (it as? ChatRow.Entry)?.holds(id) == true } }.first { it >= 0 }
             }
             if (index != null) {
                 listState.animateScrollToItem(index)
@@ -886,7 +893,8 @@ fun ChatContent(
                                     now = now,
                                     contactName = (row as? ChatRow.Entry)?.message?.let(quoteAuthor) ?: quoteName,
                                     onReactionsClick = { id?.let { reactionsFor = it } },
-                                    pickRequested = id != null && id == pickFor,
+                                    pickRequested = (row as? ChatRow.Entry)?.holds(pickFor) == true,
+                                    albumSending = (row as? ChatRow.Entry)?.message?.albumId?.let { it in albumsSending } == true,
                                     onPickHandled = { pickFor = null },
                                     group = group,
                                     onReply = onReply,
@@ -1379,7 +1387,8 @@ internal sealed interface ChatRow {
         val groupedWithPrevious: Boolean,
         val album: List<Message> = emptyList(),
     ) : ChatRow {
-        override val key get() = "m:${message.id}"
+        // An album's row keeps one key while its photos arrive (its first may come last).
+        override val key get() = message.albumKey?.let { "a:$it" } ?: "m:${message.id}"
 
         /** Whether this row shows the message [id]: its own, or one of its album's photos. */
         fun holds(id: String?): Boolean = id != null && (message.id == id || album.any { it.id == id })
@@ -1490,6 +1499,8 @@ private fun ChatRowItem(
     onReactionsClick: () -> Unit = {},
     /** The sheet's "Change your reaction" asked for the picker; [onPickHandled] once it's open. */
     pickRequested: Boolean = false,
+    /** This row's album still has photos being handed over: it can't be unsent yet. */
+    albumSending: Boolean = false,
     onPickHandled: () -> Unit = {},
     onReply: (Message) -> Unit = {},
     onReact: (Message, String) -> Unit = { _, _ -> },
@@ -1511,7 +1522,7 @@ private fun ChatRowItem(
             val time = remember(row.time) { row.time.clockTime() }
             // In a group the user left, nobody can be told: Unsend isn't offered.
             // Nor for an album while any of its photos is still going out (it would arrive anyway).
-            val unsendable = message.canUnsend && group?.canSend != false && row.album.none { it.state == MessageState.SENDING }
+            val unsendable = message.canUnsend && group?.canSend != false && !albumSending && row.album.none { it.state == MessageState.SENDING }
             // What Copy in the held message's menu takes: its text, or a photo's or file's caption.
             val copyText = message.plaintext.trim().takeIf { message.canReply && it.isNotEmpty() }
             when {

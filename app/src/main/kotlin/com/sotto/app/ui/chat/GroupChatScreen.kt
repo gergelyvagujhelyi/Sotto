@@ -159,6 +159,7 @@ fun GroupChatScreen(
         onCancelReply = viewModel::cancelReply,
         onReact = viewModel::react,
         onUnsend = viewModel::unsend,
+        onUnsendAlbum = viewModel::unsendAll,
         onSendVoice = viewModel::sendVoice,
         onSendPhotos = { uris, hd, caption -> viewModel.sendPhotos(uris, hd, caption) },
         loadHd = viewModel::loadHd,
