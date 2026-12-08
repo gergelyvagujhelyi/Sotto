@@ -10,16 +10,16 @@ import org.bouncycastle.asn1.x509.AlgorithmIdentifier
 import org.bouncycastle.asn1.x9.X9ObjectIdentifiers
 import org.bouncycastle.crypto.params.ParametersWithRandom
 import org.bouncycastle.jcajce.spec.KEMKDFSpec
-import org.bouncycastle.pqc.jcajce.provider.util.KdfUtil
+import org.bouncycastle.jcajce.provider.asymmetric.util.KdfUtil
 import org.bouncycastle.jce.provider.BouncyCastleProvider
-import org.bouncycastle.pqc.crypto.mldsa.MLDSAParameters
-import org.bouncycastle.pqc.crypto.mldsa.MLDSAPrivateKeyParameters
-import org.bouncycastle.pqc.crypto.mldsa.MLDSASigner
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMExtractor
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMGenerator
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMParameters
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMPrivateKeyParameters
-import org.bouncycastle.pqc.crypto.mlkem.MLKEMPublicKeyParameters
+import org.bouncycastle.crypto.params.MLDSAParameters
+import org.bouncycastle.crypto.params.MLDSAPrivateKeyParameters
+import org.bouncycastle.crypto.signers.MLDSASigner
+import org.bouncycastle.crypto.kems.MLKEMExtractor
+import org.bouncycastle.crypto.kems.MLKEMGenerator
+import org.bouncycastle.crypto.params.MLKEMParameters
+import org.bouncycastle.crypto.params.MLKEMPrivateKeyParameters
+import org.bouncycastle.crypto.params.MLKEMPublicKeyParameters
 import org.bouncycastle.pqc.crypto.util.PublicKeyFactory
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -64,10 +64,18 @@ class BouncyCastlePqcProvider @Inject constructor() : PqcProvider {
         val kpg = KeyPairGenerator.getInstance(ALGORITHM, PROVIDER)
         kpg.initialize(MLKEMParameterSpec.ml_kem_768, SecureRandom())
         val kp = kpg.generateKeyPair()
-        return KemKeyPair(
-            encapsulationKey = kp.public.encoded,
-            decapsulationKey = kp.private.encoded,
-        )
+        return try {
+            KemKeyPair(
+                encapsulationKey = kp.public.encoded,
+                // Seed-only PKCS#8 exactly as Bouncy Castle 1.79 wrote it, the form every stored key has:
+                // since 1.80 the default adds the expanded key (2498 bytes), and even the seed-only form
+                // tags the seed differently ([0] instead of OCTET STRING).
+                decapsulationKey = seedOnlyKey(ML_KEM_768_PKCS8_HEADER, (kp.private as org.bouncycastle.jcajce.interfaces.MLKEMPrivateKey).seed),
+            )
+        } finally {
+            // The JCA key holds the seed and the expanded key: destroyed once the seed is out.
+            (kp.private as? javax.security.auth.Destroyable)?.let(::tryDestroy)
+        }
     }
 
     private val random = SecureRandom()
@@ -136,10 +144,15 @@ class BouncyCastlePqcProvider @Inject constructor() : PqcProvider {
         val kpg = KeyPairGenerator.getInstance(DSA_ALGORITHM, PROVIDER)
         kpg.initialize(MLDSAParameterSpec.ml_dsa_65, SecureRandom())
         val kp = kpg.generateKeyPair()
-        return DsaKeyPair(
-            publicKey = kp.public.encoded,
-            privateKey = kp.private.encoded,
-        )
+        return try {
+            DsaKeyPair(
+                publicKey = kp.public.encoded,
+                // Seed-only PKCS#8 exactly as Bouncy Castle 1.79 wrote it (see generateKemKeyPair).
+                privateKey = seedOnlyKey(ML_DSA_65_PKCS8_HEADER, (kp.private as org.bouncycastle.jcajce.interfaces.MLDSAPrivateKey).seed),
+            )
+        } finally {
+            (kp.private as? javax.security.auth.Destroyable)?.let(::tryDestroy)
+        }
     }
 
     override fun sign(data: ByteArray, privateKey: ByteArray): ByteArray {
@@ -201,16 +214,34 @@ class BouncyCastlePqcProvider @Inject constructor() : PqcProvider {
         256,
     )
 
-    /** The seed in a seed-only PKCS#8 key with this [header]; null for any other form. */
-    private fun seedOf(key: ByteArray, header: ByteArray, seedSize: Int): ByteArray? {
-        if (key.size != header.size + seedSize || header.indices.any { key[it] != header[it] }) return null
-        return key.copyOfRange(header.size, key.size)
+    /**
+     * The seed in a seed-only PKCS#8 key with this [header]; null for any other form. The seed's
+     * tag (the header's second-to-last byte) may also be Bouncy Castle 1.80+'s [0] (0x80) instead of
+     * 1.79's OCTET STRING (0x04): the same key, so it takes the wipeable path too.
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun seedOf(key: ByteArray, header: ByteArray, seedSize: Int): ByteArray? {
+        if (key.size != header.size + seedSize) return null
+        val tag = header.size - 2
+        val matches = header.indices.all { i ->
+            key[i] == header[i] || (i == tag && key[i] == SEED_TAG_SINCE_1_80)
+        }
+        return if (matches) key.copyOfRange(header.size, key.size) else null
+    }
+
+    /** [seed] in seed-only PKCS#8 with [header] (1.79's form); the seed copy is wiped. */
+    private fun seedOnlyKey(header: ByteArray, seed: ByteArray): ByteArray = try {
+        header + seed
+    } finally {
+        seed.fill(0)
     }
 
     companion object {
         /** BouncyCastle's seed-only PKCS#8 headers (OID 2.16.840.1.101.3.4.3.18 / .4.4.2). */
-        private val ML_DSA_65_PKCS8_HEADER = hexToBytes("3034020100300b060960864801650304031204220420")
-        private val ML_KEM_768_PKCS8_HEADER = hexToBytes("3054020100300b060960864801650304040204420440")
+        internal val ML_DSA_65_PKCS8_HEADER = hexToBytes("3034020100300b060960864801650304031204220420")
+        internal val ML_KEM_768_PKCS8_HEADER = hexToBytes("3054020100300b060960864801650304040204420440")
+        /** The seed's tag in Bouncy Castle 1.80+'s seed-only encoding (context-specific [0]). */
+        private const val SEED_TAG_SINCE_1_80: Byte = 0x80.toByte()
         private fun hexToBytes(hex: String) = ByteArray(hex.length / 2) { hex.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
 
         private const val ALGORITHM = "ML-KEM"
