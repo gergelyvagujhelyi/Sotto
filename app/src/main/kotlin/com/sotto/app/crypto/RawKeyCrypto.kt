@@ -6,7 +6,8 @@ import org.bouncycastle.math.ec.rfc8032.Ed25519
 /*
  * X25519 and Ed25519 computed straight on our key bytes. The JCA path (KeyFactory with a
  * PKCS8EncodedKeySpec, then a key object) copies the private key into objects we can't
- * wipe; these copy nothing. The results are exactly the JCA path's (RawKeyCryptoTest).
+ * wipe; these copy nothing. The results are exactly the JCA path's (RawKeyCryptoTest,
+ * DirectVerifyTest).
  * Keys are kept as BouncyCastle encodes them. A private key is PKCS#8: a fixed 16-byte
  * header and the 32-byte key, in version 2 (what BouncyCastle writes) followed by the public
  * key. A public key is X.509: a 12-byte header and the 32-byte key. A key in any other form
@@ -18,6 +19,7 @@ private val X25519_PKCS8_V2 = byteArrayOfHex("3051020101300506032b656e04220420")
 private val X25519_X509_HEADER = byteArrayOfHex("302a300506032b656e032100")
 private val ED25519_PKCS8_V1 = byteArrayOfHex("302e020100300506032b657004220420")
 private val ED25519_PKCS8_V2 = byteArrayOfHex("3051020101300506032b657004220420")
+private val ED25519_X509_HEADER = byteArrayOfHex("302a300506032b6570032100")
 /** In version 2, after the private key: the public key, as [1] IMPLICIT BIT STRING (RFC 5958). */
 private val PKCS8_V2_PUBLIC_KEY_TAG = byteArrayOfHex("812100")
 private const val PKCS8_HEADER_SIZE = 16
@@ -40,6 +42,26 @@ internal fun rawEd25519Sign(privateKey: ByteArray, data: ByteArray): ByteArray? 
     val signature = ByteArray(Ed25519.SIGNATURE_SIZE)
     Ed25519.sign(privateKey, PKCS8_HEADER_SIZE, data, 0, data.size, signature, 0)
     return signature
+}
+
+/**
+ * Whether [signature] is [publicKey]'s Ed25519 signature of [data]; null for a key not in our
+ * encoding, or one whose 32 bytes aren't a point Ed25519 takes for a key: its caller takes the
+ * JCA path, which refuses such a key by throwing, as it always has.
+ *
+ * No key is kept from copies here: a public key isn't secret. This is for time. The JCA path
+ * looks the algorithm up in the security providers and builds a key factory, a key object and
+ * a signature object before it checks anything, and in a newly started app that took 0.68 s
+ * on a Galaxy Note 9 the first time (0.02 s later on), on the main thread, between a call's
+ * offer arriving and the phone ringing. It ends in this same function of Bouncy Castle, after
+ * the same checks of the key: what is accepted and refused doesn't change (DirectVerifyTest).
+ */
+internal fun rawEd25519Verify(publicKey: ByteArray, data: ByteArray, signature: ByteArray): Boolean? {
+    if (!publicKey.isX509(ED25519_X509_HEADER)) return null
+    // What the JCA path's key factory checks as it reads the key, and throws over.
+    if (!Ed25519.validatePublicKeyPartial(publicKey, ED25519_X509_HEADER.size)) return null
+    if (signature.size != Ed25519.SIGNATURE_SIZE) return false
+    return Ed25519.verify(signature, 0, publicKey, ED25519_X509_HEADER.size, data, 0, data.size)
 }
 
 private fun ByteArray.startsWith(prefix: ByteArray, at: Int = 0): Boolean =

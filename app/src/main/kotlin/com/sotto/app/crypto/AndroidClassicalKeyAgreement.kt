@@ -51,6 +51,9 @@ class AndroidClassicalKeyAgreement @Inject constructor() : ClassicalKeyAgreement
     }
 
     override fun verify(data: ByteArray, signature: ByteArray, publicSigningKey: ByteArray): Boolean {
+        // Straight on the key bytes: the JCA path's lookups cost a newly started app most of
+        // a second before the first check (RawKeyCrypto.kt). A key in another form goes on below.
+        rawEd25519Verify(publicSigningKey, data, signature)?.let { return it }
         val kf = KeyFactory.getInstance("Ed25519", provider)
         val pubKey = kf.generatePublic(X509EncodedKeySpec(publicSigningKey))
         val sig = Signature.getInstance("Ed25519", provider)
