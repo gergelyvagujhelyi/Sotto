@@ -190,10 +190,8 @@ android {
 
     packaging {
         resources {
-            excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
-            // Bouncy Castle's tables for Picnic, a post-quantum signature Sotto never uses (it
-            // signs with ML-DSA): 1.2 MB of the APK.
-            excludes += "org/bouncycastle/pqc/crypto/picnic/**"
+            // Bouncy Castle's OSGi manifests, one per Java version it targets (9, 11, 15, 17, 23 in 1.87).
+            excludes += "META-INF/versions/*/OSGI-INF/MANIFEST.MF"
         }
         // Native code (WebRTC, SQLCipher: about 80 % of the APK) compressed in the APK. Stored
         // uncompressed it can run from the APK as it is, but Sotto is downloaded from GitHub, not

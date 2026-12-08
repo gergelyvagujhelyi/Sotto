@@ -10,6 +10,7 @@ import pytest
 from httpx import AsyncClient
 
 from tests.e2e.conftest import User, bootstrap_user
+from tests.auth_helpers import FAKE_PQC_SIGNATURE
 
 
 # ── Contact discovery ────────────────────────────────────────────────
@@ -27,12 +28,12 @@ async def test_add_contact_via_share_code(client: AsyncClient, alice: User, bob:
 
 
 @pytest.mark.asyncio
-async def test_add_pqc_contact_returns_pqc_keys(client: AsyncClient, alice: User, bob_pqc: User):
+async def test_add_pqc_contact_returns_pqc_keys(client: AsyncClient, alice: User, bob: User):
     """Resolving a PQC-enabled contact returns their ML-DSA and ML-KEM keys."""
-    resp = await client.get(f"/v1/identity/resolve/{bob_pqc.share_code}")
+    resp = await client.get(f"/v1/identity/resolve/{bob.share_code}")
     bundle = resp.json()
-    assert bundle["pqc_signing_key"] == bob_pqc.mldsa_public_b64
-    assert bundle["pqc_encapsulation_key"] == bob_pqc.pqc_ek_b64
+    assert bundle["pqc_signing_key"] == bob.mldsa_public_b64
+    assert bundle["pqc_encapsulation_key"] == bob.pqc_ek_b64
 
 
 @pytest.mark.asyncio
@@ -53,7 +54,7 @@ async def test_full_message_flow(client: AsyncClient, alice: User, bob: User):
         json={
             "recipient_id": bob.user_id,
             "encrypted_body": base64.b64encode(b"encrypted_hello").decode(),
-            "nonce": base64.b64encode(b"nonce_12bytes").decode(),
+            "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": base64.b64encode(b"nonce_12bytes").decode(),
             "signature": base64.b64encode(b"ed25519_sig_placeholder").decode(),
         },
         headers=alice.auth_header(),
@@ -88,24 +89,24 @@ async def test_full_message_flow(client: AsyncClient, alice: User, bob: User):
 
 
 @pytest.mark.asyncio
-async def test_pqc_message_with_signature(client: AsyncClient, alice_pqc: User, bob_pqc: User):
+async def test_pqc_message_with_signature(client: AsyncClient, alice: User, bob: User):
     """PQC users include pqc_signature field — server stores and returns it."""
     pqc_sig = base64.b64encode(b"mldsa65_signature_placeholder").decode()
 
     send_resp = await client.post(
         "/v1/messages/send",
         json={
-            "recipient_id": bob_pqc.user_id,
+            "recipient_id": bob.user_id,
             "encrypted_body": base64.b64encode(b"pqc_encrypted").decode(),
             "nonce": base64.b64encode(b"pqc_nonce_12b").decode(),
             "signature": base64.b64encode(b"ed_sig").decode(),
             "pqc_signature": pqc_sig,
         },
-        headers=alice_pqc.auth_header(),
+        headers=alice.auth_header(),
     )
     assert send_resp.status_code == 200
 
-    fetch_resp = await client.get("/v1/messages/pending", headers=bob_pqc.auth_header())
+    fetch_resp = await client.get("/v1/messages/pending", headers=bob.auth_header())
     messages = fetch_resp.json()
     assert len(messages) == 1
     assert messages[0]["pqc_signature"] == pqc_sig
@@ -120,7 +121,7 @@ async def test_bidirectional_messaging(client: AsyncClient, alice: User, bob: Us
         json={
             "recipient_id": bob.user_id,
             "encrypted_body": "from_alice",
-            "nonce": "nonce_a",
+            "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "nonce_a",
         },
         headers=alice.auth_header(),
     )
@@ -131,7 +132,7 @@ async def test_bidirectional_messaging(client: AsyncClient, alice: User, bob: Us
         json={
             "recipient_id": alice.user_id,
             "encrypted_body": "from_bob",
-            "nonce": "nonce_b",
+            "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "nonce_b",
         },
         headers=bob.auth_header(),
     )
@@ -156,7 +157,7 @@ async def test_message_to_nonexistent_user_fails(client: AsyncClient, alice: Use
         json={
             "recipient_id": "does_not_exist",
             "encrypted_body": "hello",
-            "nonce": "nonce",
+            "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "nonce",
         },
         headers=alice.auth_header(),
     )
@@ -172,7 +173,7 @@ async def test_message_ordering_preserved(client: AsyncClient, alice: User, bob:
             json={
                 "recipient_id": bob.user_id,
                 "encrypted_body": f"msg_{i}",
-                "nonce": f"nonce_{i}",
+                "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": f"nonce_{i}",
             },
             headers=alice.auth_header(),
         )
@@ -193,7 +194,7 @@ async def test_partial_ack(client: AsyncClient, alice: User, bob: User):
             json={
                 "recipient_id": bob.user_id,
                 "encrypted_body": f"msg_{i}",
-                "nonce": f"n_{i}",
+                "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": f"n_{i}",
             },
             headers=alice.auth_header(),
         )

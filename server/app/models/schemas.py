@@ -8,8 +8,10 @@ from pydantic import BaseModel, Field, model_validator
 class BootstrapRequest(BaseModel):
     public_signing_key: str = Field(..., max_length=4096)
     public_identity_key: str = Field(..., max_length=4096)
-    pqc_encapsulation_key: str = Field("", max_length=8192)
-    pqc_signing_key: str = Field("", max_length=8192)
+    # Both post-quantum keys are required (no classical-only accounts); the
+    # handler checks they are ML-KEM-768 / ML-DSA-65 keys of the right size.
+    pqc_encapsulation_key: str = Field(..., max_length=8192)
+    pqc_signing_key: str = Field(..., max_length=8192)
     fcm_token: Optional[str] = Field(None, max_length=4096)
     # Needed on an invite-only relay once its first account exists.
     invite_code: str = Field("", max_length=64)
@@ -43,6 +45,8 @@ class ResolveShareCodeResponse(BaseModel):
 class KeyRotationRequest(BaseModel):
     public_signing_key: str = Field(..., max_length=4096)
     public_identity_key: str = Field(..., max_length=4096)
+    # Both required in practice (checked in the handler, for stable error order):
+    # a rotation without new post-quantum keys, or with "" for one, is refused.
     pqc_encapsulation_key: Optional[str] = Field(None, max_length=8192)
     pqc_signing_key: Optional[str] = Field(None, max_length=8192)
     new_key_proof: str = Field(..., max_length=512, description="Signature of the new public_signing_key by the new private key (proof of possession)")
@@ -50,7 +54,7 @@ class KeyRotationRequest(BaseModel):
     # Required (validated in the handler so ordering of error responses is stable)
     rotation_prev_fingerprint: str = Field("", max_length=64, description="Hex fingerprint of the current (old) key set")
     rotation_signature: str = Field("", max_length=512, description="Ed25519 signature by the OLD signing key over the rotation payload")
-    rotation_pqc_signature: str = Field("", max_length=4608, description="ML-DSA-65 signature by the OLD PQC signing key over the rotation payload (required if one is set)")
+    rotation_pqc_signature: str = Field("", max_length=4608, description="ML-DSA-65 signature by the OLD PQC signing key over the rotation payload (always required)")
 
 
 class SendMessageRequest(BaseModel):
@@ -59,7 +63,9 @@ class SendMessageRequest(BaseModel):
     nonce: str = Field(..., max_length=4096)  # Carries ratchet header JSON; first PQC msg includes ML-KEM ciphertext (~1.6 KB)
     ephemeral_public_key: str = Field("", max_length=4096)
     signature: str = Field("", max_length=512)
-    pqc_signature: str = Field("", max_length=4608)  # ML-DSA-65 signature
+    # ML-DSA-65 signature. Required: the relay doesn't verify it (the recipient
+    # does), but refuses an envelope without one.
+    pqc_signature: str = Field(..., min_length=1, max_length=4608)
     # Sender's local id for this message. A resend after a lost response reuses
     # it, so the relay can recognise the message instead of storing it twice.
     client_message_id: str = Field("", max_length=64)
@@ -163,8 +169,12 @@ class CallSignalRequest(BaseModel):
     call_id: str = Field(..., max_length=128)
     encrypted_payload: str = Field(..., max_length=65536)
     signature: str = Field("", max_length=512)
-    pqc_signature: str = Field("", max_length=4608)  # ML-DSA-65 signature (~4412 B base64)
-    kem_ciphertext: str = Field("", max_length=2048)  # ML-KEM-768 ciphertext (~1452 B base64); only on call_offer
+    # ML-DSA-65 signature (~4412 B base64). Required: the relay doesn't verify it
+    # (the peer does), but refuses a signal without one.
+    pqc_signature: str = Field(..., min_length=1, max_length=4608)
+    # ML-KEM-768 ciphertext (~1452 B base64): required on a call_offer (checked in
+    # the handler), not sent with other signals.
+    kem_ciphertext: str = Field("", max_length=2048)
 
 
 class CallSignalResponse(BaseModel):

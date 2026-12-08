@@ -64,7 +64,6 @@ class MessageSigningAndResetTest {
         publicIdentityKey = ByteArray(32) { 1 }, publicSigningKey = ByteArray(32) { 2 },
         pqcSigningKey = ByteArray(1952) { 3 },
     )
-    private val classicalContact = pqcContact.copy(pqcSigningKey = ByteArray(0))
 
     private fun b64(bytes: ByteArray) = java.util.Base64.getEncoder().encodeToString(bytes)
 
@@ -137,7 +136,7 @@ class MessageSigningAndResetTest {
         signature = b64(ByteArray(64)), pqcSignature = pqcSignature, timestamp = 1_000L,
     )
 
-    private fun controlDto(id: String, json: String, pqcSignature: String = "") = PendingMessageDto(
+    private fun controlDto(id: String, json: String, pqcSignature: String = b64(ByteArray(8))) = PendingMessageDto(
         messageId = id, senderId = "peer", encryptedBody = "", nonce = b64(json.toByteArray()),
         signature = b64(ByteArray(64)), pqcSignature = pqcSignature, timestamp = 1_000L,
     )
@@ -261,7 +260,7 @@ class MessageSigningAndResetTest {
     }
 
     @Test
-    fun `with ML-DSA keys a message carries both signatures, without them only Ed25519`() = runTest {
+    fun `a message carries both signatures, and without an ML-DSA key it isn't sent`() = runTest {
         stubSendableSession()
         val sent = mutableListOf<SendMessageRequest>()
         coEvery { apiService.sendMessage(capture(sent)) } returns SendMessageResponse("relay-1", 2_000L)
@@ -269,12 +268,23 @@ class MessageSigningAndResetTest {
 
         every { keyManager.getMlDsaPrivateKey() } returns ByteArray(32) { 7 }
         assertEquals(MessageState.SENT, repo.sendMessage("conv", "peer", "Hej", null).state)
-        every { keyManager.getMlDsaPrivateKey() } returns null
-        assertEquals(MessageState.SENT, repo.sendMessage("conv", "peer", "Hej igen", null).state)
+        assertEquals(b64(ByteArray(16) { 5 }), sent.single().pqcSignature)
+        assertTrue(sent.single().signature.isNotEmpty())
 
-        assertEquals(b64(ByteArray(16) { 5 }), sent[0].pqcSignature)
-        assertEquals("", sent[1].pqcSignature)
-        assertTrue(sent.all { it.signature.isNotEmpty() })
+        // No classical-only send: the receiver would refuse it anyway.
+        every { keyManager.getMlDsaPrivateKey() } returns null
+        runCatching { repo.sendMessage("conv", "peer", "Hej igen", null) }
+        assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun `a message from a contact we hold no ML-DSA key for is not accepted on Ed25519 alone`() = runTest {
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact.copy(pqcSigningKey = ByteArray(0))
+        coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("m1"))
+
+        repo.fetchPendingAndWait()
+
+        coVerify(exactly = 0) { cryptoEngine.decrypt(any(), any()) }
     }
 
     @Test
@@ -301,7 +311,7 @@ class MessageSigningAndResetTest {
         repo.fetchPendingAndWait()
         coVerify(exactly = 1) { apiService.acknowledgeMessages(AckRequest(listOf("m1"))) }
         coVerify(exactly = 1) { messageDao.insert(match<MessageEntity> { it.id == "m1" && it.state == MessageState.REJECTED.name }) }
-        coVerify(exactly = 0) { cryptoEngine.decrypt(any(), any(), any()) }
+        coVerify(exactly = 0) { cryptoEngine.decrypt(any(), any()) }
     }
 
     @Test
@@ -309,7 +319,7 @@ class MessageSigningAndResetTest {
         coEvery { contactDao.getByUserId("peer") } returns pqcContact
         val now = System.currentTimeMillis()
         coEvery { apiService.fetchPendingMessages() } returns
-            listOf(controlDto("c1", """{"ctrl":"session_reset","ts":$now,"n":"ab"}"""))
+            listOf(controlDto("c1", """{"ctrl":"session_reset","ts":$now,"n":"ab"}""", pqcSignature = ""))
 
         repeat(3) { repo.fetchPendingAndWait() }
 
@@ -321,7 +331,7 @@ class MessageSigningAndResetTest {
 
     /** Three syncs of an undecryptable [id]: the third gives up on it (and may send a reset). */
     private suspend fun failToDecrypt(id: String) {
-        coEvery { cryptoEngine.decrypt(any(), any(), any()) } throws SecurityException("No session could decrypt the message")
+        coEvery { cryptoEngine.decrypt(any(), any()) } throws SecurityException("No session could decrypt the message")
         coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto(id))
         repeat(3) { repo.fetchPendingAndWait() }
     }
@@ -330,8 +340,8 @@ class MessageSigningAndResetTest {
     fun `tries count across processes, so a phone that stops Sotto between syncs still gives up and asks for a reset`() = runTest {
         // Samsung stopped Sotto after each push: a new process every sync. The count used to
         // start again each time, so the message (and all after it) was held for good.
-        coEvery { contactDao.getByUserId("peer") } returns classicalContact
-        coEvery { cryptoEngine.decrypt(any(), any(), any()) } throws SecurityException("No session could decrypt the message")
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
+        coEvery { cryptoEngine.decrypt(any(), any()) } throws SecurityException("No session could decrypt the message")
         coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("lost"))
 
         repeat(3) { newRepo().fetchPendingAndWait() }
@@ -343,7 +353,7 @@ class MessageSigningAndResetTest {
 
     @Test
     fun `one broken session gets one session reset, however many messages fail`() = runTest {
-        coEvery { contactDao.getByUserId("peer") } returns classicalContact
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
 
         failToDecrypt("m1")
         failToDecrypt("m2")
@@ -354,13 +364,13 @@ class MessageSigningAndResetTest {
 
     @Test
     fun `a session that breaks again after working gets another reset`() = runTest {
-        coEvery { contactDao.getByUserId("peer") } returns classicalContact
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
 
         failToDecrypt("m1")
         coVerify(exactly = 1) { sessionResetSender.send("peer", any(), any()) }
 
         // The peer started a new session: their next message decrypts.
-        coEvery { cryptoEngine.decrypt(any(), any(), any()) } returns "Hej".toByteArray()
+        coEvery { cryptoEngine.decrypt(any(), any()) } returns "Hej".toByteArray()
         coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("ok"))
         repo.fetchPendingAndWait()
 
@@ -370,7 +380,7 @@ class MessageSigningAndResetTest {
 
     @Test
     fun `a reset that could not be sent is tried again on the next failure`() = runTest {
-        coEvery { contactDao.getByUserId("peer") } returns classicalContact
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
         coEvery { sessionResetSender.send(any(), any(), any()) } throws IllegalStateException("relay down") andThen Unit
 
         failToDecrypt("m1")
@@ -487,10 +497,10 @@ class MessageSigningAndResetTest {
     @Test
     fun `a contact's word that they have our file marks it delivered, and only that file`() = runTest {
         every { keyManager.getUserId() } returns "me"
-        coEvery { contactDao.getByUserId("peer") } returns classicalContact
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
         coEvery { messageDao.getOutgoingFilesNotReceived("peer") } returns listOf("other", "f4")
         val theirId = ReceiptManager.relayMessageId("me", "f4")
-        coEvery { cryptoEngine.decrypt(any(), any(), any()) } returns
+        coEvery { cryptoEngine.decrypt(any(), any()) } returns
             com.sotto.app.domain.model.FileUpdatePayload.encodeGot(theirId).toByteArray()
         coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("u1"))
 
@@ -595,7 +605,7 @@ class MessageSigningAndResetTest {
 
     @Test
     fun `a signed session reset without a timestamp is dropped`() = runTest {
-        coEvery { contactDao.getByUserId("peer") } returns classicalContact
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
         coEvery { apiService.fetchPendingMessages() } returns
             listOf(controlDto("c1", """{"ctrl":"session_reset","n":"ab"}"""))
 
@@ -607,7 +617,7 @@ class MessageSigningAndResetTest {
 
     @Test
     fun `a signed session reset with a timestamp is applied, and the app always sends one`() = runTest {
-        coEvery { contactDao.getByUserId("peer") } returns classicalContact
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
         val now = System.currentTimeMillis()
         coEvery { apiService.fetchPendingMessages() } returns
             listOf(controlDto("c2", """{"ctrl":"session_reset","ts":$now,"n":"ab"}"""))
@@ -616,7 +626,8 @@ class MessageSigningAndResetTest {
         coVerify(exactly = 1) { cryptoEngine.resetSession("peer") }
 
         val sender = SessionResetSender(keyManager, pqcProvider, apiService)
-        every { keyManager.getMlDsaPrivateKey() } returns null
+        every { keyManager.getMlDsaPrivateKey() } returns ByteArray(32) { 7 }
+        every { pqcProvider.sign(any(), any()) } returns ByteArray(16) { 5 }
         every { keyManager.sign(any()) } returns ByteArray(64)
         val sent = slot<SendMessageRequest>()
         coEvery { apiService.sendMessage(capture(sent)) } returns SendMessageResponse("r", 1L)
@@ -636,9 +647,9 @@ class MessageSigningAndResetTest {
     )
 
     private suspend fun receiveUnsend(of: String) {
-        coEvery { contactDao.getByUserId("peer") } returns classicalContact
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
         coEvery { conversationDao.getByContactId("peer") } returns conversation(true)
-        coEvery { cryptoEngine.decrypt(any(), any(), any()) } returns com.sotto.app.domain.model.UnsendPayload.encode(of).toByteArray()
+        coEvery { cryptoEngine.decrypt(any(), any()) } returns com.sotto.app.domain.model.UnsendPayload.encode(of).toByteArray()
         coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("u1"))
         repo.fetchPendingAndWait()
     }
@@ -729,10 +740,10 @@ class MessageSigningAndResetTest {
 
     private suspend fun receivePhoto(approved: Boolean) {
         coEvery { mediaStore.save(any(), any()) } returns ByteArray(32)
-        coEvery { contactDao.getByUserId("peer") } returns classicalContact
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
         coEvery { conversationDao.getByContactId("peer") } returns conversation(approved)
         val photo = com.sotto.app.domain.model.MessageMedia(com.sotto.app.domain.model.MediaKind.PHOTO, "image/jpeg", width = 4, height = 3)
-        coEvery { cryptoEngine.decrypt(any(), any(), any()) } returns
+        coEvery { cryptoEngine.decrypt(any(), any()) } returns
             com.sotto.app.domain.model.MediaPayload.encode(photo, byteArrayOf(9, 9, 9), "Titta").toByteArray()
         coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("p1"))
         repo.fetchPendingAndWait()

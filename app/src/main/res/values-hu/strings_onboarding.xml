@@ -19,7 +19,6 @@
     <string name="onboarding_privacy_relay_body">A szerver továbbítja az üzeneteidet, de nem tudja elolvasni őket. Azt viszont látja, ki kivel és mikor beszél.</string>
     <string name="onboarding_privacy_warning">Ha elveszíted ezt a telefont, vagy törlöd a Sottót, a fiókod és az üzeneteid végleg elvesznek.</string>
 
-    <!-- Key type -->
 
     <!-- Invite and relay -->
     <string name="onboarding_invite_title">A meghívód</string>

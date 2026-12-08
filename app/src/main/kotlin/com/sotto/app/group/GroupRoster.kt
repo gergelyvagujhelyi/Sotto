@@ -126,10 +126,10 @@ class SigningKeys(val ed25519: ByteArray, val mlDsa: ByteArray)
 
 /** Signs as the local account and checks others' signatures (Ed25519 and ML-DSA-65). */
 interface GroupSignatures {
-    /** Ed25519 and ML-DSA-65 signatures (base64) over [data]; the second is "" without a post-quantum key. */
+    /** Ed25519 and ML-DSA-65 signatures (base64) over [data]; throws without the ML-DSA key. */
     fun sign(data: ByteArray): Pair<String, String>
 
-    /** Both signatures check out against [keys]; ML-DSA is required whenever [keys] has a post-quantum key. */
+    /** Both signatures check out against [keys]; ML-DSA is always required (no key, no pass). */
     fun verify(data: ByteArray, signature: String, pqcSignature: String, keys: SigningKeys): Boolean
 }
 

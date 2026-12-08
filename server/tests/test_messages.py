@@ -5,7 +5,7 @@ import base64
 import pytest
 from httpx import AsyncClient
 
-from tests.auth_helpers import generate_ed25519_keypair, make_auth_header
+from tests.auth_helpers import FAKE_PQC_SIGNATURE, pqc_bootstrap_fields, generate_ed25519_keypair, make_auth_header
 
 
 async def _bootstrap_user(client: AsyncClient, label: str) -> dict:
@@ -19,7 +19,7 @@ async def _bootstrap_user(client: AsyncClient, label: str) -> dict:
         json={
             "public_signing_key": pub_key_b64,
             "public_identity_key": base64.b64encode(f"id_{label}_padding!".encode()).decode(),
-            "pqc_encapsulation_key": "",
+            **pqc_bootstrap_fields(private_key),
         },
     )
     data = resp.json()
@@ -44,7 +44,7 @@ async def test_send_and_fetch_message(client: AsyncClient):
         json={
             "recipient_id": bob["user_id"],
             "encrypted_body": base64.b64encode(b"encrypted_hello").decode(),
-            "nonce": base64.b64encode(b"nonce_12byte").decode(),
+            "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": base64.b64encode(b"nonce_12byte").decode(),
         },
         headers=_auth(alice),
     )
@@ -78,7 +78,7 @@ async def test_ack_deletes_messages(client: AsyncClient):
         json={
             "recipient_id": bob["user_id"],
             "encrypted_body": "encrypted",
-            "nonce": "nonce",
+            "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "nonce",
         },
         headers=_auth(alice),
     )
@@ -124,7 +124,7 @@ async def test_multiple_messages_ordered(client: AsyncClient):
             json={
                 "recipient_id": bob["user_id"],
                 "encrypted_body": f"msg_{i}",
-                "nonce": f"nonce_{i}",
+                "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": f"nonce_{i}",
             },
             headers=_auth(alice),
         )
@@ -150,7 +150,7 @@ async def test_resend_with_same_client_id_is_stored_once(client: AsyncClient):
         return {
             "recipient_id": bob["user_id"],
             "encrypted_body": base64.b64encode(ct).decode(),
-            "nonce": base64.b64encode(b"nonce_12byte").decode(),
+            "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": base64.b64encode(b"nonce_12byte").decode(),
             "client_message_id": sender_cid,
         }
 
@@ -178,7 +178,7 @@ async def test_pending_fetch_is_bounded_by_size(client: AsyncClient, monkeypatch
     alice = await _bootstrap_user(client, "alice_size")
     bob = await _bootstrap_user(client, "bob_size")
     for i in range(5):
-        body = {"recipient_id": bob["user_id"], "encrypted_body": str(i) * 1000, "nonce": "n"}
+        body = {"recipient_id": bob["user_id"], "encrypted_body": str(i) * 1000, "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "n"}
         assert (await client.post("/v1/messages/send", json=body, headers=_auth(alice))).status_code == 200
 
     first = (await client.get("/v1/messages/pending", headers=_auth(bob))).json()
@@ -199,8 +199,20 @@ async def test_failed_sends_count_toward_rate_limit(client: AsyncClient, monkeyp
     monkeypatch.setattr(config, "MESSAGE_RATE_PER_MINUTE", 0)
     alice = await _bootstrap_user(client, "alice_rl")
     bob = await _bootstrap_user(client, "bob_rl")
-    nobody = {"recipient_id": "doesnotexist0000", "encrypted_body": "x", "nonce": "n"}
+    nobody = {"recipient_id": "doesnotexist0000", "encrypted_body": "x", "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "n"}
     for _ in range(3):
         assert (await client.post("/v1/messages/send", json=nobody, headers=_auth(alice))).status_code == 404
-    ok = {"recipient_id": bob["user_id"], "encrypted_body": "x", "nonce": "n"}
+    ok = {"recipient_id": bob["user_id"], "encrypted_body": "x", "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "n"}
     assert (await client.post("/v1/messages/send", json=ok, headers=_auth(alice))).status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_send_without_pqc_signature_is_refused(client: AsyncClient):
+    """Every envelope carries an ML-DSA-65 signature: the relay refuses one without."""
+    alice = await _bootstrap_user(client, "alice_nopqc")
+    bob = await _bootstrap_user(client, "bob_nopqc")
+    body = {"recipient_id": bob["user_id"], "encrypted_body": "x", "nonce": "n", "signature": "c2ln"}
+    assert (await client.post("/v1/messages/send", json=body, headers=_auth(alice))).status_code == 422
+    body["pqc_signature"] = ""
+    assert (await client.post("/v1/messages/send", json=body, headers=_auth(alice))).status_code == 422
+    assert (await client.get("/v1/messages/pending", headers=_auth(bob))).json() == []

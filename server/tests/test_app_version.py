@@ -7,7 +7,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from tests.auth_helpers import generate_ed25519_keypair, make_auth_header
+from tests.auth_helpers import pqc_bootstrap_fields, generate_ed25519_keypair, make_auth_header
 
 
 async def _bootstrap_user(client: AsyncClient, label: str) -> dict:
@@ -17,7 +17,7 @@ async def _bootstrap_user(client: AsyncClient, label: str) -> dict:
         json={
             "public_signing_key": pub_key_b64,
             "public_identity_key": base64.b64encode(f"id_{label}_padding!".encode()).decode(),
-            "pqc_encapsulation_key": "",
+            **pqc_bootstrap_fields(private_key),
         },
     )
     data = resp.json()

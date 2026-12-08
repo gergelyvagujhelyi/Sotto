@@ -55,6 +55,8 @@ class SottoApp : Application(), Configuration.Provider {
     @Inject lateinit var expirySweeper: com.sotto.app.data.cleanup.ExpirySweeper
     @Inject lateinit var relayConfig: com.sotto.app.connection.RelayConfig
     @Inject lateinit var keyManager: com.sotto.app.crypto.KeyManager
+    /** Lazy: only the start-up ML-DSA backfill needs it, after the start itself. */
+    @Inject lateinit var keyVerifier: dagger.Lazy<com.sotto.app.crypto.ContactKeyVerifier>
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -101,6 +103,14 @@ class SottoApp : Application(), Configuration.Provider {
         backgroundConnection.start()
         // Otherwise close it soon after the app leaves the screen, so the relay pushes.
         relayConnectionPolicy.start(this)
+
+        appScope.launch {
+            // Contacts saved without their ML-DSA key get it while their key bundle still matches
+            // (ML-DSA signatures are required; see ContactKeyVerifier.backfillMissingMlDsaKeys).
+            if (keyManager.hasIdentity()) {
+                try { keyVerifier.get().backfillMissingMlDsaKeys() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
+            }
+        }
 
         appScope.launch {
             // Sends interrupted by a process death can't complete; make them retryable.

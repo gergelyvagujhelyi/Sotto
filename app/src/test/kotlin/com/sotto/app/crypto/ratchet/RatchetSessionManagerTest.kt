@@ -10,6 +10,7 @@ import com.sotto.app.domain.repository.PeerKeys
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.junit.Assert.assertEquals
@@ -34,10 +35,10 @@ class RatchetSessionManagerTest {
     private lateinit var pqc: BouncyCastlePqcProvider
     private val json = Json { ignoreUnknownKeys = true }
 
-    private inner class Peer(val userId: String, withPqc: Boolean = true) {
+    private inner class Peer(val userId: String) {
         val identity: KeyPair
         val kemPublic: ByteArray
-        private val kemPrivate: ByteArray?
+        private val kemPrivate: ByteArray
         /** Session states as KeyManager stores them (bytes), and as stored up to 0.7.3 (JSON text). */
         val storage = mutableMapOf<String, ByteArray>()
         val legacy = mutableMapOf<String, String>()
@@ -48,21 +49,16 @@ class RatchetSessionManagerTest {
             val sign = classical.generateSigningKeyPair()
             val ka = classical.generateKeyAgreementKeyPair()
             identity = KeyPair(sign.first, sign.second, ka.first, ka.second)
-            if (withPqc) {
-                val kem = pqc.generateKemKeyPair()
-                kemPublic = kem.encapsulationKey
-                kemPrivate = kem.decapsulationKey
-            } else {
-                kemPublic = ByteArray(0)
-                kemPrivate = null
-            }
+            val kem = pqc.generateKemKeyPair()
+            kemPublic = kem.encapsulationKey
+            kemPrivate = kem.decapsulationKey
             every { keyManager.loadIdentityKeyPair() } answers {
                 KeyPair(
                     identity.publicSigningKey.copyOf(), identity.privateSigningKey.copyOf(),
                     identity.publicIdentityKey.copyOf(), identity.privateIdentityKey.copyOf(),
                 )
             }
-            every { keyManager.getPqcDecapsulationKey() } answers { kemPrivate?.copyOf() }
+            every { keyManager.getPqcDecapsulationKey() } answers { kemPrivate.copyOf() }
             every { keyManager.saveSessionState(any(), any()) } answers { storage[firstArg()] = secondArg<ByteArray>().copyOf(); true }
             every { keyManager.loadSessionState(any()) } answers { storage[firstArg()]?.copyOf() }
             every { keyManager.removeSessionState(any()) } answers { storage.remove(firstArg<String>()); legacy.remove(firstArg<String>()); Unit }
@@ -93,8 +89,8 @@ class RatchetSessionManagerTest {
     private suspend fun Peer.send(to: Peer, text: String): EncryptedEnvelope =
         engine.encrypt(to.keys(), text.toByteArray())
 
-    private suspend fun Peer.receive(from: Peer, env: EncryptedEnvelope, requirePqc: Boolean = false): String =
-        String(engine.decrypt(from.keys(), env, requirePqc))
+    private suspend fun Peer.receive(from: Peer, env: EncryptedEnvelope): String =
+        String(engine.decrypt(from.keys(), env))
 
     private fun header(env: EncryptedEnvelope): RatchetHeader =
         json.decodeFromString(String(env.nonce, Charsets.UTF_8))
@@ -295,23 +291,35 @@ class RatchetSessionManagerTest {
     }
 
     @Test
-    fun `classical-only session is refused when PQC is required`() = runTest {
+    fun `no session is started without the peer's ML-KEM key`() = runTest {
         val alice = Peer("alice")
         val bob = Peer("bob")
-        // Alice encrypts as if Bob had no ML-KEM key (downgrade)
-        val downgraded = alice.engine.encrypt(PeerKeys("bob", bob.identity.publicIdentityKey), "x".toByteArray())
-        assertNull(header(downgraded).init?.kemCiphertext)
         try {
-            bob.receive(alice, downgraded, requirePqc = true)
+            alice.engine.encrypt(PeerKeys("bob", bob.identity.publicIdentityKey), "x".toByteArray())
+            fail("session started without ML-KEM")
+        } catch (_: SecurityException) {
+        }
+    }
+
+    @Test
+    fun `a session started without ML-KEM is refused`() = runTest {
+        val alice = Peer("alice")
+        val bob = Peer("bob")
+        val env = alice.send(bob, "x")
+        // The same init with its KEM ciphertext taken out, as a classical-only sender would send it.
+        val stripped = header(env).let { it.copy(init = it.init!!.copy(kemCiphertext = null)) }
+        val downgraded = EncryptedEnvelope(env.ciphertext, json.encodeToString(stripped).toByteArray(Charsets.UTF_8))
+        try {
+            bob.receive(alice, downgraded)
             fail("downgraded session accepted")
         } catch (_: SecurityException) {
         }
     }
 
     @Test
-    fun `two classical sessions with the same identities use different keys`() = runTest {
-        val alice = Peer("alice", withPqc = false)
-        val bob = Peer("bob", withPqc = false)
+    fun `two sessions with the same identities use different keys`() = runTest {
+        val alice = Peer("alice")
+        val bob = Peer("bob")
         val first = alice.send(bob, "same text")
         bob.receive(alice, first)
 

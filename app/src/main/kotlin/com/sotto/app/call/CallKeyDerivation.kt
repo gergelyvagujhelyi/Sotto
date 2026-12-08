@@ -58,16 +58,14 @@ internal class CallKeyDerivation(
                     decapsulationKey.fill(0)
                 }
             } else if (incoming) {
-                // Callee and the offer carried no KEM ciphertext. Only the caller may
-                // encapsulate: if we did it here the two sides would derive different
-                // keys (e.g. a hybrid caller calling a classical-only callee).
-                val ownEk = keyManager.getPqcEncapsulationKey()
-                if (ownEk != null && ownEk.isNotEmpty()) {
-                    // We publish an ML-KEM key, so an honest caller encapsulates to it.
-                    throw SecurityException("PQC downgrade refused: offer without KEM ciphertext")
+                // Callee and the offer carried no KEM ciphertext: every call has ML-KEM, so
+                // it's refused (there's no classical-only call, whoever started it).
+                throw SecurityException("Call without ML-KEM refused: offer without KEM ciphertext")
+            } else {
+                // Caller: encapsulate against the peer's ML-KEM public key, which every account has.
+                if (verified.pqcEncapsulationKey.isEmpty()) {
+                    throw SecurityException("No ML-KEM key for the callee: a call needs one")
                 }
-            } else if (verified.pqcEncapsulationKey.isNotEmpty()) {
-                // Caller: encapsulate against peer's ML-KEM public key
                 val encapsulation = pqcProvider.encapsulate(verified.pqcEncapsulationKey)
                 pqcSecret = encapsulation.sharedSecret
                 outboundKemCiphertext = encapsulation.ciphertext

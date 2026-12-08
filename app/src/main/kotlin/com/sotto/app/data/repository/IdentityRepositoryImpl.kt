@@ -18,7 +18,6 @@ import com.sotto.app.domain.model.DisplayNames
 import com.sotto.app.domain.model.Identity
 import com.sotto.app.domain.model.MessageState
 import com.sotto.app.crypto.PqcProvider
-import com.sotto.app.domain.model.KeyType
 import com.sotto.app.domain.repository.CryptoEngine
 import com.sotto.app.domain.repository.IdentityRepository
 import com.sotto.app.domain.repository.KeyPair
@@ -154,13 +153,13 @@ class IdentityRepositoryImpl @Inject constructor(
         )
     }
 
-    override suspend fun getOrCreateIdentity(keyType: KeyType, inviteCode: String): Identity {
+    override suspend fun getOrCreateIdentity(inviteCode: String): Identity {
         getIdentity()?.let { return it }
 
         // Keys without a userId: an earlier sign-up failed, or its reply got lost after the
         // relay had made the account. Reuse them (the relay answers the same keys with the
         // same account), so a lost reply can't use up a one-time invite.
-        reusableKeys(keyType)?.let { (keyPair, pqcEk, pqcSigningKey) ->
+        reusableKeys()?.let { (keyPair, pqcEk, pqcSigningKey) ->
             return register(keyPair, pqcEk, pqcSigningKey, inviteCode)
         }
 
@@ -170,49 +169,33 @@ class IdentityRepositoryImpl @Inject constructor(
             kp.wipePrivateKeys()
         }
 
-        // Generate PQC keys only if the user chose hybrid post-quantum.
-        // If the user explicitly chose PQC, key generation MUST succeed —
-        // silent fallback to classical would be a cryptographic downgrade.
-        // Always regenerate PQC keys alongside classical keys to keep the
-        // key bundle consistent — reusing orphaned PQC keys with new classical
-        // keys would produce a mismatched bundle.
-        var pqcEk = ByteArray(0)
-        var pqcSigningKey = ByteArray(0)
-        // A failed earlier onboarding attempt may have left post-quantum keys behind.
-        // A classical identity must not keep them: they would change the local share
-        // code and make us demand post-quantum sessions we never published keys for.
-        keyManager.clearPqcKeys()
-        if (keyType == KeyType.HYBRID_POST_QUANTUM) {
-            val kemKeyPair = pqcProvider.generateKemKeyPair()
-            keyManager.storePqcKeys(kemKeyPair.encapsulationKey, kemKeyPair.decapsulationKey)
-            pqcEk = kemKeyPair.encapsulationKey
-            kemKeyPair.decapsulationKey.fill(0)
+        // Post-quantum keys always, made with the classical ones: there is no classical-only
+        // account. Generation must succeed (an account without them would be a downgrade), and
+        // keys an earlier attempt left behind are replaced, so the bundle is one consistent set.
+        val kemKeyPair = pqcProvider.generateKemKeyPair()
+        keyManager.storePqcKeys(kemKeyPair.encapsulationKey, kemKeyPair.decapsulationKey)
+        val pqcEk = kemKeyPair.encapsulationKey
+        kemKeyPair.decapsulationKey.fill(0)
 
-            val dsaKeyPair = pqcProvider.generateSigningKeyPair()
-            keyManager.storeMlDsaKeys(dsaKeyPair.publicKey, dsaKeyPair.privateKey)
-            pqcSigningKey = dsaKeyPair.publicKey
-            dsaKeyPair.privateKey.fill(0)
-        }
+        val dsaKeyPair = pqcProvider.generateSigningKeyPair()
+        keyManager.storeMlDsaKeys(dsaKeyPair.publicKey, dsaKeyPair.privateKey)
+        val pqcSigningKey = dsaKeyPair.publicKey
+        dsaKeyPair.privateKey.fill(0)
 
         return register(keyPair, pqcEk, pqcSigningKey, inviteCode)
     }
 
     /**
-     * The keys an earlier, unfinished sign-up stored, when they match the chosen key type
-     * (post-quantum keys present exactly when post-quantum was chosen); null otherwise.
+     * The keys an earlier, unfinished sign-up stored, when it stored the post-quantum ones too;
+     * null otherwise (a sign-up from before they were required makes new keys).
      */
-    private fun reusableKeys(keyType: KeyType): Triple<KeyPair, ByteArray, ByteArray>? {
+    private fun reusableKeys(): Triple<KeyPair, ByteArray, ByteArray>? {
         // Registering needs the public keys only: the pair comes back with its private keys wiped.
         val keyPair = keyManager.withIdentityKeyPair { it } ?: return null
         val pqcEk = keyManager.getPqcEncapsulationKey()
         val pqcSigningKey = keyManager.getMlDsaPublicKey()
-        return when {
-            keyType == KeyType.HYBRID_POST_QUANTUM && pqcEk != null && pqcSigningKey != null ->
-                Triple(keyPair, pqcEk, pqcSigningKey)
-            keyType != KeyType.HYBRID_POST_QUANTUM && pqcEk == null && pqcSigningKey == null ->
-                Triple(keyPair, ByteArray(0), ByteArray(0))
-            else -> null
-        }
+        if (pqcEk == null || pqcEk.isEmpty() || pqcSigningKey == null || pqcSigningKey.isEmpty()) return null
+        return Triple(keyPair, pqcEk, pqcSigningKey)
     }
 
     /** Registers the keys with the relay and stores the account it gives them. */
@@ -221,8 +204,8 @@ class IdentityRepositoryImpl @Inject constructor(
             BootstrapRequest(
                 publicSigningKey = Base64.encodeToString(keyPair.publicSigningKey, Base64.NO_WRAP),
                 publicIdentityKey = Base64.encodeToString(keyPair.publicIdentityKey, Base64.NO_WRAP),
-                pqcEncapsulationKey = if (pqcEk.isNotEmpty()) Base64.encodeToString(pqcEk, Base64.NO_WRAP) else "",
-                pqcSigningKey = if (pqcSigningKey.isNotEmpty()) Base64.encodeToString(pqcSigningKey, Base64.NO_WRAP) else "",
+                pqcEncapsulationKey = Base64.encodeToString(pqcEk, Base64.NO_WRAP),
+                pqcSigningKey = Base64.encodeToString(pqcSigningKey, Base64.NO_WRAP),
                 inviteCode = inviteCode,
             )
         )
@@ -255,6 +238,11 @@ class IdentityRepositoryImpl @Inject constructor(
 
         if (resolved.userId == keyManager.getUserId()) {
             throw IllegalArgumentException("Cannot add yourself as a contact")
+        }
+        // Every account has post-quantum keys; one without them (made by an old version with
+        // "Standard" keys) can't be talked to, so it can't be added either.
+        if (resolved.pqcEncapsulationKey.isEmpty() || resolved.pqcSigningKey.isEmpty()) {
+            throw com.sotto.app.domain.repository.NoPostQuantumKeysException(resolved.userId)
         }
 
         val keys = VerifiedKeys.parse(
@@ -354,29 +342,21 @@ class IdentityRepositoryImpl @Inject constructor(
         // Generate fresh identity keys
         val newKeyPair = cryptoEngine.generateIdentity()
 
-        // Generate fresh PQC keys if current identity has them.
-        // If the user has PQC keys, regeneration MUST succeed — partial rotation
-        // (new classical + stale PQC) would mix key epochs.
-        val currentPqcEk = keyManager.getPqcEncapsulationKey()
-        val hasPqc = currentPqcEk != null && currentPqcEk.isNotEmpty()
-        val newPqcEk = if (hasPqc) {
-            pqcProvider.generateKemKeyPair()
-        } else null
-        val currentMlDsa = keyManager.getMlDsaPublicKey()
-        val hasMlDsa = currentMlDsa != null && currentMlDsa.isNotEmpty()
-        val newMlDsa = if (hasMlDsa) {
-            pqcProvider.generateSigningKeyPair()
-        } else null
+        // Fresh post-quantum keys with the classical ones, always: regeneration MUST succeed, as a
+        // partial rotation (new classical + stale PQC) would mix key epochs. Every account has them:
+        // without them the rotation couldn't be endorsed with ML-DSA, which contacts require.
+        val currentPqcEk = keyManager.getPqcEncapsulationKey()?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalStateException("No ML-KEM key: this account can't rotate its keys")
+        val currentMlDsa = keyManager.getMlDsaPublicKey()?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalStateException("No ML-DSA key: this account can't rotate its keys")
+        val newPqcEk = pqcProvider.generateKemKeyPair()
+        val newMlDsa = pqcProvider.generateSigningKeyPair()
 
         // Base64-encode the new public keys
         val newSignB64 = Base64.encodeToString(newKeyPair.publicSigningKey, Base64.NO_WRAP)
         val newIdB64 = Base64.encodeToString(newKeyPair.publicIdentityKey, Base64.NO_WRAP)
-        val newPqcB64 = newPqcEk?.let {
-            Base64.encodeToString(it.encapsulationKey, Base64.NO_WRAP)
-        }
-        val newMlDsaB64 = newMlDsa?.let {
-            Base64.encodeToString(it.publicKey, Base64.NO_WRAP)
-        }
+        val newPqcB64 = Base64.encodeToString(newPqcEk.encapsulationKey, Base64.NO_WRAP)
+        val newMlDsaB64 = Base64.encodeToString(newMlDsa.publicKey, Base64.NO_WRAP)
 
         // Proof of possession: sign the new public_signing_key B64 string
         // with the NEW private signing key (server verifies with new public key)
@@ -394,27 +374,21 @@ class IdentityRepositoryImpl @Inject constructor(
         // ML-DSA private key. Done BEFORE staging: if it fails the whole rotation
         // aborts. Rotating without the ML-DSA key would leave the server and the
         // endorsement on the old key while the new one got promoted locally.
-        val pqcProofB64 = if (newMlDsa != null && newMlDsaB64 != null) {
-            Base64.encodeToString(
-                pqcProvider.sign(newMlDsaB64.toByteArray(Charsets.UTF_8), newMlDsa.privateKey),
-                Base64.NO_WRAP,
-            )
-        } else ""
+        val pqcProofB64 = Base64.encodeToString(
+            pqcProvider.sign(newMlDsaB64.toByteArray(Charsets.UTF_8), newMlDsa.privateKey),
+            Base64.NO_WRAP,
+        )
 
         // Stage new keys locally BEFORE the server call so that if the server
         // accepts but the app crashes before local promotion, the next launch
         // can recover by promoting the staged keys.
         keyManager.stageIdentityKeyPair(newKeyPair)
-        if (newPqcEk != null) {
-            keyManager.stagePqcKeys(newPqcEk.encapsulationKey, newPqcEk.decapsulationKey)
-        }
-        if (newMlDsa != null) {
-            keyManager.stageMlDsaKeys(newMlDsa.publicKey, newMlDsa.privateKey)
-        }
+        keyManager.stagePqcKeys(newPqcEk.encapsulationKey, newPqcEk.decapsulationKey)
+        keyManager.stageMlDsaKeys(newMlDsa.publicKey, newMlDsa.privateKey)
 
         // Zeroize PQC private keys now that staging and proof signing are done
-        newPqcEk?.decapsulationKey?.fill(0)
-        newMlDsa?.privateKey?.fill(0)
+        newPqcEk.decapsulationKey.fill(0)
+        newMlDsa.privateKey.fill(0)
 
         // Endorse the new key set with the CURRENT keys. Contacts only accept new
         // keys for us if this endorsement verifies against the keys they trust.
@@ -422,20 +396,20 @@ class IdentityRepositoryImpl @Inject constructor(
             KeyFingerprint.compute(
                 currentKeys.publicIdentityKey,
                 currentKeys.publicSigningKey,
-                currentPqcEk ?: ByteArray(0),
-                currentMlDsa ?: ByteArray(0),
+                currentPqcEk,
+                currentMlDsa,
             )
         } ?: throw IllegalStateException("No local identity")
         val newFingerprint = KeyFingerprint.compute(
             newKeyPair.publicIdentityKey,
             newKeyPair.publicSigningKey,
-            newPqcEk?.encapsulationKey ?: (currentPqcEk ?: ByteArray(0)),
-            newMlDsa?.publicKey ?: (currentMlDsa ?: ByteArray(0)),
+            newPqcEk.encapsulationKey,
+            newMlDsa.publicKey,
         )
         val localUserId = keyManager.getUserId() ?: throw IllegalStateException("No identity")
         val rotationPayload = KeyFingerprint.rotationPayload(localUserId, previousFingerprint, newFingerprint)
         val rotationSigB64 = Base64.encodeToString(keyManager.sign(rotationPayload), Base64.NO_WRAP)
-        val rotationPqcSigB64 = if (hasMlDsa) {
+        val rotationPqcSigB64 = run {
             val mlDsaPriv = keyManager.getMlDsaPrivateKey()
                 ?: throw IllegalStateException("ML-DSA key missing — cannot endorse rotation")
             try {
@@ -443,7 +417,7 @@ class IdentityRepositoryImpl @Inject constructor(
             } finally {
                 mlDsaPriv.fill(0)
             }
-        } else ""
+        }
 
         // From here on the outcome must be settled even if the screen is left:
         // a cancelled call may still have reached the server.
@@ -569,37 +543,10 @@ class IdentityRepositoryImpl @Inject constructor(
             KeyFingerprint.compute(
                 publicIdentityKey,
                 publicSigningKey,
+                // Only shown and compared: an account without the keys fails where they're used.
                 keyManager.getPqcEncapsulationKey() ?: ByteArray(0),
                 keyManager.getMlDsaPublicKey() ?: ByteArray(0),
             )
-        )
-    }
-
-    override suspend fun fetchKeyBundle(userId: String): Contact? {
-        val bundle = apiService.fetchKeyBundle(userId) ?: return null
-        val pubIdKey = try {
-            Base64.decode(bundle.publicIdentityKey, Base64.NO_WRAP)
-        } catch (e: IllegalArgumentException) {
-            throw IllegalStateException("Malformed Base64 in identity key bundle for ${userId.take(8)}", e)
-        }
-        val pubSignKey = try {
-            Base64.decode(bundle.publicSigningKey, Base64.NO_WRAP)
-        } catch (e: IllegalArgumentException) {
-            throw IllegalStateException("Malformed Base64 in signing key bundle for ${userId.take(8)}", e)
-        }
-        val pqcSignKey = if (bundle.pqcSigningKey.isNotEmpty()) {
-            try {
-                Base64.decode(bundle.pqcSigningKey, Base64.NO_WRAP)
-            } catch (e: IllegalArgumentException) {
-                ByteArray(0)
-            }
-        } else ByteArray(0)
-        return Contact(
-            userId = bundle.userId,
-            displayName = bundle.userId.take(8),
-            publicIdentityKey = pubIdKey,
-            publicSigningKey = pubSignKey,
-            pqcSigningKey = pqcSignKey,
         )
     }
 

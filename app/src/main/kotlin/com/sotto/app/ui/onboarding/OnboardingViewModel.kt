@@ -13,7 +13,6 @@ import com.sotto.app.data.remote.WebSocketClient
 import com.sotto.app.domain.model.DisplayNames
 import com.sotto.app.domain.model.Identity
 import com.sotto.app.domain.model.InviteLink
-import com.sotto.app.domain.model.KeyType
 import com.sotto.app.domain.model.displayInviteCode
 import com.sotto.app.domain.model.inviteErrorMessage
 import com.sotto.app.domain.model.normalizeInviteCode
@@ -201,8 +200,7 @@ class OnboardingViewModel @Inject constructor(
         _state.value = OnboardingState.CreatingIdentity
         viewModelScope.launch {
             try {
-                // Every new account gets post-quantum keys; there's no choice to make.
-                val identity = createIdentity(KeyType.HYBRID_POST_QUANTUM, inviteCode)
+                val identity = createIdentity(inviteCode)
                 // Sent to contacts later, when they're added; a failure here mustn't fail setup.
                 pendingName?.let { name -> runCatching { identityRepository.setMyName(name) } }
                 // Only the owner's relay can push to this app. On any other, stay connected in

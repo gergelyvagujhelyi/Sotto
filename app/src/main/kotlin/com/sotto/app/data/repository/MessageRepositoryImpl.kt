@@ -1160,10 +1160,8 @@ class MessageRepositoryImpl @Inject constructor(
                 existing
             } else {
                 val keys = verifiedKeysForNewSession(peerId, allowFirstUse)
-                val current = contactDao.getByUserId(peerId)
-                if (current?.pqcEstablished == true && keys.pqcEncapsulationKey.isEmpty()) {
-                    throw SecurityException("PQC downgrade refused for ${peerId.take(8)}")
-                }
+                // Verified keys always have ML-KEM (VerifiedKeys.parse); a session needs it.
+                if (keys.pqcEncapsulationKey.isEmpty()) throw SecurityException("No ML-KEM key for ${peerId.take(8)}")
                 keys.toPeerKeys()
             }
             val envelope = cryptoEngine.encrypt(peer, plaintext)
@@ -1365,8 +1363,9 @@ class MessageRepositoryImpl @Inject constructor(
         if (contact == null || sigCheck == SigCheck.INVALID) {
             when (val check = keyVerifier.check(dto.senderId)) {
                 is KeyCheck.Known -> {
-                    if (check.rotated) {
-                        recordRemoteRotation(dto.senderId)
+                    if (check.rotated) recordRemoteRotation(dto.senderId)
+                    // Rotated, or the ML-DSA key backfilled for a legacy contact: check again.
+                    if (check.rotated || contact?.pqcSigningKey?.isEmpty() == true) {
                         contact = check.contact
                         sigCheck = checkSignatures(sigPayload, dto.signature, dto.pqcSignature,
                             check.contact.publicSigningKey, check.contact.pqcSigningKey)
@@ -1427,14 +1426,11 @@ class MessageRepositoryImpl @Inject constructor(
         }
 
         val senderIdentityKey = contact?.publicIdentityKey ?: newSenderKeys!!.publicIdentityKey
-        // If we publish an ML-KEM key, any honest peer encapsulates to it, so a
-        // classical-only session from them is a downgrade.
-        val requirePqc = (keyManager.getPqcEncapsulationKey()?.isNotEmpty() == true)
 
         val peerMutex = peerLocks.computeIfAbsent(dto.senderId) { kotlinx.coroutines.sync.Mutex() }
         val plaintext = try {
             peerMutex.withLock {
-                cryptoEngine.decrypt(PeerKeys(dto.senderId, senderIdentityKey), envelope, requirePqc)
+                cryptoEngine.decrypt(PeerKeys(dto.senderId, senderIdentityKey), envelope)
             }
         } catch (e: DuplicateMessageException) {
             // Replay or duplicate delivery: drop silently. Must NOT trigger a
@@ -1713,7 +1709,11 @@ class MessageRepositoryImpl @Inject constructor(
 
     private enum class SigCheck { VALID, INVALID, PQC_MISSING }
 
-    /** Verify Ed25519 and (if the sender has an ML-DSA key) ML-DSA-65 signatures. */
+    /**
+     * Verify the Ed25519 and the ML-DSA-65 signature: both are required. A sender we hold no
+     * ML-DSA key for can't be verified ([SigCheck.INVALID]: the callers look the keys up again,
+     * which backfills a legacy contact's key from a matching bundle).
+     */
     private suspend fun checkSignatures(
         payload: ByteArray,
         signatureB64: String,
@@ -1730,21 +1730,18 @@ class MessageRepositoryImpl @Inject constructor(
             cryptoEngine.verify(payload, sig, signingKey)
         } catch (_: Exception) { false }
         if (!valid) return SigCheck.INVALID
-        // If the sender has a PQC signing key, the ML-DSA signature is REQUIRED —
-        // omitting it would bypass the hybrid authentication model.
-        if (pqcSigningKey.isNotEmpty()) {
-            if (pqcSignatureB64.isEmpty()) return SigCheck.PQC_MISSING
-            val pqcSig = try {
-                Base64.decode(pqcSignatureB64, Base64.NO_WRAP)
-            } catch (_: Exception) {
-                return SigCheck.INVALID
-            }
-            val pqcValid = try {
-                pqcProvider.verify(payload, pqcSig, pqcSigningKey)
-            } catch (_: Exception) { false }
-            if (!pqcValid) return SigCheck.INVALID
+        // The ML-DSA signature is REQUIRED: there are no classical-only accounts.
+        if (pqcSigningKey.isEmpty()) return SigCheck.INVALID
+        if (pqcSignatureB64.isEmpty()) return SigCheck.PQC_MISSING
+        val pqcSig = try {
+            Base64.decode(pqcSignatureB64, Base64.NO_WRAP)
+        } catch (_: Exception) {
+            return SigCheck.INVALID
         }
-        return SigCheck.VALID
+        val pqcValid = try {
+            pqcProvider.verify(payload, pqcSig, pqcSigningKey)
+        } catch (_: Exception) { false }
+        return if (pqcValid) SigCheck.VALID else SigCheck.INVALID
     }
 
     private suspend fun getOrCreateConversationId(contactId: String): String {
@@ -1900,8 +1897,9 @@ class MessageRepositoryImpl @Inject constructor(
             // The peer may have rotated keys and signed with the new ones. Accept
             // only if the new keys are endorsed by the keys we trust.
             when (val check = keyVerifier.check(dto.senderId)) {
-                is KeyCheck.Known -> if (check.rotated) {
-                    rotated = true
+                // Rotated, or the ML-DSA key backfilled for a legacy contact: check again.
+                is KeyCheck.Known -> if (check.rotated || contact.pqcSigningKey.isEmpty()) {
+                    rotated = check.rotated
                     contact = check.contact
                     sigCheck = checkSignatures(sigPayload, dto.signature, dto.pqcSignature,
                         check.contact.publicSigningKey, check.contact.pqcSigningKey)
@@ -1991,10 +1989,7 @@ class MessageRepositoryImpl @Inject constructor(
         peerMutex.withLock {
             cryptoEngine.resetSession(contactId)
             val keys = verifiedKeysForNewSession(contactId)
-            val contact = contactDao.getByUserId(contactId)
-            if (contact?.pqcEstablished == true && keys.pqcEncapsulationKey.isEmpty()) {
-                throw SecurityException("PQC downgrade refused for ${contactId.take(8)}")
-            }
+            if (keys.pqcEncapsulationKey.isEmpty()) throw SecurityException("No ML-KEM key for ${contactId.take(8)}")
             cryptoEngine.ensureSession(keys.toPeerKeys())
             recordSessionPqcStatus(contactId)
         }
@@ -2007,12 +2002,15 @@ class MessageRepositoryImpl @Inject constructor(
     }
 
     /**
-     * The ML-DSA-65 signature over [data] (base64), or "" for an account without ML-DSA keys.
-     * Throws if signing fails: the receiver rejects a PQC account's message without it,
-     * so sending it anyway would only lose the message while it showed as sent.
+     * The ML-DSA-65 signature over [data] (base64). Throws without the key or if signing fails:
+     * the receiver rejects a message without it, so sending it anyway would only lose the
+     * message while it showed as sent.
      */
     private fun signWithMlDsa(data: ByteArray): String {
-        val mlDsaPrivKey = keyManager.getMlDsaPrivateKey() ?: return ""
+        // Required on everything sent: there are no classical-only accounts, and receivers refuse
+        // a message without it. Throws rather than sending a message nobody will accept.
+        val mlDsaPrivKey = keyManager.getMlDsaPrivateKey()
+            ?: throw IllegalStateException("No ML-DSA key: can't sign the message")
         try {
             return Base64.encodeToString(pqcProvider.sign(data, mlDsaPrivKey), Base64.NO_WRAP)
         } finally {

@@ -8,6 +8,8 @@
     <string name="contacts_error_add_in_person_failed">Couldn\'t add them. Check your connection and try again.</string>
     <string name="contacts_error_not_a_share_code">That doesn\'t look like a share code. Check it and try again.</string>
     <string name="contacts_error_add_failed">Couldn\'t add them. Check the share code and try again.</string>
+    <!-- Adding someone whose account has no post-quantum keys (an old "Standard" account) -->
+    <string name="contacts_error_no_pq_keys">This account has an older kind of keys that Sotto no longer accepts. Ask them to make a new account.</string>
 
     <!-- New chat -->
     <string name="contacts_new_chat_title">New chat</string>

@@ -11,14 +11,13 @@ from datetime import timedelta
 import pytest
 from alembic import command
 from alembic.config import Config
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import update
 
 from app import config
 from app.models.db import Invite
 from app.routers import invites as invites_router
 from app.services import invites
+from tests.auth_helpers import generate_ed25519_keypair, pqc_bootstrap_fields
 from tests.conftest import test_session as session_factory
 from tests.e2e.conftest import bootstrap_user
 
@@ -29,12 +28,11 @@ def invite_only(monkeypatch):
 
 
 def _bundle(label: str = "newcomer") -> dict:
-    key = Ed25519PrivateKey.generate().public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw
-    )
+    private_key, public_key_b64 = generate_ed25519_keypair()
     return {
-        "public_signing_key": base64.b64encode(key).decode(),
+        "public_signing_key": public_key_b64,
         "public_identity_key": base64.b64encode(f"id_{label}_{time.monotonic_ns()}".encode()).decode(),
+        **pqc_bootstrap_fields(private_key),
     }
 
 

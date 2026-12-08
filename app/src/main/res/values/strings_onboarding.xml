@@ -20,7 +20,6 @@
     <string name="onboarding_privacy_relay_body">The relay passes your messages on without being able to read them. It does see who talks to whom, and when.</string>
     <string name="onboarding_privacy_warning">If you lose this phone or delete Sotto, your account and messages are gone for good.</string>
 
-    <!-- Key type -->
 
     <!-- Invite and relay -->
     <string name="onboarding_invite_title">Your invite</string>

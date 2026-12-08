@@ -82,7 +82,7 @@ pytest -v
 | GET | `/.well-known/assetlinks.json` | — | Lets invite links open the app directly (Android App Links) |
 | GET | `/metrics` | `METRICS_TOKEN` | Prometheus metrics; not passed through nginx, read inside the container |
 
-Authenticated endpoints require `Authorization: Bearer <user_id>.<timestamp_ms>.<ed25519_signature>[.<mldsa65_signature>]`. The ML-DSA-65 signature is required when the user has a PQC signing key registered (hybrid post-quantum authentication).
+Authenticated endpoints require `Authorization: Bearer <user_id>.<timestamp_ms>.<ed25519_signature>.<mldsa65_signature>`: both signatures, always (hybrid post-quantum authentication). Every account registers an ML-KEM-768 encapsulation key and an ML-DSA-65 signing key next to its X25519/Ed25519 keys; sign-ups without them are refused, and a key rotation can replace them but never remove them. Message envelopes and call signals must carry an ML-DSA-65 signature (`pqc_signature`), and a call offer its ML-KEM-768 ciphertext (`kem_ciphertext`).
 
 Key lookups are open to anyone (IP rate-limited) unless `KEY_LOOKUP_AUTH=true`. Apps sign them in since 0.7.11; turn it on once every phone runs 0.7.11 or later, so outsiders can't confirm an account from a share code or watch its key changes.
 

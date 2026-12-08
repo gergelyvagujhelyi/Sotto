@@ -9,6 +9,7 @@ from sqlalchemy import update
 
 from tests.e2e.conftest import User, bootstrap_user
 from tests.e2e.test_e2e_key_rotation import _ed25519_proof, _new_ed25519
+from tests.auth_helpers import FAKE_PQC_SIGNATURE
 
 
 async def _bundle(client: AsyncClient, user_id: str) -> dict:
@@ -25,12 +26,14 @@ async def _bundle(client: AsyncClient, user_id: str) -> dict:
 async def test_rotated_away_keys_cannot_reclaim_the_old_share_code(client: AsyncClient, alice: User):
     old_bundle = await _bundle(client, alice.user_id)
     new_pk, new_pub_b64 = _new_ed25519()
+    _, pqc_fields = alice.new_pqc()
     resp = await client.put(
         "/v1/identity/me/keys",
         json=alice.endorse({
             "public_signing_key": new_pub_b64,
             "public_identity_key": base64.b64encode(b"rotated_identity_key").decode(),
             "new_key_proof": _ed25519_proof(new_pk, new_pub_b64),
+            **pqc_fields,
         }),
         headers=alice.auth_header(),
     )
@@ -54,7 +57,7 @@ async def test_deleted_keys_cannot_be_registered_again(client: AsyncClient):
 async def _send(client: AsyncClient, sender: User, recipient: User, body: str = "x") -> int:
     resp = await client.post(
         "/v1/messages/send",
-        json={"recipient_id": recipient.user_id, "encrypted_body": body, "nonce": "n"},
+        json={"recipient_id": recipient.user_id, "encrypted_body": body, "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "n"},
         headers=sender.auth_header(),
     )
     return resp.status_code

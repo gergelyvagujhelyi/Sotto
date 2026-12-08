@@ -1,11 +1,13 @@
 """Ed25519 + ML-DSA-65 signed-token authentication.
 
-Token format: ``<user_id>.<timestamp_ms>.<ed25519_sig_b64>[.<mldsa_sig_b64>]``
+Token format: ``<user_id>.<timestamp_ms>.<ed25519_sig_b64>.<mldsa_sig_b64>``
 
 The client signs ``<user_id>.<timestamp_ms>`` (UTF-8) with its Ed25519 private
-signing key, and optionally with its ML-DSA-65 private key.  The server
-verifies Ed25519 against the stored ``public_signing_key``, and ML-DSA-65
-against the stored ``pqc_signing_key`` (if both are present).
+signing key and with its ML-DSA-65 private key. The server verifies Ed25519
+against the stored ``public_signing_key`` and ML-DSA-65 against the stored
+``pqc_signing_key``. Both signatures are always required: a token without the
+ML-DSA-65 part is refused, and so is any account without an ML-DSA-65 key
+(every account registers one at sign-up; there is no classical-only account).
 
 This provides hybrid post-quantum authentication: an attacker must break
 both Ed25519 AND ML-DSA-65 to forge an auth token.
@@ -78,15 +80,34 @@ _MLDSA65_SPKI_HEADER = bytes.fromhex(
 )
 
 
+# ML-KEM-768 raw encapsulation key is 1184 bytes.
+_MLKEM768_RAW_PK_LEN = 1184
+# Expected SPKI/DER header for ML-KEM-768 (22 bytes), as BouncyCastle encodes it:
+#   SEQUENCE { SEQUENCE { OID 2.16.840.1.101.3.4.4.2 } BIT STRING ... }
+_MLKEM768_SPKI_HEADER = bytes.fromhex(
+    "308204b2"          # SEQUENCE (outer)
+    "300b"              # SEQUENCE (algorithm identifier)
+    "0609608648016503040402"  # OID 2.16.840.1.101.3.4.4.2 (ML-KEM-768)
+    "038204a100"        # BIT STRING header + unused-bits byte
+)
+
+
+def _extract_raw_pk(key_bytes: bytes, raw_len: int, spki_header: bytes) -> Optional[bytes]:
+    if len(key_bytes) == raw_len:
+        return key_bytes  # Already raw (e.g. from pqcrypto library)
+    if len(key_bytes) == len(spki_header) + raw_len and key_bytes.startswith(spki_header):
+        return key_bytes[len(spki_header):]  # Strip DER header (the app sends SPKI)
+    return None
+
+
+def extract_mlkem_raw_pk(key_bytes: bytes) -> Optional[bytes]:
+    """Raw ML-KEM-768 encapsulation key from X509/SPKI DER or raw encoding, else None."""
+    return _extract_raw_pk(key_bytes, _MLKEM768_RAW_PK_LEN, _MLKEM768_SPKI_HEADER)
+
+
 def _extract_mldsa_raw_pk(key_bytes: bytes) -> Optional[bytes]:
     """Extract raw ML-DSA-65 public key from X509/SPKI DER or raw encoding."""
-    if len(key_bytes) == _MLDSA65_RAW_PK_LEN:
-        return key_bytes  # Already raw (e.g. from pqcrypto library)
-    if len(key_bytes) == len(_MLDSA65_SPKI_HEADER) + _MLDSA65_RAW_PK_LEN:
-        if not key_bytes.startswith(_MLDSA65_SPKI_HEADER):
-            return None  # Not a valid ML-DSA-65 SPKI encoding
-        return key_bytes[len(_MLDSA65_SPKI_HEADER):]  # Strip DER header
-    return None
+    return _extract_raw_pk(key_bytes, _MLDSA65_RAW_PK_LEN, _MLDSA65_SPKI_HEADER)
 
 
 def _verify_mldsa_signature(
@@ -112,20 +133,21 @@ def _verify_mldsa_signature(
 def verify_token(
     token: str,
     public_key_b64: str,
-    pqc_signing_key_b64: str = "",
+    pqc_signing_key_b64: str,
 ) -> str:
     """Verify an auth token and return the user_id.
 
+    Both signatures are required: ``pqc_signing_key_b64`` is the account's stored
+    ML-DSA-65 key, and an empty one (an account without it) fails.
     Raises ``ValueError`` on any verification failure.
     """
     parts = token.split(".")
-    if len(parts) < 3 or len(parts) > 4:
+    if len(parts) != 4:
         raise ValueError("Malformed token")
+    if not pqc_signing_key_b64:
+        raise ValueError("Account has no ML-DSA-65 key")
 
-    user_id = parts[0]
-    timestamp_str = parts[1]
-    sig_b64 = parts[2]
-    pqc_sig_b64 = parts[3] if len(parts) == 4 else ""
+    user_id, timestamp_str, sig_b64, pqc_sig_b64 = parts
 
     # --- timestamp freshness ---
     try:
@@ -163,19 +185,17 @@ def verify_token(
         raise ValueError("Invalid Ed25519 signature")
 
     # --- ML-DSA-65 signature verification ---
-    # If the user has a PQC signing key, the ML-DSA signature is REQUIRED.
-    # Allowing it to be omitted would let an attacker who breaks Ed25519
-    # bypass the hybrid auth model entirely.
-    if pqc_signing_key_b64:
-        if not pqc_sig_b64:
-            raise ValueError("ML-DSA-65 signature required")
-        pqc_key_bytes = base64.b64decode(pqc_signing_key_b64)
-        raw_pk = _extract_mldsa_raw_pk(pqc_key_bytes)
-        if raw_pk is None:
-            raise ValueError("Invalid ML-DSA-65 public key format")
-        pqc_sig = base64.b64decode(pqc_sig_b64)
-        if not _verify_mldsa_signature(raw_pk, signed_payload, pqc_sig):
-            raise ValueError("Invalid ML-DSA-65 signature")
+    # Always REQUIRED: allowing it to be omitted would let an attacker who
+    # breaks Ed25519 bypass the hybrid auth model entirely.
+    if not pqc_sig_b64:
+        raise ValueError("ML-DSA-65 signature required")
+    pqc_key_bytes = base64.b64decode(pqc_signing_key_b64)
+    raw_pk = _extract_mldsa_raw_pk(pqc_key_bytes)
+    if raw_pk is None:
+        raise ValueError("Invalid ML-DSA-65 public key format")
+    pqc_sig = base64.b64decode(pqc_sig_b64)
+    if not _verify_mldsa_signature(raw_pk, signed_payload, pqc_sig):
+        raise ValueError("Invalid ML-DSA-65 signature")
 
     # Only once the signatures verify: forged tokens must not fill the table.
     if config.AUTH_SINGLE_USE_TOKENS:
@@ -210,7 +230,7 @@ async def verify_auth_token(
 
     Returns the verified ``user_id``.
 
-    Expected header: ``Authorization: Bearer <user_id>.<ts>.<ed25519_sig>[.<mldsa_sig>]``
+    Expected header: ``Authorization: Bearer <user_id>.<ts>.<ed25519_sig>.<mldsa_sig>``
     """
     if not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Authentication failed")
@@ -218,8 +238,9 @@ async def verify_auth_token(
     token = authorization[7:]  # strip "Bearer "
 
     # Extract user_id from the token *before* DB lookup
+    # Both signatures, always: a token without the ML-DSA-65 part is refused.
     parts = token.split(".")
-    if len(parts) < 3 or len(parts) > 4:
+    if len(parts) != 4:
         raise HTTPException(status_code=401, detail="Authentication failed")
 
     claimed_user_id = parts[0]

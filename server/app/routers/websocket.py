@@ -5,7 +5,7 @@ new messages are available. Message content is never sent over WebSocket —
 only a signal to fetch from the REST API.
 
 Protocol:
-- Client sends: {"type": "auth", "token": "<user_id>.<ts_ms>.<sig_b64>"}
+- Client sends: {"type": "auth", "token": "<user_id>.<ts_ms>.<ed25519_b64>.<mldsa_b64>"} (both signatures required)
 - Server sends: {"type": "auth_ok", "relay_version": "...", "app_ready": bool} on success
 - Server sends: {"type": "app_release", "version": "..."} when the app of its version is out
 - Server sends: {"type": "new_message", "sender_id": "..."}
@@ -113,9 +113,10 @@ async def websocket_endpoint(
 
         token = msg["token"]
 
-        # Verify signed auth token against stored public key
+        # Verify signed auth token against stored public keys: both the Ed25519
+        # and the ML-DSA-65 signature, always (four parts).
         parts = token.split(".")
-        if len(parts) < 3 or len(parts) > 4:
+        if len(parts) != 4:
             await websocket.send_text(
                 json.dumps({"type": "error", "message": "Authentication failed"})
             )

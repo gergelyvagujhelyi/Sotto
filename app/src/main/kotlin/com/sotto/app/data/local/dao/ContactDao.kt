@@ -18,6 +18,10 @@ interface ContactDao {
     @Query("SELECT * FROM contacts ORDER BY displayName ASC")
     suspend fun getAllWithKeys(): List<ContactEntity>
 
+    /** A legacy contact's fingerprint and ML-DSA key, from a bundle matching the keys we trust (ContactKeyVerifier). */
+    @Query("UPDATE contacts SET keyFingerprint = :fingerprint, pqcSigningKey = :pqcSigningKey WHERE userId = :userId")
+    suspend fun backfillKeys(userId: String, fingerprint: String, pqcSigningKey: ByteArray)
+
     /** The user now knows them as a contact (added them, or accepted their request). */
     @Query("UPDATE contacts SET groupOnly = 0 WHERE userId = :userId")
     suspend fun clearGroupOnly(userId: String)

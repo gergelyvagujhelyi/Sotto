@@ -61,10 +61,10 @@ import kotlinx.coroutines.launch
  * Production API client that communicates with the Python FastAPI relay server.
  *
  * Authenticated requests include an Authorization header with a signed token:
- * ``Bearer <user_id>.<timestamp_ms>.<signature_b64>``
+ * ``Bearer <user_id>.<timestamp_ms>.<ed25519_b64>.<mldsa_b64>``
  *
- * The server verifies the Ed25519 signature against the public signing key
- * stored at bootstrap, proving the caller holds the private key.
+ * The server verifies both signatures against the public signing keys stored at
+ * bootstrap, proving the caller holds both private keys (KeyManager.generateAuthToken).
  */
 @OptIn(ExperimentalSerializationApi::class)
 @Singleton
