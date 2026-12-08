@@ -4,7 +4,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
-- **Call times count hours** — A call that went on for more than an hour showed only minutes and seconds: 180:45 on the call screen and 180m 45s in the chat. After the first hour they now show hours too: 3:00:45 on the call screen and 3h 0m 45s in the chat (3 ó 0 p 45 mp in Hungarian). The bar at the top of the app during a call already counted hours.
+- **Call times count hours** — A call that went on for more than an hour showed only minutes and seconds: 180:45 on the call screen and 180m 45s in the chat. After the first hour they now show hours too: 3:00:45 on the call screen and 3h 0m 45s in the chat (3 ó 0 p 45 mp in Hungarian). The bar at the top of the app during a call already counted hours. The call screen's timer now also ticks on the whole second, as that bar does: before, it could skip a second now and then and be a second off from the bar.
 
 ## 0.7.46 — 2026-12-08
 

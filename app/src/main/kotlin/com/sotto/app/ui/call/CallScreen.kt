@@ -797,13 +797,14 @@ private fun CallDurationTimer(connectedAt: Long) {
 
     LaunchedEffect(connectedAt) {
         while (true) {
-            elapsed = (System.currentTimeMillis() - connectedAt) / 1000
-            delay(1000)
+            elapsed = System.currentTimeMillis() - connectedAt
+            // Wake on the whole second, like the ongoing-call bar, so no second is skipped and both show the same.
+            delay(1_000 - elapsed % 1_000)
         }
     }
 
     Text(
-        text = formatElapsed(elapsed * 1000),
+        text = formatElapsed(elapsed),
         style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
         color = MaterialTheme.colorScheme.onSurface,
     )
