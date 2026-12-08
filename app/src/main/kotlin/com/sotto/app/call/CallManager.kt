@@ -44,6 +44,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -107,6 +108,13 @@ class CallManager @Inject constructor(
             _callState.collect { reflectInSystemUi(it) }
         }
     }
+
+    /**
+     * Stops everything this object has running. The app never does (a call manager lives as long
+     * as its process): for a test that made one, so nothing of it runs on into the next test.
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun stop() = scope.cancel()
 
     private var callServiceRunning = false
 
