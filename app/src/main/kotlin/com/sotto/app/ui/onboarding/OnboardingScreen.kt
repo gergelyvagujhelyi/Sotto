@@ -79,8 +79,8 @@ import com.sotto.app.ui.components.AppCard
 import com.sotto.app.ui.components.IconDisc
 import com.sotto.app.ui.components.PrimaryButton
 import com.sotto.app.ui.components.SoftButton
-import com.sotto.app.ui.components.codeKeyboardOptions
 import com.sotto.app.ui.components.blockTouches
+import com.sotto.app.ui.components.codeKeyboardOptions
 import com.sotto.app.ui.components.isSettled
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.asString

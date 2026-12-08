@@ -104,8 +104,8 @@ import com.sotto.app.ui.components.QrCodeImage
 import com.sotto.app.ui.components.SectionLabel
 import com.sotto.app.ui.components.ShareCodeActions
 import com.sotto.app.ui.components.SoftButton
-import com.sotto.app.ui.components.codeKeyboardOptions
 import com.sotto.app.ui.components.SoftButtonTone
+import com.sotto.app.ui.components.codeKeyboardOptions
 import com.sotto.app.ui.text.asString
 import com.sotto.app.ui.theme.SottoTheme
 
