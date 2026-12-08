@@ -31,6 +31,13 @@ MESSAGE_PUSH_TTL = timedelta(days=28)
 # a phone is offline Firebase keeps up to 100 of them; past that it drops them and tells the
 # app (FcmService.onDeletedMessages), which then fetches everything.
 
+# A call's push says so (its ``type``). The relay keeps the call for the phone's next sign-in,
+# so an app that thinks it is connected when the push comes can make sure its socket is alive
+# (it may be dead without the app knowing) and sign in afresh. Apps that don't know the type
+# ignore it, as they ignore every push's. Google can tell a call's push already, by how long
+# it lasts.
+CALL_PUSH = "call"
+
 _firebase_initialized = False
 
 
@@ -107,7 +114,8 @@ async def send_push_notification(
     lasts as long as Firebase allows (``MESSAGE_PUSH_TTL``). Neither collapses.
 
     ``signal``: the push's ``type``. Apps treat every push as "wake up and fetch";
-    ``app_release`` says why (the app release that goes with this relay is out).
+    ``app_release`` says why (the app release that goes with this relay is out), and a call's
+    push is ``CALL_PUSH`` whatever ``signal`` says.
     """
     if fid:
         target, column, value = {"fid": fid}, "fcm_fid", fid
@@ -124,7 +132,7 @@ async def send_push_notification(
         # Wake-up signal only. The sender id is deliberately NOT included: the
         # client doesn't need it (it fetches from /pending) and it would hand
         # Google the who-talks-to-whom graph.
-        data = {"type": signal}
+        data = {"type": CALL_PUSH if for_call else signal}
 
         with warnings.catch_warnings():
             # Message.token is deprecated in favour of fid; tokens stay for apps up to 0.5.4.
