@@ -1,7 +1,6 @@
 package com.sotto.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,8 +8,6 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -24,31 +21,23 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sotto.app.R
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 
-/**
- * The primary action: a pill filled with the brand gradient, with a coloured glow
- * underneath and a little give when pressed.
- */
+/** The primary action: a pill filled with the accent colour. */
 @Composable
-fun GradientButton(
+fun PrimaryButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -56,33 +45,16 @@ fun GradientButton(
     loading: Boolean = false,
     icon: ImageVector? = null,
     compact: Boolean = false,
-    colors: List<Color> = Aurora.colors.brand,
-    glow: Color = Aurora.colors.glow,
+    color: Color = MaterialTheme.colorScheme.primary,
+    contentColor: Color = MaterialTheme.colorScheme.onPrimary,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.96f else 1f, label = "pressScale")
-    val content = if (enabled) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    val content = if (enabled) contentColor else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
     Box(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .heightIn(min = if (compact) 42.dp else 56.dp)
-            .then(
-                if (enabled) {
-                    Modifier
-                        .shadow(if (compact) 10.dp else 18.dp, CircleShape, ambientColor = glow, spotColor = glow)
-                        .background(Brush.horizontalGradient(colors), CircleShape)
-                } else {
-                    Modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f), CircleShape)
-                },
-            )
+            .background(if (enabled) color else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f), CircleShape)
             .clip(CircleShape)
             .clickable(
-                interactionSource = interaction,
-                indication = ripple(color = Color.White),
                 enabled = enabled && !loading,
                 role = Role.Button,
                 onClick = onClick,
@@ -118,7 +90,7 @@ fun GradientButton(
 
 enum class SoftButtonTone { Neutral, Accent, Danger }
 
-/** The quieter companion to [GradientButton]: a tinted glass pill. */
+/** The quieter companion to [PrimaryButton]: a tinted pill. */
 @Composable
 fun SoftButton(
     text: String,
@@ -130,11 +102,11 @@ fun SoftButton(
     enabled: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
-    val aurora = Aurora.colors
+    val sotto = SottoTheme.colors
     val (fill, edge, content) = when (tone) {
-        SoftButtonTone.Neutral -> Triple(aurora.glass, aurora.glassBorder, colors.onSurface)
-        SoftButtonTone.Accent -> Triple(colors.primary.copy(alpha = 0.12f), colors.primary.copy(alpha = 0.22f), colors.primary)
-        SoftButtonTone.Danger -> Triple(colors.error.copy(alpha = 0.10f), colors.error.copy(alpha = 0.24f), colors.error)
+        SoftButtonTone.Neutral -> Triple(sotto.card, colors.outlineVariant, colors.onSurface)
+        SoftButtonTone.Accent -> Triple(colors.secondaryContainer, Color.Transparent, colors.onSecondaryContainer)
+        SoftButtonTone.Danger -> Triple(colors.error.copy(alpha = 0.10f), Color.Transparent, colors.error)
     }
     val tint = if (enabled) content else content.copy(alpha = 0.38f)
     Row(
@@ -174,7 +146,7 @@ fun MessageRequestActions(
     modifier: Modifier = Modifier,
 ) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        GradientButton(text = stringResource(R.string.components_request_accept), onClick = onAccept, compact = true, modifier = Modifier.weight(1.2f))
+        PrimaryButton(text = stringResource(R.string.components_request_accept), onClick = onAccept, compact = true, modifier = Modifier.weight(1.2f))
         SoftButton(text = stringResource(R.string.components_request_reject), onClick = onReject, compact = true, modifier = Modifier.weight(1f))
         SoftButton(
             text = stringResource(R.string.components_request_block),
@@ -187,11 +159,11 @@ fun MessageRequestActions(
 }
 
 /**
- * A glowing gradient floating action button that shows its label while
- * [expanded] (e.g. at the top of a list) and shrinks to the icon otherwise.
+ * A floating action button that shows its label while [expanded] (e.g. at the
+ * top of a list) and shrinks to the icon otherwise.
  */
 @Composable
-fun GradientFab(
+fun AppFab(
     text: String,
     icon: ImageVector,
     expanded: Boolean,
@@ -200,16 +172,14 @@ fun GradientFab(
     /** Shows a spinner in place of the icon (the action is under way). */
     loading: Boolean = false,
 ) {
-    val aurora = Aurora.colors
-    val shape = RoundedCornerShape(22.dp)
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
     Row(
         modifier = modifier
-            .shadow(20.dp, shape, ambientColor = aurora.glow, spotColor = aurora.glow)
-            .background(Brush.linearGradient(aurora.brand), shape)
+            .shadow(3.dp, shape)
+            .background(colors.primaryContainer, shape)
             .clip(shape)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(color = Color.White),
                 role = Role.Button,
                 onClick = onClick,
             )
@@ -219,7 +189,7 @@ fun GradientFab(
     ) {
         if (loading) {
             CircularProgressIndicator(
-                color = Color.White,
+                color = colors.onPrimaryContainer,
                 strokeWidth = 2.5.dp,
                 modifier = Modifier.size(24.dp),
             )
@@ -227,7 +197,7 @@ fun GradientFab(
             Icon(
                 imageVector = icon,
                 contentDescription = if (expanded) null else text,
-                tint = Color.White,
+                tint = colors.onPrimaryContainer,
                 modifier = Modifier.size(24.dp),
             )
         }
@@ -239,7 +209,7 @@ fun GradientFab(
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelLarge,
-                color = Color.White,
+                color = colors.onPrimaryContainer,
                 modifier = Modifier.padding(start = 10.dp, end = 4.dp),
             )
         }

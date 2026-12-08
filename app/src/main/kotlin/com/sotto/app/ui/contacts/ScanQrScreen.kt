@@ -22,6 +22,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -74,9 +75,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.qrcode.QRCodeReader
 import com.sotto.app.R
-import com.sotto.app.ui.components.GlassIconButton
-import com.sotto.app.ui.components.GlowingOutline
-import com.sotto.app.ui.components.GradientButton
+import com.sotto.app.ui.components.TopBarIconButton
+import com.sotto.app.ui.components.PrimaryButton
 import com.sotto.app.ui.components.InfoPill
 import com.sotto.app.ui.components.SoftButton
 import com.sotto.app.ui.theme.ForcedDarkTheme
@@ -212,17 +212,21 @@ fun ScanQrContent(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            GlassIconButton(
+            TopBarIconButton(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = stringResource(R.string.common_back),
                 onClick = onBack,
+                tint = Color.White,
+                backdrop = Color.Black.copy(alpha = 0.45f),
             )
             Spacer(Modifier.weight(1f))
             if (hasPermission && torchAvailable) {
-                GlassIconButton(
+                TopBarIconButton(
                     icon = if (torchOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
                     contentDescription = stringResource(if (torchOn) R.string.contacts_flashlight_off else R.string.contacts_flashlight_on),
                     onClick = onToggleTorch,
+                    tint = Color.White,
+                    backdrop = Color.Black.copy(alpha = 0.45f),
                 )
             }
         }
@@ -270,7 +274,7 @@ fun ScanQrContent(
     }
 }
 
-/** Dims everything but a rounded square in the middle and rings it with the brand glow. */
+/** Dims everything but a rounded square in the middle and outlines it. */
 @Composable
 private fun ScanFrame() {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -291,15 +295,12 @@ private fun ScanFrame() {
                 blendMode = BlendMode.Clear,
             )
         }
-        GlowingOutline(
-            active = true,
-            shape = RoundedCornerShape(radius),
-            fill = Color.Transparent,
-            idleBorder = Color.White.copy(alpha = 0.4f),
-            modifier = Modifier
+        Box(
+            Modifier
                 .align(Alignment.Center)
-                .size(side),
-        ) {}
+                .size(side)
+                .border(2.dp, Color.White, RoundedCornerShape(radius)),
+        )
     }
 }
 
@@ -336,7 +337,7 @@ private fun CameraPermissionPrompt(
         )
         if (denied) {
             Spacer(Modifier.height(24.dp))
-            GradientButton(text = stringResource(R.string.contacts_allow_camera), onClick = onRequestPermission, modifier = Modifier.fillMaxWidth())
+            PrimaryButton(text = stringResource(R.string.contacts_allow_camera), onClick = onRequestPermission, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(12.dp))
             SoftButton(text = stringResource(R.string.contacts_open_settings), onClick = onOpenSettings, modifier = Modifier.fillMaxWidth())
         }

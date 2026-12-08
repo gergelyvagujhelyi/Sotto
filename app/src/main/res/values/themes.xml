@@ -5,4 +5,9 @@
     <style name="Theme.Sotto" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>
     </style>
+
+    <!-- The call screen (CallActivity): always dark, so its launch frame is dark in light mode too. -->
+    <style name="Theme.SottoCall" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/call_window_background</item>
+    </style>
 </resources>

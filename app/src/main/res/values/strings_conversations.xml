@@ -19,11 +19,10 @@
         <item quantity="other">A message arrived %d hours late</item>
     </plurals>
     <string name="conversations_background_late_body">Android may have held Sotto back until you opened it. Let Sotto run in the background so messages arrive at once.</string>
-    <string name="conversations_empty_body">Tap New chat and enter someone\'s share code to start a private, end-to-end encrypted conversation.</string>
+    <string name="conversations_empty_body">Tap New chat to add someone: tap phones, scan their QR code, or enter their share code.</string>
     <string name="conversations_requests">Message requests</string>
     <string name="conversations_chats">Chats</string>
     <string name="conversations_request_subtitle">Wants to message you</string>
-    <string name="conversations_encrypted">Encrypted</string>
 
     <!-- Time of a chat's last message before today (java.time patterns, names in chat_date_locale). -->
     <string name="conversations_date_this_year">dd MMM</string>

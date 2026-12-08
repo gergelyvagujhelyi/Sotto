@@ -2,7 +2,6 @@ package com.sotto.app.ui.contacts
 
 import android.app.Activity
 import android.view.WindowManager
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -63,8 +61,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -84,19 +80,18 @@ import com.sotto.app.R
 import com.sotto.app.domain.model.Contact
 import com.sotto.app.domain.model.trust
 import com.sotto.app.ui.components.AppSnackbarHost
-import com.sotto.app.ui.components.AuroraBackground
-import com.sotto.app.ui.components.AuroraStyle
-import com.sotto.app.ui.components.AuroraTextField
-import com.sotto.app.ui.components.GlassCard
-import com.sotto.app.ui.components.GradientAvatar
-import com.sotto.app.ui.components.GradientButton
+import com.sotto.app.ui.components.ScreenBackground
+import com.sotto.app.ui.components.AppTextField
+import com.sotto.app.ui.components.AppCard
+import com.sotto.app.ui.components.Avatar
+import com.sotto.app.ui.components.PrimaryButton
 import com.sotto.app.ui.components.QrCodeImage
 import com.sotto.app.ui.components.SectionLabel
 import com.sotto.app.ui.components.ShareCodeActions
 import com.sotto.app.ui.components.SoftButton
 import com.sotto.app.ui.components.SoftButtonTone
 import com.sotto.app.ui.text.asString
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 
 /**
  * @param scannedShareCode a code [ScanQrScreen] handed back, added right away; call
@@ -315,7 +310,7 @@ fun AddContactContent(
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val layoutDirection = LocalLayoutDirection.current
 
-    AuroraBackground(Modifier.fillMaxSize(), style = AuroraStyle.Header) {
+    ScreenBackground(Modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
             containerColor = Color.Transparent,
@@ -420,7 +415,7 @@ fun AddContactContent(
                             onSubmit = { if (canSubmit) onSubmit() },
                         )
                         Spacer(Modifier.height(12.dp))
-                        GradientButton(
+                        PrimaryButton(
                             text = stringResource(R.string.contacts_add_contact),
                             icon = Icons.Rounded.PersonAdd,
                             onClick = onSubmit,
@@ -519,10 +514,8 @@ private fun MyShareCodeCard(
     snackbarHostState: SnackbarHostState,
     showNameHint: Boolean,
 ) {
-    val aurora = Aurora.colors
-    GlassCard(
+    AppCard(
         modifier = Modifier.fillMaxWidth(),
-        border = BorderStroke(1.5.dp, Brush.linearGradient(aurora.brand.map { it.copy(alpha = 0.8f) })),
         contentPadding = PaddingValues(20.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -582,11 +575,9 @@ internal fun ShareCodeQrDialog(shareCode: String, onDismiss: () -> Unit, qrConte
             }
         }
     }
-    val aurora = Aurora.colors
     Dialog(onDismissRequest = onDismiss) {
-        GlassCard(
+        AppCard(
             modifier = Modifier.fillMaxWidth(),
-            border = BorderStroke(1.5.dp, Brush.linearGradient(aurora.brand.map { it.copy(alpha = 0.8f) })),
             fill = MaterialTheme.colorScheme.surface,
             contentPadding = PaddingValues(24.dp),
         ) {
@@ -629,7 +620,7 @@ private fun ShareCodeField(
     onSubmit: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
-    AuroraTextField(
+    AppTextField(
         value = value,
         onValueChange = onValueChange,
         placeholder = stringResource(R.string.contacts_paste_share_code),
@@ -659,8 +650,8 @@ private fun ShareCodeField(
 
 @Composable
 private fun ContactRow(contact: Contact, first: Boolean, last: Boolean, onOpen: () -> Unit = {}, onRemove: () -> Unit) {
-    val aurora = Aurora.colors
-    val radius = 26.dp
+    val sotto = SottoTheme.colors
+    val radius = 24.dp // TilesShape.group's corners
     val small = 6.dp
     val shape = RoundedCornerShape(
         topStart = if (first) radius else small,
@@ -668,18 +659,18 @@ private fun ContactRow(contact: Contact, first: Boolean, last: Boolean, onOpen: 
         bottomStart = if (last) radius else small,
         bottomEnd = if (last) radius else small,
     )
-    GlassCard(
+    AppCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = if (last) 0.dp else 2.dp),
         shape = shape,
-        fill = aurora.glass,
+        fill = sotto.card,
         onClick = onOpen,
         // The ⋮ button is 48 dp tall: less padding keeps the row its old height.
         contentPadding = PaddingValues(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            GradientAvatar(name = contact.displayName, seed = contact.userId, size = 40.dp)
+            Avatar(name = contact.displayName, seed = contact.userId, size = 40.dp)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -691,7 +682,7 @@ private fun ContactRow(contact: Contact, first: Boolean, last: Boolean, onOpen: 
                 val trust = contact.trust
                 val label = com.sotto.app.ui.components.trustLabel(trust)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    com.sotto.app.ui.components.TrustIcon(trust, size = 13.dp)
+                    com.sotto.app.ui.components.TrustIcon(trust, size = 13.dp, said = null)
                     Spacer(Modifier.width(5.dp))
                     Text(label, style = MaterialTheme.typography.labelSmall, color = com.sotto.app.ui.components.trustColor(trust), maxLines = 1)
                 }
@@ -725,7 +716,7 @@ private fun ContactRow(contact: Contact, first: Boolean, last: Boolean, onOpen: 
 /** Filters the contact list by name. */
 @Composable
 private fun ContactSearchField(query: String, onQueryChange: (String) -> Unit) {
-    AuroraTextField(
+    AppTextField(
         value = query,
         onValueChange = onQueryChange,
         placeholder = stringResource(R.string.contacts_search_hint),
@@ -751,25 +742,17 @@ private fun ContactSearchField(query: String, onQueryChange: (String) -> Unit) {
     )
 }
 
-/** "New group": a gradient disc with the group mark, its own card above the ways to add someone. */
+/** "New group": a disc with the group mark, its own card above the ways to add someone. */
 @Composable
 private fun NewGroupRow(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    GlassCard(
+    AppCard(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(26.dp),
+        shape = com.sotto.app.ui.theme.TilesShape.group,
         onClick = onClick,
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(Aurora.colors.brand)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Groups, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
-            }
+            com.sotto.app.ui.components.IconCircle(Icons.Rounded.Groups, SottoTheme.colors)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.group_new), style = MaterialTheme.typography.titleSmall)
@@ -801,19 +784,19 @@ private fun WayRow(
     verifies: Boolean = false,
     enabled: Boolean = true,
 ) {
-    val radius = 26.dp
+    val radius = 24.dp // TilesShape.group's corners
     val small = 6.dp
     val top = if (position == RowPosition.FIRST) radius else small
     val bottom = if (position == RowPosition.LAST) radius else small
-    GlassCard(
+    AppCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom),
         onClick = if (enabled) onClick else null,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-            Spacer(Modifier.width(16.dp))
+            com.sotto.app.ui.components.IconCircle(icon, SottoTheme.colors)
+            Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -823,7 +806,7 @@ private fun WayRow(
                 Icon(
                     Icons.Rounded.VerifiedUser,
                     contentDescription = stringResource(R.string.contacts_verifies_in_person),
-                    tint = Aurora.colors.success,
+                    tint = SottoTheme.colors.success,
                     modifier = Modifier.size(18.dp),
                 )
             }

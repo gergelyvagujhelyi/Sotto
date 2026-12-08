@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,12 +38,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
-import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.DoneAll
@@ -54,7 +53,6 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.RingVolume
@@ -66,7 +64,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -88,7 +85,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -119,19 +115,21 @@ import com.sotto.app.notification.PickSound
 import com.sotto.app.notification.SoundKind
 import com.sotto.app.notification.SoundPickerRequest
 import com.sotto.app.ui.components.AppSnackbarHost
-import com.sotto.app.ui.components.AuroraBackground
-import com.sotto.app.ui.components.AuroraStyle
-import com.sotto.app.ui.components.AuroraTextField
+import com.sotto.app.ui.components.ScreenBackground
+import com.sotto.app.ui.components.AppTextField
 import com.sotto.app.ui.components.CollapsingTitleTopBar
-import com.sotto.app.ui.components.GlassCard
-import com.sotto.app.ui.components.GradientAvatar
+import com.sotto.app.ui.components.AppCard
+import com.sotto.app.ui.components.Avatar
 import com.sotto.app.ui.components.QrCodeImage
 import com.sotto.app.ui.components.SectionLabel
 import com.sotto.app.ui.components.ShareCodeActions
 import com.sotto.app.ui.components.SoftButton
+import com.sotto.app.ui.components.IconCircle
+import com.sotto.app.ui.components.TileGroup
+import com.sotto.app.ui.components.tile
 import com.sotto.app.ui.text.asString
 import com.sotto.app.ui.text.resolve
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 import kotlinx.coroutines.launch
 
 @Composable
@@ -439,9 +437,9 @@ fun SettingsScreen(
         onScreenSecurityChange = viewModel::updateScreenSecurity,
         onDirectCallsChange = viewModel::updateDirectCalls,
         onHighQualityCallsChange = viewModel::updateHighQualityCalls,
+        onAmoledBlackChange = viewModel::updateAmoledBlack,
         onLevelVoicesChange = viewModel::updateLevelVoices,
         onWebRtcVoiceProcessingChange = viewModel::updateWebRtcVoiceProcessing,
-        onReduceAnimationsChange = viewModel::updateReduceAnimations,
         onBackgroundConnectionChange = { on ->
             backgroundWanted = on
             if (!on) {
@@ -499,9 +497,9 @@ fun SettingsContent(
     onScreenSecurityChange: (Boolean) -> Unit,
     onDirectCallsChange: (Boolean) -> Unit,
     onHighQualityCallsChange: (Boolean) -> Unit = {},
+    onAmoledBlackChange: (Boolean) -> Unit = {},
     onLevelVoicesChange: (Boolean) -> Unit = {},
     onWebRtcVoiceProcessingChange: (Boolean) -> Unit = {},
-    onReduceAnimationsChange: (Boolean) -> Unit = {},
     onBackgroundConnectionChange: (Boolean) -> Unit,
     /** No Google push on this phone, so the background connection is how messages arrive. */
     backgroundConnectionRecommended: Boolean,
@@ -520,7 +518,7 @@ fun SettingsContent(
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    AuroraBackground(Modifier.fillMaxSize(), style = AuroraStyle.Header) {
+    ScreenBackground(Modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
             containerColor = Color.Transparent,
@@ -561,7 +559,6 @@ fun SettingsContent(
                         subtitle = myName ?: stringResource(R.string.settings_name_not_set),
                         onClick = onEditName,
                     )
-                    RowDivider()
                     SettingsRow(
                         icon = Icons.Rounded.PersonAdd,
                         title = stringResource(R.string.settings_invite_title),
@@ -579,8 +576,7 @@ fun SettingsContent(
                     LockScreenPreviewMode.HIDE_ALL to stringResource(R.string.settings_preview_hide_all),
                 )
                 SettingsGroup(Modifier.selectableGroup()) {
-                    LockScreenPreviewMode.entries.forEachIndexed { index, mode ->
-                        if (index > 0) RowDivider(inset = 56.dp)
+                    LockScreenPreviewMode.entries.forEach { mode ->
                         SettingsRadioRow(
                             title = previewLabels[mode] ?: mode.name,
                             selected = settings.lockScreenPreview == mode,
@@ -598,14 +594,12 @@ fun SettingsContent(
                             subtitle = sounds.messages.name.asString(),
                             onClick = { onPickSound(SoundKind.MESSAGES) },
                         )
-                        RowDivider()
                         SettingsRow(
                             icon = Icons.Rounded.Groups,
                             title = stringResource(R.string.settings_sound_groups),
                             subtitle = sounds.groups.name.asString(),
                             onClick = { onPickSound(SoundKind.GROUPS) },
                         )
-                        RowDivider()
                         SettingsRow(
                             icon = Icons.Rounded.RingVolume,
                             title = stringResource(R.string.settings_sound_calls),
@@ -635,7 +629,6 @@ fun SettingsContent(
                     // Not only for the background connection: push-woken messages wait too while
                     // Android (or a phone maker's battery saver) holds Sotto back.
                     if (batteryOptimised) {
-                        RowDivider()
                         SettingsRow(
                             icon = Icons.Rounded.BatteryAlert,
                             title = stringResource(R.string.settings_allow_background),
@@ -645,7 +638,6 @@ fun SettingsContent(
                         )
                     }
                     if (relayHost != null) {
-                        RowDivider()
                         SettingsInfoRow(
                             icon = Icons.Rounded.Dns,
                             title = stringResource(R.string.settings_relay),
@@ -663,7 +655,6 @@ fun SettingsContent(
                         checked = settings.highQualityCalls,
                         onCheckedChange = onHighQualityCallsChange,
                     )
-                    RowDivider()
                     SettingsSwitchRow(
                         icon = Icons.Rounded.Hearing,
                         title = stringResource(R.string.settings_level_voices),
@@ -671,7 +662,6 @@ fun SettingsContent(
                         checked = settings.levelVoices,
                         onCheckedChange = onLevelVoicesChange,
                     )
-                    RowDivider()
                     SettingsSwitchRow(
                         icon = Icons.Rounded.Tune,
                         title = stringResource(R.string.settings_webrtc_voice),
@@ -691,7 +681,6 @@ fun SettingsContent(
                         checked = settings.readReceipts,
                         onCheckedChange = onReadReceiptsChange,
                     )
-                    RowDivider()
                     SettingsSwitchRow(
                         icon = Icons.Rounded.Screenshot,
                         title = stringResource(R.string.settings_screen_security),
@@ -699,7 +688,6 @@ fun SettingsContent(
                         checked = settings.screenSecurity,
                         onCheckedChange = onScreenSecurityChange,
                     )
-                    RowDivider()
                     SettingsSwitchRow(
                         icon = Icons.Rounded.SwapCalls,
                         title = stringResource(R.string.settings_direct_calls),
@@ -709,30 +697,29 @@ fun SettingsContent(
                     )
                 }
 
-                SectionLabel(stringResource(R.string.settings_section_display), Modifier.padding(start = 4.dp))
+                // Pure black, and the language: Android 13+ keeps a language per app; before that,
+                // or on a phone without Android's page for it, the phone's language applies and
+                // there's no Language row.
+                val context = LocalContext.current
+                val languagePage = remember(context) { languageSettingsIntent(context) }
+                Spacer(Modifier.height(16.dp))
                 SettingsGroup {
-                    // Android 13+ keeps a language per app; before that, or on a phone without
-                    // Android's page for it, the phone's language applies and there's no row.
-                    val context = LocalContext.current
-                    val languagePage = remember(context) { languageSettingsIntent(context) }
+                    SettingsSwitchRow(
+                        icon = Icons.Rounded.DarkMode,
+                        title = stringResource(R.string.settings_amoled_title),
+                        subtitle = stringResource(R.string.settings_amoled_subtitle),
+                        checked = settings.amoledBlack,
+                        onCheckedChange = onAmoledBlackChange,
+                    )
                     if (languagePage != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         LanguageRow(languagePage)
-                        RowDivider()
                     }
-                    SettingsSwitchRow(
-                        icon = Icons.Rounded.Animation,
-                        title = stringResource(R.string.settings_reduce_animations),
-                        subtitle = stringResource(R.string.settings_reduce_animations_subtitle),
-                        checked = settings.reduceAnimations,
-                        onCheckedChange = onReduceAnimationsChange,
-                    )
                 }
 
                 // Message history retention
                 SectionLabel(stringResource(R.string.settings_section_history), Modifier.padding(start = 4.dp))
                 SettingsGroup(Modifier.selectableGroup()) {
-                    RETENTION_OPTIONS.forEachIndexed { index, days ->
-                        if (index > 0) RowDivider(inset = 56.dp)
+                    RETENTION_OPTIONS.forEach { days ->
                         SettingsRadioRow(
                             title = keepLabel(days),
                             selected = settings.localDataRetentionDays == days,
@@ -758,8 +745,7 @@ fun SettingsContent(
                             subtitle = stringResource(R.string.settings_none_blocked_subtitle),
                         )
                     }
-                    blockedUsers.forEachIndexed { index, user ->
-                        if (index > 0) RowDivider()
+                    blockedUsers.forEach { user ->
                         BlockedUserRow(user = user, onUnblock = { onUnblock(user.userId) })
                     }
                 }
@@ -771,7 +757,7 @@ fun SettingsContent(
                     if (isRotatingKeys) {
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .tile(SottoTheme.colors)
                                 .padding(horizontal = 16.dp, vertical = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -800,7 +786,7 @@ fun SettingsContent(
 
                 // Danger zone
                 SectionLabel(stringResource(R.string.settings_section_data), Modifier.padding(start = 4.dp))
-                SettingsGroup(borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.3f)) {
+                SettingsGroup {
                     SettingsRow(
                         icon = Icons.Rounded.DeleteForever,
                         tint = MaterialTheme.colorScheme.error,
@@ -830,10 +816,8 @@ private fun IdentityCard(
     liveQr: String? = null,
     noLiveQr: Boolean = false,
 ) {
-    val aurora = Aurora.colors
-    GlassCard(
+    AppCard(
         modifier = Modifier.fillMaxWidth(),
-        border = BorderStroke(1.5.dp, Brush.linearGradient(aurora.brand.map { it.copy(alpha = 0.8f) })),
         contentPadding = PaddingValues(20.dp),
     ) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -906,7 +890,7 @@ internal fun EditMyNameDialog(
         title = { Text(stringResource(R.string.settings_your_name)) },
         text = {
             Column {
-                AuroraTextField(
+                AppTextField(
                     value = name,
                     onValueChange = { if (it.codePointCount(0, it.length) <= DisplayNames.MAX_LENGTH) name = it },
                     placeholder = stringResource(R.string.settings_your_name),
@@ -934,38 +918,16 @@ internal fun EditMyNameDialog(
 @Composable
 private fun SettingsGroup(
     modifier: Modifier = Modifier,
-    borderColor: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    GlassCard(
-        modifier = modifier.fillMaxWidth(),
-        border = borderColor?.let { BorderStroke(1.dp, it) },
-        contentPadding = PaddingValues(vertical = 4.dp),
-        content = content,
-    )
+    // Each row on its own tile, 2dp apart (TileGroup): the rows draw their tiles themselves.
+    TileGroup(modifier = modifier, content = content)
 }
 
-@Composable
-private fun RowDivider(inset: androidx.compose.ui.unit.Dp = 68.dp) {
-    HorizontalDivider(
-        modifier = Modifier.padding(start = inset, end = 16.dp),
-        thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant,
-    )
-}
-
-/** Tinted rounded square holding a setting's icon. */
+/** A setting's icon on a round circle (IconCircle), in the text colour unless [tint] says otherwise (a warning). */
 @Composable
 private fun IconTile(icon: ImageVector, tint: Color) {
-    Box(
-        Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(tint.copy(alpha = 0.14f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-    }
+    IconCircle(icon, SottoTheme.colors, tint = tint)
 }
 
 @Composable
@@ -974,12 +936,12 @@ private fun SettingsRow(
     title: String,
     subtitle: String,
     onClick: () -> Unit,
-    tint: Color = MaterialTheme.colorScheme.primary,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
     titleColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     Row(
         modifier = Modifier
-            .fillMaxWidth()
+            .tile(SottoTheme.colors)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1009,12 +971,12 @@ private fun SettingsSwitchRow(
 ) {
     Row(
         modifier = Modifier
-            .fillMaxWidth()
+            .tile(SottoTheme.colors)
             .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconTile(icon, MaterialTheme.colorScheme.primary)
+        IconTile(icon, MaterialTheme.colorScheme.onSurface)
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
@@ -1030,7 +992,7 @@ private fun SettingsSwitchRow(
 private fun SettingsRadioRow(title: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
-            .fillMaxWidth()
+            .tile(SottoTheme.colors)
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1044,11 +1006,11 @@ private fun SettingsRadioRow(title: String, selected: Boolean, onClick: () -> Un
 private fun SettingsInfoRow(icon: ImageVector, title: String, subtitle: String) {
     Row(
         modifier = Modifier
-            .fillMaxWidth()
+            .tile(SottoTheme.colors)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconTile(icon, MaterialTheme.colorScheme.onSurfaceVariant)
+        IconTile(icon, MaterialTheme.colorScheme.onSurface)
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
@@ -1061,11 +1023,11 @@ private fun SettingsInfoRow(icon: ImageVector, title: String, subtitle: String) 
 private fun BlockedUserRow(user: BlockedUser, onUnblock: () -> Unit) {
     Row(
         modifier = Modifier
-            .fillMaxWidth()
+            .tile(SottoTheme.colors)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GradientAvatar(name = user.displayName, seed = user.userId, size = 36.dp)
+        Avatar(name = user.displayName, seed = user.userId, size = 36.dp)
         Spacer(Modifier.width(16.dp))
         Text(
             text = user.displayName,
@@ -1148,7 +1110,7 @@ private fun DisappearingChips(
         DisappearingDuration.DAYS_7 to pluralStringResource(R.plurals.settings_days, 7, 7),
         DisappearingDuration.DAYS_30 to pluralStringResource(R.plurals.settings_days, 30, 30),
     )
-    GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+    AppCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
         FlowRow(
             modifier = Modifier.selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1178,7 +1140,7 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .clip(shape)
-            .background(if (selected) colors.primary.copy(alpha = if (Aurora.colors.isDark) 0.22f else 0.12f) else Color.Transparent)
+            .background(if (selected) colors.primary.copy(alpha = if (SottoTheme.colors.isDark) 0.22f else 0.12f) else Color.Transparent)
             .border(1.dp, if (selected) colors.primary.copy(alpha = 0.5f) else colors.outlineVariant, shape)
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .heightIn(min = 36.dp)
@@ -1201,21 +1163,6 @@ private fun Footer() {
             .padding(top = 32.dp, bottom = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.size(14.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                stringResource(R.string.settings_footer_encrypted),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.height(4.dp))
         Text(
             stringResource(R.string.settings_footer_version, BuildConfig.VERSION_NAME),
             style = MaterialTheme.typography.labelSmall,

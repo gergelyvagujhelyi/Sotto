@@ -45,11 +45,13 @@ import com.sotto.app.ui.contacts.PREFILLED_SHARE_CODE_KEY
 import com.sotto.app.ui.navigation.ChatNavGraph
 import com.sotto.app.ui.navigation.Routes
 import com.sotto.app.ui.theme.SottoTheme
+import com.sotto.app.ui.theme.AmoledStartCopy
+import com.sotto.app.ui.theme.WindowBackgroundFollows
+import com.sotto.app.ui.theme.rememberAmoledBlack
 import com.sotto.app.update.AppUpdateNotifier
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -110,10 +112,12 @@ class MainActivity : ComponentActivity() {
         callNotifier.createChannels()
         appUpdateNotifier.createChannel(onlyIfExists = true)
 
-        val reduceAnimations = settingsRepository.getPrivacySettings().map { it.reduceAnimations }
+        // Pure black (Settings): Compose's first frame already in it, without waiting on DataStore.
+        val amoledAtStart = AmoledStartCopy.read(this)
         setContent {
-            val reduceMotion by reduceAnimations.collectAsState(initial = false)
-            SottoTheme(reduceMotion = reduceMotion) {
+            val amoledBlack = rememberAmoledBlack(settingsRepository, amoledAtStart)
+            WindowBackgroundFollows(amoledBlack)
+            SottoTheme(amoledBlack = amoledBlack) {
                 var showDbResetDialog by remember {
                     mutableStateOf(DatabaseModule.databaseWasReset)
                 }
@@ -267,8 +271,7 @@ class MainActivity : ComponentActivity() {
                         underStatusBar = ongoingCall == null && update == com.sotto.app.update.AppUpdate.None,
                     )
                     // The top bar covers the status bar, so the screens below mustn't pad for it again.
-                    // Clipped: the aurora backgrounds paint their glow past their top edge,
-                    // which tinted the bar and its text.
+                    // Clipped, so nothing a screen draws past its top edge can tint the bar.
                     Box(
                         Modifier
                             .weight(1f)

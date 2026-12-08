@@ -34,12 +34,9 @@ import com.sotto.app.BuildConfig
 import com.sotto.app.R
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.asString
-import com.sotto.app.ui.theme.AuroraVioletDeep
 import com.sotto.app.update.AppUpdate
 import com.sotto.app.update.SourceDrop
 
-/** The update is out: Sotto's violet. */
-private val ReadyColor = AuroraVioletDeep
 /**
  * The relay is ahead and the app isn't out yet: a calm slate, not a warning colour. There is
  * nothing the user can do but wait, so it only informs.
@@ -58,10 +55,13 @@ fun AppUpdateBar(update: AppUpdate, underStatusBar: Boolean, modifier: Modifier 
     val context = LocalContext.current
     var explaining by remember { mutableStateOf(false) }
     val ready = update is AppUpdate.Ready
+    // The update is out: the accent's container colour, to act on. Dark in the dark theme and
+    // light in the light one, so the status bar's icons stay readable when the bar is under it.
+    val content = if (ready) MaterialTheme.colorScheme.onPrimaryContainer else Color.White
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(if (ready) ReadyColor else OnItsWayColor)
+            .background(if (ready) MaterialTheme.colorScheme.primaryContainer else OnItsWayColor)
             .clickable(onClickLabel = stringResource(if (ready) R.string.update_action_label else R.string.update_why_label)) {
                 when (update) {
                     is AppUpdate.Ready -> SourceDrop.open(context, update.version)
@@ -75,13 +75,13 @@ fun AppUpdateBar(update: AppUpdate, underStatusBar: Boolean, modifier: Modifier 
         Icon(
             imageVector = if (ready) Icons.Rounded.SystemUpdate else Icons.Rounded.Schedule,
             contentDescription = null,
-            tint = Color.White,
+            tint = content,
             modifier = Modifier.size(18.dp),
         )
         Spacer(Modifier.width(10.dp))
         Text(
             text = appUpdateBarText(update)?.asString().orEmpty(),
-            color = Color.White,
+            color = content,
             style = MaterialTheme.typography.labelLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -90,7 +90,7 @@ fun AppUpdateBar(update: AppUpdate, underStatusBar: Boolean, modifier: Modifier 
         Spacer(Modifier.width(10.dp))
         Text(
             text = stringResource(if (ready) R.string.update_action else R.string.update_why),
-            color = Color.White,
+            color = content,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
         )

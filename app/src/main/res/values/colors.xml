@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Keep in sync with the Compose background colours in ui/theme/Color.kt. -->
-    <color name="window_background">#FFF7F7FC</color>
+    <!-- Keep in sync with the background in ui/theme/Theme.kt (LightColors). -->
+    <color name="window_background">#FFF2F2F2</color>
+    <!-- The call screen is always dark, in light mode too: its window in the colour it draws
+         (DarkColors' surfaceContainerLowest in ui/theme/Theme.kt; keep in sync). -->
+    <color name="call_window_background">#FF101010</color>
 </resources>

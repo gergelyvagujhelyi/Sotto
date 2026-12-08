@@ -5,9 +5,8 @@ import android.provider.Settings
 import androidx.compose.runtime.staticCompositionLocalOf
 
 /**
- * True while animations are reduced: the user's "Reduce animations" setting, or Android's
- * "Remove animations". Decorative motion (send animation, drifting lights, pulsing rings,
- * shimmer) holds still; motion that tells something, like the reconnecting spinner, stays.
+ * True while Android's "Remove animations" is on. The call screen's pulsing rings hold still; motion that tells
+ * something, like the reconnecting spinner, stays.
  */
 val LocalReduceMotion = staticCompositionLocalOf { false }
 

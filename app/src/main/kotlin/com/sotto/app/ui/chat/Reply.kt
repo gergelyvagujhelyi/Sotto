@@ -58,7 +58,7 @@ import com.sotto.app.domain.model.ReplyPayload
 import com.sotto.app.domain.model.quoteUiText
 import com.sotto.app.ui.components.BubbleQuote
 import com.sotto.app.ui.text.asString
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -192,7 +192,7 @@ internal fun ReplyPreview(message: Message, contactName: String, onCancel: () ->
             .padding(start = 12.dp, end = 12.dp, top = 8.dp)
             .height(IntrinsicSize.Min)
             .clip(shape)
-            .background(if (Aurora.colors.isDark) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
+            .background(if (SottoTheme.colors.isDark) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
             .background(accent.copy(alpha = 0.06f)),
         verticalAlignment = Alignment.CenterVertically,
     ) {

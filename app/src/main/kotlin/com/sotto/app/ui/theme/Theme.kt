@@ -5,6 +5,7 @@ import android.os.Build
 import android.view.Window
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -27,167 +28,162 @@ import androidx.core.view.WindowInsetsControllerCompat
 import java.util.WeakHashMap
 
 /**
- * Colours Material's scheme has no slot for: the brand gradients, the glass
- * surfaces and the chat bubbles. Read them through [Aurora.colors].
+ * Colours Material's scheme has no slot for: the chat bubbles, cards, and the
+ * success and warning tones. Taken from the [ColorScheme] where it has a fitting role.
+ * Read them through [SottoTheme.colors].
  */
 @Immutable
-data class AuroraColors(
+data class SottoColors(
     val isDark: Boolean,
-    /** Primary actions and unread badges. White content sits on it. */
-    val brand: List<Color>,
-    /** Looping spectrum for focus glows and the orb; first and last colour match. */
-    val spectrum: List<Color>,
-    /** Soft light sources painted behind content, and how strongly. */
-    val lights: List<Color>,
-    val lightStrength: Float,
-    /** Translucent card fill and its hairline edge. */
-    val glass: Color,
-    val glassBorder: Color,
-    val bubbleIncoming: Color,
-    val bubbleIncomingBorder: Color,
-    /**
-     * Sent bubbles: the brand's colours, muted to sit beside received ones (as dark beside
-     * dark, or pale beside white) instead of glowing; with their text, time and tick colours.
-     */
-    val bubbleOutgoing: List<Color>,
-    val bubbleOutgoingBorder: Color,
+    /** Sent bubbles, with their text, time and tick colours. */
+    val bubbleOutgoing: Color,
     val onBubbleOutgoing: Color,
     val bubbleOutgoingMeta: Color,
     val bubbleOutgoingTick: Color,
-    /** The read tick, bright enough to stand out on either bubble. */
+    val bubbleIncoming: Color,
+    /**
+     * The read tick: a bright teal (deeper in the light theme), so "read" stands apart from
+     * the dim sent and delivered ticks by hue and brightness, not only tint.
+     */
     val readTick: Color,
-    /** Coloured shadow under glowing elements. */
-    val glow: Color,
+    /** Cards and grouped tiles (TileGroup), a step off the background. */
+    val card: Color,
+    /** The round circle behind a row's icon (IconCircle): darker than the tile it sits on, as the background is. */
+    val iconCircle: Color,
     val success: Color,
     val warning: Color,
 )
 
-private val DarkAurora = AuroraColors(
-    isDark = true,
-    brand = listOf(AuroraViolet, AuroraIndigo, AuroraBlue),
-    spectrum = listOf(AuroraViolet, AuroraSky, AuroraTeal, AuroraPink, AuroraViolet),
-    lights = listOf(Color(0xFF6D4BFF), Color(0xFF2F6BFF), Color(0xFF13B5CC), Color(0xFFB847D6)),
-    lightStrength = 0.42f,
-    glass = Color.White.copy(alpha = 0.05f),
-    glassBorder = Color.White.copy(alpha = 0.09f),
-    bubbleIncoming = Color(0xFF1B1B29),
-    bubbleIncomingBorder = Color.White.copy(alpha = 0.06f),
-    bubbleOutgoing = listOf(Color(0xFF382E69), Color(0xFF2E3069), Color(0xFF243565)),
-    bubbleOutgoingBorder = AuroraViolet.copy(alpha = 0.22f),
-    onBubbleOutgoing = Color(0xFFF1EFFF),
-    bubbleOutgoingMeta = Color.White.copy(alpha = 0.6f),
-    bubbleOutgoingTick = Color.White.copy(alpha = 0.5f),
-    readTick = ReadTick,
-    glow = AuroraViolet,
-    success = AuroraMint,
-    warning = Color(0xFFFBBF24),
+private fun sottoColors(scheme: ColorScheme, dark: Boolean) = SottoColors(
+    isDark = dark,
+    bubbleOutgoing = scheme.primaryContainer,
+    onBubbleOutgoing = scheme.onPrimaryContainer,
+    bubbleOutgoingMeta = scheme.onPrimaryContainer.copy(alpha = 0.65f),
+    bubbleOutgoingTick = scheme.onPrimaryContainer.copy(alpha = 0.5f),
+    // White in light mode, like the cards: a light grey bubble barely stood off the light grey background.
+    bubbleIncoming = if (dark) scheme.surfaceContainerHigh else scheme.surfaceContainer,
+    readTick = if (dark) Color(0xFF5EF2D6) else Color(0xFF0E9F8A),
+    card = scheme.surfaceContainer,
+    iconCircle = if (dark) scheme.background else scheme.surfaceContainerHigh,
+    success = if (dark) Color(0xFF34D399) else Color(0xFF0F9F6E),
+    warning = if (dark) Color(0xFFFBBF24) else Color(0xFFB7791F),
 )
 
-private val LightAurora = AuroraColors(
-    isDark = false,
-    brand = listOf(AuroraVioletDeep, AuroraIndigoDeep, AuroraBlueDeep),
-    spectrum = listOf(AuroraViolet, AuroraSky, AuroraTeal, AuroraPink, AuroraViolet),
-    lights = listOf(Color(0xFF9D85FF), Color(0xFF7FA9FF), Color(0xFF6EE0EE), Color(0xFFF29AD9)),
-    lightStrength = 0.30f,
-    glass = Color.White.copy(alpha = 0.85f),
-    glassBorder = Color(0xFF1E1B4B).copy(alpha = 0.08f),
-    bubbleIncoming = Color.White,
-    bubbleIncomingBorder = Color(0xFF1E1B4B).copy(alpha = 0.07f),
-    bubbleOutgoing = listOf(Color(0xFFEDE8FF), Color(0xFFE8E9FF), Color(0xFFE3EBFD)),
-    bubbleOutgoingBorder = AuroraVioletDeep.copy(alpha = 0.14f),
-    onBubbleOutgoing = Color(0xFF1E1B4B),
-    bubbleOutgoingMeta = Color(0xFF1E1B4B).copy(alpha = 0.55f),
-    bubbleOutgoingTick = Color(0xFF1E1B4B).copy(alpha = 0.45f),
-    readTick = Color(0xFF0E9F8A),
-    glow = AuroraVioletDeep,
-    success = Color(0xFF0F9F6E),
-    warning = Color(0xFFB7791F),
-)
+private val LocalSottoColors = staticCompositionLocalOf { sottoColors(DarkColors, dark = true) }
 
-private val LocalAuroraColors = staticCompositionLocalOf { DarkAurora }
-
-object Aurora {
-    val colors: AuroraColors
-        @Composable @ReadOnlyComposable get() = LocalAuroraColors.current
+object SottoTheme {
+    val colors: SottoColors
+        @Composable @ReadOnlyComposable get() = LocalSottoColors.current
 }
 
+// Neutral greys (no hue) for every surface, like Athena's look: Sotto's blue (Material 3's tones
+// for #3E91FF) is only the accent: buttons, switches, links, the sent bubble. Secondary and
+// tertiary are greys too, so nothing else picks up a tint. surfaceTint is clear: raised surfaces
+// (dialogs, menus) don't turn bluish either.
+/**
+ * The call screen's colour (DarkColors' surfaceContainerLowest). colors.xml's
+ * call_window_background, the call's launch window, must match it (CallWindowColorTest).
+ */
+internal val CallScreenColor = Color(0xFF101010)
+
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFFA996FF),
-    onPrimary = Color(0xFF1B0F5C),
-    primaryContainer = Color(0xFF30267A),
-    onPrimaryContainer = Color(0xFFE5DEFF),
-    inversePrimary = Color(0xFF6A4CF0),
-    secondary = Color(0xFF8DB8FF),
-    onSecondary = Color(0xFF0B2552),
-    secondaryContainer = Color(0xFF1C3264),
-    onSecondaryContainer = Color(0xFFD8E5FF),
-    tertiary = Color(0xFF5EEAD4),
-    onTertiary = Color(0xFF00382F),
-    tertiaryContainer = Color(0xFF0D4A43),
-    onTertiaryContainer = Color(0xFFB7FFF1),
-    background = Night1,
-    onBackground = NightText,
-    surface = Night1,
-    onSurface = NightText,
-    surfaceVariant = Night4,
-    onSurfaceVariant = NightTextMuted,
-    surfaceTint = Color(0xFFA996FF),
-    inverseSurface = NightText,
-    inverseOnSurface = Night2,
-    error = Color(0xFFFF7A8F),
-    onError = Color(0xFF4D0016),
-    errorContainer = Color(0xFF431425),
-    onErrorContainer = Color(0xFFFFD9DF),
-    outline = NightOutline,
-    outlineVariant = NightOutlineVariant,
+    primary = Color(0xFFA9C7FF),
+    onPrimary = Color(0xFF002F65),
+    primaryContainer = Color(0xFF00458F),
+    onPrimaryContainer = Color(0xFFD6E3FF),
+    inversePrimary = Color(0xFF005CBB),
+    secondary = Color(0xFFC6C6C6),
+    onSecondary = Color(0xFF2F2F2F),
+    secondaryContainer = Color(0xFF454545),
+    onSecondaryContainer = Color(0xFFE2E2E2),
+    tertiary = Color(0xFFC6C6C6),
+    onTertiary = Color(0xFF2F2F2F),
+    tertiaryContainer = Color(0xFF454545),
+    onTertiaryContainer = Color(0xFFE2E2E2),
+    background = Color(0xFF161616),
+    onBackground = Color(0xFFE5E5E5),
+    surface = Color(0xFF161616),
+    onSurface = Color(0xFFE5E5E5),
+    surfaceVariant = Color(0xFF474747),
+    onSurfaceVariant = Color(0xFFC2C2C2),
+    surfaceTint = Color.Transparent,
+    inverseSurface = Color(0xFFE5E5E5),
+    inverseOnSurface = Color(0xFF303030),
+    error = Color(0xFFFFB4AB),
+    onError = Color(0xFF690005),
+    errorContainer = Color(0xFF93000A),
+    onErrorContainer = Color(0xFFFFDAD6),
+    outline = Color(0xFF919191),
+    outlineVariant = Color(0xFF474747),
     scrim = Color.Black,
-    surfaceBright = Night5,
-    surfaceDim = Night1,
-    surfaceContainerLowest = Night0,
-    surfaceContainerLow = Night2,
-    surfaceContainer = Night3,
-    surfaceContainerHigh = Night4,
-    surfaceContainerHighest = Night5,
+    surfaceBright = Color(0xFF3A3A3A),
+    surfaceDim = Color(0xFF161616),
+    surfaceContainerLowest = CallScreenColor,
+    surfaceContainerLow = Color(0xFF1C1C1C),
+    surfaceContainer = Color(0xFF242424),
+    surfaceContainerHigh = Color(0xFF2D2D2D),
+    surfaceContainerHighest = Color(0xFF383838),
+)
+
+/** The dark scheme on pure black (the AMOLED setting): cards and raised surfaces a little lighter. */
+private val AmoledColors = DarkColors.copy(
+    background = Color.Black,
+    surface = Color.Black,
+    surfaceDim = Color.Black,
+    surfaceBright = Color(0xFF2A2A2A),
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF0B0B0B),
+    surfaceContainer = Color(0xFF161616),
+    surfaceContainerHigh = Color(0xFF202020),
+    surfaceContainerHighest = Color(0xFF2B2B2B),
 )
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF5B3FE6),
+    primary = Color(0xFF005CBB),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE7E1FF),
-    onPrimaryContainer = Color(0xFF1E0F66),
-    inversePrimary = Color(0xFFA996FF),
-    secondary = Color(0xFF2F6FE8),
+    primaryContainer = Color(0xFFD6E3FF),
+    onPrimaryContainer = Color(0xFF001B3E),
+    inversePrimary = Color(0xFFA9C7FF),
+    secondary = Color(0xFF5E5E5E),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDDE7FF),
-    onSecondaryContainer = Color(0xFF0B2A66),
-    tertiary = Color(0xFF0E8F80),
+    secondaryContainer = Color(0xFFE2E2E2),
+    onSecondaryContainer = Color(0xFF1B1B1B),
+    tertiary = Color(0xFF5E5E5E),
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFCDF5EE),
-    onTertiaryContainer = Color(0xFF00413A),
-    background = Day1,
-    onBackground = DayText,
-    surface = Day1,
-    onSurface = DayText,
-    surfaceVariant = Day4,
-    onSurfaceVariant = DayTextMuted,
-    surfaceTint = Color(0xFF5B3FE6),
-    inverseSurface = Color(0xFF1C1C26),
-    inverseOnSurface = Color(0xFFF2F2F8),
-    error = Color(0xFFD12D4E),
+    tertiaryContainer = Color(0xFFE2E2E2),
+    onTertiaryContainer = Color(0xFF1B1B1B),
+    background = Color(0xFFF2F2F2),
+    onBackground = Color(0xFF1B1B1B),
+    surface = Color(0xFFF2F2F2),
+    onSurface = Color(0xFF1B1B1B),
+    surfaceVariant = Color(0xFFE2E2E2),
+    onSurfaceVariant = Color(0xFF474747),
+    surfaceTint = Color.Transparent,
+    inverseSurface = Color(0xFF303030),
+    inverseOnSurface = Color(0xFFF1F1F1),
+    error = Color(0xFFBA1A1A),
     onError = Color.White,
-    errorContainer = Color(0xFFFFE0E6),
-    onErrorContainer = Color(0xFF5C0019),
-    outline = DayOutline,
-    outlineVariant = DayOutlineVariant,
+    errorContainer = Color(0xFFFFDAD6),
+    onErrorContainer = Color(0xFF410002),
+    outline = Color(0xFF777777),
+    outlineVariant = Color(0xFFC7C7C7),
     scrim = Color.Black,
-    surfaceBright = Day0,
-    surfaceDim = Day4,
-    surfaceContainerLowest = Day0,
-    surfaceContainerLow = Day2,
-    surfaceContainer = Day3,
-    surfaceContainerHigh = Day4,
-    surfaceContainerHighest = Day5,
+    surfaceBright = Color(0xFFF9F9F9),
+    surfaceDim = Color(0xFFDADADA),
+    surfaceContainerLowest = Color.White,
+    // Bottom sheets' colour (ModalBottomSheet): grey enough that white QR frames and buttons show on them.
+    surfaceContainerLow = Color(0xFFEDEDED),
+    surfaceContainer = Color.White,
+    surfaceContainerHigh = Color(0xFFE8E8E8),
+    surfaceContainerHighest = Color(0xFFE0E0E0),
 )
+
+/** The grouped-tile look (TileGroup): large outer corners, small ones between tiles, 2dp apart. */
+object TilesShape {
+    val group = RoundedCornerShape(24.dp)
+    val tile = RoundedCornerShape(6.dp)
+    val gap = 2.dp
+}
 
 val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
@@ -198,15 +194,14 @@ val AppShapes = Shapes(
 )
 
 /**
- * The app theme. Always the brand palette (no wallpaper-derived dynamic colour),
- * so the app looks the same on every device; follows the system light/dark mode.
+ * The app theme: neutral greys with Sotto's blue as the accent (the same on every phone, whatever
+ * its wallpaper); follows the system light/dark mode. [amoledBlack]: the dark theme on pure black.
  * System bars stay transparent (edge-to-edge) and only their icons are tinted.
  */
 @Composable
 fun SottoTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    /** The "Reduce animations" setting; Android's "Remove animations" counts too. */
-    reduceMotion: Boolean = false,
+    amoledBlack: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val view = LocalView.current
@@ -222,8 +217,8 @@ fun SottoTheme(
             }
         }
     }
-    CompositionLocalProvider(LocalReduceMotion provides (reduceMotion || systemOff)) {
-        AppTheme(darkTheme = darkTheme, content = content)
+    CompositionLocalProvider(LocalReduceMotion provides systemOff, LocalAmoledBlack provides amoledBlack) {
+        AppTheme(darkTheme = darkTheme, amoledBlack = amoledBlack, content = content)
     }
 }
 
@@ -235,16 +230,26 @@ fun SottoTheme(
 @Composable
 fun ForcedDarkTheme(content: @Composable () -> Unit) {
     // Read before the override below: the theme the bars return to afterwards.
-    val appIsDark = Aurora.colors.isDark
+    val appIsDark = SottoTheme.colors.isDark
     LightSystemBarIconsWhileShown(restoreLightIcons = !appIsDark)
-    AppTheme(darkTheme = true, content = content)
+    // Pure black reaches these screens too (a call, the QR scanner) when the app is dark: the
+    // setting is for dark mode, and light mode keeps these screens their usual dark grey.
+    AppTheme(darkTheme = true, amoledBlack = LocalAmoledBlack.current && appIsDark, content = content)
 }
 
+/** The Pure black setting SottoTheme was given, for ForcedDarkTheme's screens inside it. */
+private val LocalAmoledBlack = staticCompositionLocalOf { false }
+
 @Composable
-private fun AppTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalAuroraColors provides if (darkTheme) DarkAurora else LightAurora) {
+private fun AppTheme(darkTheme: Boolean, amoledBlack: Boolean = false, content: @Composable () -> Unit) {
+    val scheme = when {
+        darkTheme && amoledBlack -> AmoledColors
+        darkTheme -> DarkColors
+        else -> LightColors
+    }
+    CompositionLocalProvider(LocalSottoColors provides remember(scheme, darkTheme) { sottoColors(scheme, darkTheme) }) {
         MaterialTheme(
-            colorScheme = if (darkTheme) DarkColors else LightColors,
+            colorScheme = scheme,
             typography = AppTypography,
             shapes = AppShapes,
             content = content,

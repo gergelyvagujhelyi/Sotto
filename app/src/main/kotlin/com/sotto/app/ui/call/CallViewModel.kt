@@ -3,15 +3,11 @@ package com.sotto.app.ui.call
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
 import com.sotto.app.call.CallManager
 import com.sotto.app.domain.model.CallState
 import com.sotto.app.ui.text.UiText
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 
 @HiltViewModel
@@ -35,19 +31,6 @@ class CallViewModel @Inject constructor(
      * again when the user came back.
      */
     private val dial: Boolean = savedStateHandle.get<Boolean>("dial") == true
-
-    /** Encryption label derived from the call's actual PQC key agreement result. */
-    val encryptionInfo: StateFlow<String> =
-        callManager.callState
-            .map { state ->
-                if (state?.pqcEstablished == true) "ML-KEM-768 + X25519 + AES-256-GCM"
-                else "X25519 + AES-256-GCM"
-            }
-            .stateIn(
-                viewModelScope,
-                SharingStarted.WhileSubscribed(5000),
-                "X25519 + AES-256-GCM",
-            )
 
     /**
      * Whether this screen already did its start-up (dialing, or showing an incoming

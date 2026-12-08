@@ -49,19 +49,19 @@
 
     <!-- Banners and the composer -->
     <string name="chat_account_deleted">Account deleted</string>
-    <string name="chat_reestablishing">Re-establishing secure session…</string>
-    <string name="chat_keys_rotated">Peer rotated keys</string>
-    <string name="chat_keys_rotated_body">Tap to resume sending.</string>
+    <string name="chat_reestablishing">Accepting the new keys…</string>
+    <string name="chat_keys_rotated">Their keys changed</string>
+    <string name="chat_keys_rotated_body">Tap to accept the new keys and go on writing.</string>
     <string name="chat_blocked_title">You blocked this contact</string>
     <string name="chat_blocked_body">Their messages and calls are not delivered.</string>
     <string name="chat_request_title">Message request</string>
-    <string name="chat_request_body">This is a message request. Accept to reply.</string>
+    <string name="chat_request_body">Accept to reply.</string>
     <string name="chat_composer_hint">Message</string>
     <string name="chat_composer_blocked">Contact blocked</string>
-    <string name="chat_composer_peer_deleted">User deleted their account</string>
-    <string name="chat_composer_keys_rotated">Tap banner to resume sending</string>
+    <string name="chat_composer_peer_deleted">They deleted their account</string>
+    <string name="chat_composer_keys_rotated">Tap the banner above to go on</string>
     <string name="chat_send">Send</string>
-    <string name="chat_encryption_notice">Messages and calls are end-to-end encrypted. No one outside this chat, not even the relay server, can read them.</string>
+    <string name="chat_encryption_notice">Messages and calls are end-to-end encrypted. No one outside this chat, not even the relay, can read or hear them.</string>
     <string name="chat_hold_to_record">Hold to record, let go to send.</string>
     <string name="chat_microphone_busy">The microphone is busy.</string>
     <string name="chat_mic_description">Hold to record a voice message</string>
@@ -70,8 +70,8 @@
     <string name="chat_recording_slide_to_lock">Slide up to lock</string>
 
     <!-- Messages -->
-    <string name="chat_message_rejected">⛔ Message rejected (unsigned or unverifiable)</string>
-    <string name="chat_message_undecryptable">⚠ Could not decrypt this message</string>
+    <string name="chat_message_rejected">Not shown: this message couldn\'t be proven to come from them.</string>
+    <string name="chat_message_undecryptable">This message couldn\'t be opened. Ask them to send it again.</string>
     <string name="chat_not_delivered">Not delivered · Tap to retry</string>
     <!-- Under our message that failed but goes again by itself once there's a connection; a tap sends it now -->
     <string name="chat_waiting_to_send">Not sent yet · Sends when connected</string>
@@ -130,9 +130,9 @@
     <string name="chat_reaction_notification_quote">Reacted %1$s to \"%2$s\"</string>
 
     <!-- Events in the chat -->
-    <string name="chat_event_keys_rotated_local">You rotated your keys</string>
-    <string name="chat_event_keys_rotated_remote">Peer rotated their keys</string>
-    <string name="chat_event_account_deleted">Peer deleted their account</string>
+    <string name="chat_event_keys_rotated_local">You changed your keys</string>
+    <string name="chat_event_keys_rotated_remote">They changed their keys</string>
+    <string name="chat_event_account_deleted">They deleted their account</string>
     <string name="chat_event_keys_changed">Keys changed</string>
     <string name="chat_call_missed">Missed voice call</string>
     <string name="chat_call_unanswered">Unanswered call</string>
@@ -150,9 +150,9 @@
     <string name="chat_media_file_named" translatable="false">📎 %1$s</string>
     <string name="chat_media_with_caption" translatable="false">%1$s: %2$s</string>
     <string name="chat_preview_wants_to_connect">Wants to connect</string>
-    <string name="chat_request_media_voice">🎤 A voice message was sent before you accepted this request, so it wasn\'t received. Ask them to send it again.</string>
-    <string name="chat_request_media_photo">📷 A photo was sent before you accepted this request, so it wasn\'t received. Ask them to send it again.</string>
-    <string name="chat_request_media_file">📎 A file was sent before you accepted this request, so it wasn\'t received. Ask them to send it again.</string>
+    <string name="chat_request_media_voice">A voice message was sent before you accepted this request, so it wasn\'t received. Ask them to send it again.</string>
+    <string name="chat_request_media_photo">A photo was sent before you accepted this request, so it wasn\'t received. Ask them to send it again.</string>
+    <string name="chat_request_media_file">A file was sent before you accepted this request, so it wasn\'t received. Ask them to send it again.</string>
     <string name="chat_request_media_with_caption" translatable="false">%1$s\n\n%2$s</string>
     <string name="chat_voice_message">Voice message</string>
     <string name="chat_voice_play">Play</string>
@@ -182,8 +182,8 @@
     <string name="chat_file">File</string>
     <string name="chat_file_sending_percent">Sending %1$d%%</string>
     <string name="chat_file_downloading_percent">Downloading %1$d%%</string>
-    <string name="chat_file_waiting_upload">Waiting to upload…</string>
-    <string name="chat_file_not_uploaded">Not uploaded</string>
+    <string name="chat_file_waiting_upload">Waiting to send…</string>
+    <string name="chat_file_not_uploaded">Not sent</string>
     <string name="chat_file_waiting_download">Waiting to download…</string>
     <string name="chat_file_sending_directly">Sending directly…</string>
     <string name="chat_file_coming_directly">Coming directly…</string>
@@ -203,8 +203,8 @@
     <string name="chat_error_conversation_gone">This conversation no longer exists.</string>
     <string name="chat_error_blocked_send">You blocked this contact. Unblock them to send messages.</string>
     <string name="chat_error_blocked_react">You blocked this contact. Unblock them to react.</string>
-    <string name="chat_error_peer_deleted">This user has deleted their account.</string>
-    <string name="chat_error_keys_rotated">Peer rotated keys. Tap the banner above to resume sending.</string>
+    <string name="chat_error_peer_deleted">They deleted their account.</string>
+    <string name="chat_error_keys_rotated">Their keys changed. Tap the banner above to go on writing.</string>
     <string name="chat_error_accept_before_reply">Accept this message request before replying.</string>
     <string name="chat_error_accept_before_react">Accept this message request before reacting.</string>
     <string name="chat_error_media_before_accept">You can send voice messages, photos and files once they\'ve accepted your request.</string>
@@ -216,13 +216,13 @@
         <item quantity="one">Message is too long (max %1$d character).</item>
         <item quantity="other">Message is too long (max %1$d characters).</item>
     </plurals>
-    <string name="chat_error_send_message">Failed to send message</string>
-    <string name="chat_error_send_voice">Failed to send voice message</string>
-    <string name="chat_error_send_photo">Failed to send photo</string>
-    <string name="chat_error_send_file">Failed to send file</string>
+    <string name="chat_error_send_message">Couldn\'t send the message</string>
+    <string name="chat_error_send_voice">Couldn\'t send the voice message</string>
+    <string name="chat_error_send_photo">Couldn\'t send the photo</string>
+    <string name="chat_error_send_file">Couldn\'t send the file</string>
     <string name="chat_error_send_reaction">Couldn\'t send the reaction. Check your connection and try again.</string>
-    <string name="chat_error_retry">Retry failed</string>
-    <string name="chat_error_reestablish">Failed to re-establish session. Try again.</string>
+    <string name="chat_error_retry">Couldn\'t send it again. Check your connection.</string>
+    <string name="chat_error_reestablish">Couldn\'t accept the new keys. Try again.</string>
     <string name="chat_error_file_max_size">Files can be up to %1$d MB.</string>
     <string name="chat_error_relay_no_files">This relay doesn\'t take files.</string>
     <string name="chat_error_monthly_limit">You\'ve sent as much as this relay allows this month.</string>
@@ -248,6 +248,6 @@
     <string name="chat_state_delivered">Delivered</string>
     <string name="chat_state_seen">Seen</string>
     <string name="chat_state_failed">Not sent</string>
-    <string name="chat_state_decrypt_failed">Couldn\'t decrypt</string>
-    <string name="chat_state_rejected">Rejected</string>
+    <string name="chat_state_decrypt_failed">Couldn\'t open</string>
+    <string name="chat_state_rejected">Not shown</string>
 </resources>

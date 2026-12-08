@@ -102,4 +102,4 @@ The app works with any Sotto relay, so you can run one for your own people:
 
 ## License
 
-See [LICENSE](LICENSE). The app bundles the [Inter](https://github.com/rsms/inter) typeface, licensed under the SIL Open Font License 1.1 ([app/src/main/assets/licenses/inter-OFL.txt](app/src/main/assets/licenses/inter-OFL.txt)).
+See [LICENSE](LICENSE).

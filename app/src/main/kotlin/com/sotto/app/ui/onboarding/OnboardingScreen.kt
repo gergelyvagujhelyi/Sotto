@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -46,8 +45,9 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -62,8 +62,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -75,19 +73,17 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.sotto.app.R
 import com.sotto.app.domain.model.DisplayNames
-import com.sotto.app.ui.components.AuroraBackground
-import com.sotto.app.ui.components.AuroraTextField
-import com.sotto.app.ui.components.GlassCard
-import com.sotto.app.ui.components.GlowOrb
-import com.sotto.app.ui.components.GradientButton
-import com.sotto.app.ui.components.GradientText
-import com.sotto.app.ui.components.ShimmerText
+import com.sotto.app.ui.components.ScreenBackground
+import com.sotto.app.ui.components.AppTextField
+import com.sotto.app.ui.components.AppCard
+import com.sotto.app.ui.components.IconDisc
+import com.sotto.app.ui.components.PrimaryButton
 import com.sotto.app.ui.components.SoftButton
 import com.sotto.app.ui.components.blockTouches
 import com.sotto.app.ui.components.isSettled
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.asString
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 
 @Composable
 fun OnboardingScreen(
@@ -131,7 +127,6 @@ fun OnboardingScreen(
         onScanInvite = onScanInvite,
         onRelayConfirm = viewModel::confirmRelay,
         onChooseAnotherRelay = viewModel::chooseAnotherRelay,
-        onPrivacyContinue = viewModel::advanceToNameEntry,
         onNameContinue = viewModel::submitName,
         onNameSkip = { viewModel.submitName(null) },
         onAllowNotifications = {
@@ -150,7 +145,6 @@ fun OnboardingScreen(
 fun OnboardingContent(
     state: OnboardingState,
     onWelcomeContinue: () -> Unit,
-    onPrivacyContinue: () -> Unit,
     onNameContinue: (String) -> Unit,
     onNameSkip: () -> Unit,
     onAllowNotifications: () -> Unit,
@@ -161,7 +155,7 @@ fun OnboardingContent(
     onRelayConfirm: () -> Unit = {},
     onChooseAnotherRelay: () -> Unit = {},
 ) {
-    AuroraBackground(Modifier.fillMaxSize(), animated = true) {
+    ScreenBackground(Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = state,
             // Complete keeps showing the generating step rather than animating to a copy of it.
@@ -185,7 +179,6 @@ fun OnboardingContent(
                         onConfirm = onRelayConfirm,
                         onChooseAnother = onChooseAnotherRelay,
                     )
-                    OnboardingState.PrivacyExplainer -> PrivacyStep(onPrivacyContinue)
                     OnboardingState.NameEntry -> NameStep(onNameContinue, onNameSkip)
                     OnboardingState.NotificationPermission -> NotificationStep(onAllowNotifications, onSkipNotifications)
                     // Keep the generating screen up while navigation takes over.
@@ -202,20 +195,12 @@ private fun WelcomeStep(onContinue: () -> Unit) {
     OnboardingPage(
         step = 0,
         hero = {
-            GlowOrb(size = 136.dp) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_brand_mark),
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(52.dp),
-                )
-            }
+            IconDisc(painterResource(R.drawable.ic_brand_mark), size = 112.dp)
         },
         title = {
-            GradientText(
+            Text(
                 text = "Sotto",
                 style = MaterialTheme.typography.displayMedium,
-                colors = listOf(MaterialTheme.colorScheme.onSurface, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary),
                 textAlign = TextAlign.Center,
             )
         },
@@ -226,28 +211,8 @@ private fun WelcomeStep(onContinue: () -> Unit) {
         FeatureList(
             Feature(Icons.Rounded.Fingerprint, stringResource(R.string.onboarding_feature_no_phone_title), stringResource(R.string.onboarding_feature_no_phone_body)),
             Feature(Icons.Rounded.Shield, stringResource(R.string.onboarding_feature_pq_title), stringResource(R.string.onboarding_feature_pq_body)),
-            Feature(Icons.Rounded.VisibilityOff, stringResource(R.string.onboarding_feature_no_tracking_title), stringResource(R.string.onboarding_feature_no_tracking_body)),
+            Feature(Icons.Rounded.VerifiedUser, stringResource(R.string.onboarding_feature_verify_title), stringResource(R.string.onboarding_feature_verify_body)),
         )
-    }
-}
-
-@Composable
-private fun PrivacyStep(onContinue: () -> Unit) {
-    OnboardingPage(
-        step = 2,
-        hero = { HeroOrb(Icons.Rounded.Lock) },
-        title = { PageTitle(stringResource(R.string.onboarding_privacy_title)) },
-        subtitle = null,
-        primaryText = stringResource(R.string.onboarding_privacy_understand),
-        onPrimary = onContinue,
-    ) {
-        FeatureList(
-            Feature(Icons.Rounded.PhoneAndroid, stringResource(R.string.onboarding_privacy_device_title), stringResource(R.string.onboarding_privacy_device_body)),
-            Feature(Icons.Rounded.Lock, stringResource(R.string.onboarding_privacy_encrypted_title), stringResource(R.string.onboarding_privacy_encrypted_body)),
-            Feature(Icons.Rounded.Dns, stringResource(R.string.onboarding_privacy_relay_title), stringResource(R.string.onboarding_privacy_relay_body)),
-        )
-        Spacer(Modifier.height(12.dp))
-        WarningCard(stringResource(R.string.onboarding_privacy_warning))
     }
 }
 
@@ -275,7 +240,7 @@ private fun RelayChoiceStep(
             primaryText = stringResource(if (state.checking) R.string.onboarding_checking else R.string.common_continue),
             onPrimary = { if (!state.checking && text.isNotBlank()) onSubmit(text) },
         ) {
-            AuroraTextField(
+            AppTextField(
                 value = text,
                 onValueChange = { text = it },
                 placeholder = stringResource(R.string.onboarding_invite_placeholder),
@@ -295,9 +260,10 @@ private fun RelayChoiceStep(
             )
         }
     } else {
+        // Joining shows what the relay can and can't see, before anything is sent to it.
         val host = relay.substringAfter("://")
         OnboardingPage(
-            step = 1,
+            step = 2,
             hero = { HeroOrb(Icons.Rounded.Dns) },
             title = { PageTitle(stringResource(R.string.onboarding_join_title)) },
             subtitle = stringResource(R.string.onboarding_join_subtitle, host) +
@@ -308,6 +274,13 @@ private fun RelayChoiceStep(
             onSecondary = onChooseAnother,
         ) {
             state.error?.let { StepError(it) }
+            FeatureList(
+                Feature(Icons.Rounded.PhoneAndroid, stringResource(R.string.onboarding_privacy_device_title), stringResource(R.string.onboarding_privacy_device_body)),
+                Feature(Icons.Rounded.Lock, stringResource(R.string.onboarding_privacy_encrypted_title), stringResource(R.string.onboarding_privacy_encrypted_body)),
+                Feature(Icons.Rounded.Dns, stringResource(R.string.onboarding_privacy_relay_title), stringResource(R.string.onboarding_privacy_relay_body)),
+            )
+            Spacer(Modifier.height(12.dp))
+            WarningCard(stringResource(R.string.onboarding_privacy_warning))
         }
     }
 }
@@ -337,7 +310,7 @@ private fun NameStep(onContinue: (String) -> Unit, onSkip: () -> Unit) {
         secondaryText = stringResource(R.string.onboarding_skip),
         onSecondary = onSkip,
     ) {
-        AuroraTextField(
+        AppTextField(
             value = name,
             onValueChange = { if (it.codePointCount(0, it.length) <= DisplayNames.MAX_LENGTH) name = it },
             placeholder = stringResource(R.string.onboarding_name_placeholder),
@@ -384,16 +357,9 @@ private fun GeneratingStep() {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        GlowOrb(size = 152.dp, speed = 2.5f) {
-            Icon(
-                painter = painterResource(R.drawable.ic_brand_mark),
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(56.dp),
-            )
-        }
-        Spacer(Modifier.height(48.dp))
-        ShimmerText(
+        CircularProgressIndicator(modifier = Modifier.size(48.dp), strokeWidth = 4.dp)
+        Spacer(Modifier.height(32.dp))
+        Text(
             text = stringResource(R.string.onboarding_generating),
             style = MaterialTheme.typography.titleLarge,
             textAlign = TextAlign.Center,
@@ -474,7 +440,7 @@ private fun OnboardingPage(
                 content()
             }
         }
-        GradientButton(
+        PrimaryButton(
             text = primaryText,
             onClick = onPrimary,
             modifier = Modifier.fillMaxWidth(),
@@ -497,7 +463,6 @@ private fun OnboardingPage(
 
 @Composable
 private fun StepIndicator(step: Int, total: Int, modifier: Modifier = Modifier) {
-    val aurora = Aurora.colors
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -510,7 +475,7 @@ private fun StepIndicator(step: Int, total: Int, modifier: Modifier = Modifier) 
                     .clip(CircleShape)
                     .then(
                         if (index <= step) {
-                            Modifier.background(Brush.horizontalGradient(aurora.brand))
+                            Modifier.background(MaterialTheme.colorScheme.primary)
                         } else {
                             Modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
                         },
@@ -521,10 +486,8 @@ private fun StepIndicator(step: Int, total: Int, modifier: Modifier = Modifier) 
 }
 
 @Composable
-private fun HeroOrb(icon: ImageVector, size: androidx.compose.ui.unit.Dp = 120.dp) {
-    GlowOrb(size = size) {
-        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(size * 0.34f))
-    }
+private fun HeroOrb(icon: ImageVector, size: androidx.compose.ui.unit.Dp = 96.dp) {
+    IconDisc(icon, size = size)
 }
 
 @Composable
@@ -540,7 +503,7 @@ private class Feature(val icon: ImageVector, val title: String, val body: String
 
 @Composable
 private fun FeatureList(vararg features: Feature) {
-    GlassCard(
+    AppCard(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 6.dp),
     ) {
@@ -549,15 +512,7 @@ private fun FeatureList(vararg features: Feature) {
                 modifier = Modifier.padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(feature.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-                }
+                com.sotto.app.ui.components.IconCircle(feature.icon, com.sotto.app.ui.theme.SottoTheme.colors)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(feature.title, style = MaterialTheme.typography.titleSmall)
@@ -570,7 +525,7 @@ private fun FeatureList(vararg features: Feature) {
 
 @Composable
 private fun WarningCard(text: String) {
-    val warning = Aurora.colors.warning
+    val warning = SottoTheme.colors.warning
     Row(
         modifier = Modifier
             .fillMaxWidth()

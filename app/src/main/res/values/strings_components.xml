@@ -20,8 +20,8 @@
     <string name="components_not_an_invite">That QR code isn\'t a Sotto invite.</string>
 
     <!-- Main activity -->
-    <string name="components_db_reset_title">Local data was reset</string>
-    <string name="components_db_reset_body">The local database could not be opened and had to be recreated. Messages and contacts stored on this device have been lost. Your identity is unaffected. Re-add contacts with their share codes to verify them again.</string>
+    <string name="components_db_reset_title">Messages and contacts were lost</string>
+    <string name="components_db_reset_body">Sotto couldn\'t open its data on this phone and had to start it over. Your account still works. Add your contacts again with their share codes, and verify them again when you meet.</string>
     <string name="components_invite_already_member">You already have an account on %1$s.</string>
     <string name="components_invite_other_relay">This invite is for %1$s, not your relay.</string>
 </resources>

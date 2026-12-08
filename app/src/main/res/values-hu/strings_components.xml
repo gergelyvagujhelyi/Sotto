@@ -19,8 +19,8 @@
     <string name="components_not_an_invite">Ez a QR-kód nem Sotto-meghívó.</string>
 
     <!-- Main activity -->
-    <string name="components_db_reset_title">A helyi adatok törlődtek</string>
-    <string name="components_db_reset_body">A helyi adatbázist nem sikerült megnyitni, ezért újra kellett létrehozni. Az eszközön tárolt üzenetek és ismerősök elvesztek. A személyazonosságod megmaradt. Add hozzá újra az ismerőseidet a megosztási kódjukkal, hogy újra ellenőrizhesd őket.</string>
+    <string name="components_db_reset_title">Elvesztek az üzenetek és az ismerősök</string>
+    <string name="components_db_reset_body">A Sotto nem tudta megnyitni az adatait ezen a telefonon, ezért újra kellett kezdenie. A fiókod továbbra is működik. Add hozzá újra az ismerőseidet a megosztási kódjukkal, és találkozáskor ellenőrizd őket újra.</string>
     <string name="components_invite_already_member">Már van fiókod itt: %1$s.</string>
     <string name="components_invite_other_relay">Ez a meghívó másik szerverre szól (%1$s), nem a tiédre.</string>
 </resources>

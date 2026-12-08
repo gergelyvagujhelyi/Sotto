@@ -1,25 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Welcome -->
-    <string name="onboarding_welcome_subtitle">Privát üzenetküldés posztkvantumos biztonsággal.</string>
+    <string name="onboarding_welcome_subtitle">Privát üzenetek és hívások.</string>
     <string name="onboarding_get_started">Kezdjük</string>
-    <string name="onboarding_feature_no_phone_title">Se e-mail, se telefonszám.</string>
-    <string name="onboarding_feature_no_phone_body">Az identitásod egy kriptográfiai kulcs, amely ezen az eszközön készül.</string>
-    <string name="onboarding_feature_pq_title">Posztkvantumos titkosítás</string>
-    <string name="onboarding_feature_pq_body">Hibrid ML-KEM-768 + X25519, végponttól végpontig.</string>
-    <string name="onboarding_feature_no_tracking_title">Nincs követés</string>
-    <string name="onboarding_feature_no_tracking_body">A szerver mindig csak titkosított borítékokat lát.</string>
+    <string name="onboarding_feature_no_phone_title">Telefonszám nélkül</string>
+    <string name="onboarding_feature_no_phone_body">A fiókod egy kulcs, amely ezen a telefonon készül, nem a telefonszámod vagy az e-mail-címed.</string>
+    <string name="onboarding_feature_pq_title">Végponttól végpontig titkosítva</string>
+    <string name="onboarding_feature_pq_body">Csak te és a beszélgetőtársaid olvashatjátok az üzeneteiteket és hallhatjátok a hívásaitokat.</string>
+    <string name="onboarding_feature_verify_title">Ellenőrizd, kivel beszélsz</string>
+    <string name="onboarding_feature_verify_body">Találkozáskor érintsétek össze a telefonokat, így biztos lehetsz benne, hogy tényleg vele beszélsz.</string>
 
     <!-- Privacy -->
-    <string name="onboarding_privacy_title">Így véd a Sotto</string>
-    <string name="onboarding_privacy_understand">Értem</string>
-    <string name="onboarding_privacy_device_title">Csak ezen az eszközön</string>
-    <string name="onboarding_privacy_device_body">Az identitásod csak ezen az eszközön létezik.</string>
+    <string name="onboarding_privacy_device_title">Csak ezen a telefonon</string>
+    <string name="onboarding_privacy_device_body">A fiókod és az üzeneteid ezen a telefonon vannak, nem egy felhőben.</string>
     <string name="onboarding_privacy_encrypted_title">Titkosítva indul útnak</string>
-    <string name="onboarding_privacy_encrypted_body">Az üzenetek titkosítva hagyják el a telefonodat.</string>
-    <string name="onboarding_privacy_relay_title">Vak szerver</string>
-    <string name="onboarding_privacy_relay_body">A szerver csak titkosított borítékokat lát – az üzeneteidet nem tudja elolvasni.</string>
-    <string name="onboarding_privacy_warning">Fontos: ha biztonsági mentés nélkül elveszíted ezt az eszközt, az identitásod és az üzenetelőzményeid nem állíthatók vissza.</string>
+    <string name="onboarding_privacy_encrypted_body">Az üzeneteidet csak a címzettek telefonja tudja megnyitni.</string>
+    <string name="onboarding_privacy_relay_title">A szerver nem olvashatja</string>
+    <string name="onboarding_privacy_relay_body">A szerver továbbítja az üzeneteidet, de nem tudja elolvasni őket. Azt viszont látja, ki kivel és mikor beszél.</string>
+    <string name="onboarding_privacy_warning">Ha elveszíted ezt a telefont, vagy törlöd a Sottót, a fiókod és az üzeneteid végleg elvesznek.</string>
 
 
     <!-- Invite and relay -->
@@ -29,7 +27,7 @@
     <string name="onboarding_invite_placeholder">Meghívólink</string>
     <string name="onboarding_scan_invite">Meghívó QR-kód beolvasása</string>
     <string name="onboarding_join_title">Csatlakozol ehhez a szerverhez?</string>
-    <string name="onboarding_join_subtitle">A fiókod itt lesz: %1$s. Az üzemeltetője látja, ki kivel és mikor beszél, de azt soha, hogy mit mondtok. Csak akkor folytasd, ha megbízol abban, aki ide küldött.</string>
+    <string name="onboarding_join_subtitle">A fiókod itt lesz: %1$s. Csak akkor folytasd, ha megbízol abban, aki ide küldött.</string>
     <string name="onboarding_join_invite_included">A meghívód már benne van.</string>
     <string name="onboarding_join_button">Csatlakozás: %1$s</string>
     <string name="onboarding_other_relay">Másik szerver használata</string>
@@ -44,7 +42,7 @@
 
     <!-- Name -->
     <string name="onboarding_name_title">A neved</string>
-    <string name="onboarding_name_subtitle">Nem kötelező. Akiket hozzáadsz, végponttól végpontig titkosítva kapják meg; a szerver sosem látja. Később a Beállításokban módosíthatod.</string>
+    <string name="onboarding_name_subtitle">Nem kötelező. Csak azok látják, akiket hozzáadsz, a szerver nem. A Beállításokban módosíthatod.</string>
     <string name="onboarding_name_placeholder">A neved</string>
     <string name="onboarding_skip">Kihagyás</string>
 
@@ -56,9 +54,9 @@
     <string name="onboarding_notifications_lock_body">Az értesítések mutatják a feladót és az üzenetet. Bármelyiket elrejtheted a Beállításokban.</string>
 
     <!-- Creating the identity -->
-    <string name="onboarding_generating">Identitás létrehozása…</string>
-    <string name="onboarding_generating_subtitle">A kulcsaid ezen az eszközön készülnek</string>
+    <string name="onboarding_generating">A fiókod létrehozása…</string>
+    <string name="onboarding_generating_subtitle">A kulcsaid ezen a telefonon készülnek.</string>
     <string name="onboarding_error_title">Valami hiba történt</string>
     <string name="onboarding_retry">Újra</string>
-    <string name="onboarding_create_failed">Nem sikerült létrehozni az identitást. Próbáld újra.</string>
+    <string name="onboarding_create_failed">Nem sikerült létrehozni a fiókodat. Próbáld újra.</string>
 </resources>

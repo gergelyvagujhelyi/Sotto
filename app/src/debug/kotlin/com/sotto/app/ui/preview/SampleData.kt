@@ -35,7 +35,6 @@ internal object SampleData {
 
     const val SHARE_CODE = "hT7wQ2xLp9Vr4KzN"
     const val MY_NAME = "Elsa Lund"
-    const val PQC_INFO = "ML-KEM-768 + X25519 + AES-256-GCM"
 
     /** A made-up relay (example.com is reserved for examples) and invite. */
     const val RELAY = "https://relay.example.com"

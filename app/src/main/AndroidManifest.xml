@@ -136,6 +136,7 @@
              never take over the screen by themselves: no full-screen alert. -->
         <activity
             android:name=".call.CallActivity"
+            android:theme="@style/Theme.SottoCall"
             android:exported="false"
             android:launchMode="singleTask"
             android:taskAffinity="com.vagujhelyigergely.sotto.call"

@@ -17,11 +17,10 @@
         <item quantity="other">Egy üzenet %d óra késéssel érkezett</item>
     </plurals>
     <string name="conversations_background_late_body">Lehet, hogy az Android visszatartotta a Sottót, amíg meg nem nyitottad. Engedd a háttérben futni, hogy az üzenetek azonnal megérkezzenek.</string>
-    <string name="conversations_empty_body">Koppints az Új beszélgetés gombra, és add meg valakinek a megosztási kódját, hogy privát, végponttól végpontig titkosított beszélgetést indíts.</string>
+    <string name="conversations_empty_body">Koppints az Új beszélgetés gombra, és adj hozzá valakit: érintsétek össze a telefonokat, olvasd be a QR-kódját, vagy add meg a megosztási kódját.</string>
     <string name="conversations_requests">Üzenetkérések</string>
     <string name="conversations_chats">Beszélgetések</string>
     <string name="conversations_request_subtitle">Üzenni szeretne neked</string>
-    <string name="conversations_encrypted">Titkosított</string>
 
     <!-- Time of a chat's last message before today (java.time patterns, names in chat_date_locale). -->
     <string name="conversations_date_this_year">MMM d.</string>

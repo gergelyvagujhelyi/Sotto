@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -50,19 +49,6 @@ class ChatViewModel @Inject constructor(
     val conversation: StateFlow<Conversation?> =
         conversationRepository.getConversation(conversationId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
-
-    val encryptionInfo: StateFlow<String> =
-        identityRepository.observePqcSession(contactId)
-            .map { isPqc ->
-                if (isPqc) "ML-KEM-768 + X25519 + AES-256-GCM"
-                else "X25519 + AES-256-GCM"
-            }
-            .stateIn(
-                viewModelScope,
-                SharingStarted.WhileSubscribed(5000),
-                if (identityRepository.isPqcSession(contactId)) "ML-KEM-768 + X25519 + AES-256-GCM"
-                else "X25519 + AES-256-GCM",
-            )
 
     // In SavedStateHandle so an unsent draft survives process death.
     val composerText: StateFlow<String> = savedStateHandle.getStateFlow(KEY_DRAFT, "")

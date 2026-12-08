@@ -10,10 +10,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -35,7 +31,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -83,12 +78,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -100,33 +93,23 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -141,19 +124,14 @@ import com.sotto.app.domain.model.MediaKind
 import com.sotto.app.domain.model.MessageState
 import com.sotto.app.domain.model.ReactionPayload
 import com.sotto.app.ui.components.AppSnackbarHost
-import com.sotto.app.ui.components.AuroraBackground
-import com.sotto.app.ui.components.AuroraStyle
-import com.sotto.app.ui.components.AuroraTextField
+import com.sotto.app.ui.components.ScreenBackground
+import com.sotto.app.ui.components.AppTextField
 import com.sotto.app.ui.components.BubbleReactions
-import com.sotto.app.ui.components.BubbleSurface
-import com.sotto.app.ui.components.BubbleTextInsetStart
-import com.sotto.app.ui.components.BubbleTextInsetTop
 import com.sotto.app.ui.components.CallEventItem
 import com.sotto.app.ui.components.DateFormats
 import com.sotto.app.ui.components.DaySeparator
-import com.sotto.app.ui.components.GlassIconButton
-import com.sotto.app.ui.components.GradientAvatar
-import com.sotto.app.ui.components.GradientText
+import com.sotto.app.ui.components.TopBarIconButton
+import com.sotto.app.ui.components.Avatar
 import com.sotto.app.ui.components.KeyChangeEventItem
 import com.sotto.app.ui.components.MessageBubble
 import com.sotto.app.ui.components.MessageRequestActions
@@ -161,18 +139,15 @@ import com.sotto.app.ui.components.SoftButton
 import com.sotto.app.ui.components.blockTouches
 import com.sotto.app.ui.components.clockTime
 import com.sotto.app.ui.components.dayLabel
-import com.sotto.app.ui.components.glass
+import com.sotto.app.ui.components.cardSurface
 import com.sotto.app.ui.components.isExiting
 import com.sotto.app.ui.components.rememberDateFormats
 import com.sotto.app.ui.components.rememberToday
-import com.sotto.app.ui.components.runScramble
 import com.sotto.app.ui.contacts.RemoveContactDialog
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.resolve
-import com.sotto.app.ui.theme.Aurora
-import com.sotto.app.ui.theme.LocalReduceMotion
+import com.sotto.app.ui.theme.SottoTheme
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -181,9 +156,6 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
-import kotlin.math.PI
-import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlin.time.Duration.Companion.minutes
 
 @Composable
@@ -199,7 +171,6 @@ fun ChatScreen(
     val composerText by viewModel.composerText.collectAsState()
     val sendError by viewModel.sendError.collectAsState()
     val isReEstablishing by viewModel.isReEstablishing.collectAsState()
-    val encryptionInfo by viewModel.encryptionInfo.collectAsState()
     val isBlocked by viewModel.isBlocked.collectAsState()
     val contact by viewModel.contact.collectAsState()
     val replyingTo by viewModel.replyingTo.collectAsState()
@@ -390,7 +361,6 @@ fun ChatScreen(
         avatarSeed = viewModel.contactId,
         myself = myself,
         isEncrypted = conversation?.isEncrypted == true,
-        encryptionInfo = encryptionInfo,
         messages = history.orEmpty(),
         historyLoaded = history != null,
         composerText = composerText,
@@ -469,13 +439,13 @@ internal fun VerifyChoiceDialog(
     val who = name ?: stringResource(R.string.chat_this_contact)
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Rounded.GppMaybe, contentDescription = null, tint = Aurora.colors.warning) },
+        icon = { Icon(Icons.Rounded.GppMaybe, contentDescription = null, tint = SottoTheme.colors.warning) },
         title = { Text(if (name != null) stringResource(R.string.chat_verify_title, name) else stringResource(R.string.chat_verify_title_unnamed)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 VerifyChoice(
                     icon = Icons.Rounded.VerifiedUser,
-                    tint = Aurora.colors.success,
+                    tint = SottoTheme.colors.success,
                     title = stringResource(R.string.chat_verify_in_person),
                     badge = stringResource(R.string.chat_verify_stronger),
                     body = stringResource(R.string.chat_verify_in_person_body),
@@ -542,7 +512,7 @@ internal fun NotVerifiedWarningDialog(
     val who = name ?: stringResource(R.string.chat_this_contact)
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Rounded.GppMaybe, contentDescription = null, tint = Aurora.colors.warning) },
+        icon = { Icon(Icons.Rounded.GppMaybe, contentDescription = null, tint = SottoTheme.colors.warning) },
         title = {
             Text(if (name != null) stringResource(R.string.chat_not_verified_title, name) else stringResource(R.string.chat_not_verified_title_unnamed))
         },
@@ -565,7 +535,6 @@ fun ChatContent(
     /** The user's own id and name: their row in the who-reacted sheet of a one-to-one chat. */
     myself: Pair<String, String?>? = null,
     isEncrypted: Boolean,
-    encryptionInfo: String,
     messages: List<Message>,
     /** False while the stored messages are still loading ([messages] is empty then). */
     historyLoaded: Boolean = true,
@@ -802,20 +771,12 @@ fun ChatContent(
     val today = rememberToday()
     val dates = rememberDateFormats()
     // Built off the main thread, so a long history doesn't cost a frame on every
-    // new message. Until the first pass finishes the list is just empty.
-    // Null until the first pass is done. [ChatRowsBuilt.history] tells rows made from the
-    // stored history apart from the empty list shown while it's still loading, so that the
-    // history is never taken for messages that just arrived.
-    val built by produceState<ChatRowsBuilt?>(initialValue = null, messages, historyLoaded, isEncrypted, today, dates) {
-        val loaded = historyLoaded
-        value = ChatRowsBuilt(
-            rows = withContext(Dispatchers.Default) {
-                buildChatRows(messages, showEncryptionNotice = isEncrypted, today = today, dates = dates)
-            },
-            history = loaded,
-        )
+    // new message. Null (an empty list) until the first pass finishes.
+    val rows by produceState<List<ChatRow>?>(initialValue = null, messages, isEncrypted, today, dates) {
+        value = withContext(Dispatchers.Default) {
+            buildChatRows(messages, showEncryptionNotice = isEncrypted, today = today, dates = dates)
+        }
     }
-    val rows = built?.rows
     // Newest first, for a list laid out from the bottom up: it stays anchored on the
     // newest message when the keyboard (or anything else) makes it shorter.
     val newestFirst = remember(rows) { rows.orEmpty().asReversed() }
@@ -842,52 +803,6 @@ fun ChatContent(
         }
     }
 
-    // A sent message's text flies from the composer to its bubble (SendFlightOverlay).
-    var flight by remember { mutableStateOf<SendFlight?>(null) }
-    val composerTextOrigin = remember { arrayOfNulls<Offset>(1) }
-    val reduceMotion = LocalReduceMotion.current
-    val sendWithFlight: () -> Unit = {
-        val text = composerText.trim()
-        val origin = composerTextOrigin[0]
-        // A reply's bubble has the quote too, so it rises into place instead of flying.
-        flight = if (!reduceMotion && origin != null && text.isNotEmpty() && text.length <= FLIGHT_MAX_CHARS && replyingTo == null) {
-            SendFlight(text, origin)
-        } else {
-            null
-        }
-        onSend()
-    }
-    // The composer emptied: the send went ahead (one that's refused keeps its text).
-    LaunchedEffect(flight, composerText.isEmpty()) {
-        if (composerText.isEmpty()) flight?.cleared = true
-    }
-    // A flight that never took off, or got stuck, gives way to the bubble itself.
-    LaunchedEffect(flight) {
-        val f = flight ?: return@LaunchedEffect
-        delay(FLIGHT_TIMEOUT_MS)
-        if (flight === f) flight = null
-    }
-
-    // Messages that appear while the chat is open arrive animated: received ones rise into
-    // place while their text settles like a departure board (MessageBubble), and the one
-    // just sent is the flight's. Never the history, and each message only once.
-    val arrivals = remember { mutableStateMapOf<String, Boolean>() }
-    val seenMessageIds = remember { HashSet<String>() }
-    val historyShown = remember { booleanArrayOf(false) }
-    LaunchedEffect(built) {
-        val current = built?.takeIf { it.history } ?: return@LaunchedEffect
-        val shown = current.rows.mapNotNull { (it as? ChatRow.Entry)?.message }
-        if (!historyShown[0]) {
-            shown.forEach { seenMessageIds.add(it.id) }
-            historyShown[0] = true
-            return@LaunchedEffect
-        }
-        val waiting = flight?.takeIf { it.messageId == null }
-        val found = newArrivals(shown, seenMessageIds, waiting?.text)
-        if (found.flightId != null) waiting?.messageId = found.flightId
-        found.animate.forEach { arrivals[it] = true }
-    }
-
     // Scroll to the newest message whenever a new one arrives.
     val newestKey = rows?.lastOrNull { it is ChatRow.Entry }?.key
     LaunchedEffect(newestKey) {
@@ -895,7 +810,7 @@ fun ChatContent(
     }
 
     ProvideChatMedia(chatMedia) {
-    AuroraBackground(Modifier.fillMaxSize(), style = AuroraStyle.Subtle) {
+    ScreenBackground(Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
@@ -905,8 +820,6 @@ fun ChatContent(
                 ChatTopBar(
                     name = contactName ?: stringResource(R.string.chat_title_fallback),
                     avatarSeed = avatarSeed,
-                    isEncrypted = isEncrypted,
-                    encryptionInfo = encryptionInfo,
                     isBlocked = isBlocked,
                     onBack = onBack,
                     onCall = onCall,
@@ -943,7 +856,6 @@ fun ChatContent(
                         ) {
                             items(newestFirst, key = { it.key }, contentType = { it.contentType }) { row ->
                                 val id = (row as? ChatRow.Entry)?.message?.id
-                                val inFlight = flight?.takeIf { id != null && it.messageId == id }
                                 ChatRowItem(
                                     row = row,
                                     onRetry = onRetry,
@@ -967,10 +879,6 @@ fun ChatContent(
                                         }
                                     },
                                     highlighted = id != null && id == highlighted,
-                                    animateIn = id != null && arrivals[id] == true,
-                                    onAnimateInDone = { id?.let { arrivals.remove(it) } },
-                                    hidden = inFlight != null,
-                                    onBubblePlaced = inFlight?.let { f -> { bounds: Rect -> f.target = bounds } },
                                     modifier = Modifier.animateItem(),
                                 )
                             }
@@ -1015,7 +923,7 @@ fun ChatContent(
                             )
                             SessionNotice.KeysRotated -> NoticeCard(
                                 icon = Icons.Rounded.Key,
-                                tint = Aurora.colors.warning,
+                                tint = SottoTheme.colors.warning,
                                 title = stringResource(R.string.chat_keys_rotated),
                                 body = stringResource(R.string.chat_keys_rotated_body),
                                 onClick = onReEstablishSession,
@@ -1086,19 +994,16 @@ fun ChatContent(
                         modifier = Modifier.focusRequester(composerFocus),
                         text = composerText,
                         onTextChange = onComposerChange,
-                        onSend = sendWithFlight,
+                        onSend = onSend,
                         enabled = !needsSessionReset && !isBlocked && group?.canSend != false,
                         canSend = composerText.isNotBlank() && !needsSessionReset && !isBlocked && group?.canSend != false,
                         placeholder = when {
-                            // The text is still on its way out of the box.
-                            flight != null -> ""
                             group != null && !group.canSend -> group.composerHint ?: stringResource(R.string.group_composer_cant_send)
                             isBlocked -> stringResource(R.string.chat_composer_blocked)
                             peerDeleted -> stringResource(R.string.chat_composer_peer_deleted)
                             needsSessionReset -> stringResource(R.string.chat_composer_keys_rotated)
                             else -> stringResource(R.string.chat_composer_hint)
                         },
-                        onTextPlaced = { composerTextOrigin[0] = it },
                         recordState = recordState,
                         recordElapsedMs = recordElapsed,
                         recordLevel = recordLevel,
@@ -1127,11 +1032,6 @@ fun ChatContent(
                         onRecordDrag = { dx, dy -> recordSlide = Offset(dx, dy) },
                     )
                 }
-                flight?.let { f ->
-                    val entry = rows?.lastOrNull { it is ChatRow.Entry && it.message.id == f.messageId } as? ChatRow.Entry
-                    // Shown in the very frame the composer empties, so the text never blinks out.
-                    SendFlightOverlay(f, entry, composerEmpty = composerText.isEmpty(), onLanded = { if (flight === f) flight = null })
-                }
             }
         }
         // Over everything, the chat's top bar included.
@@ -1157,8 +1057,6 @@ fun ChatContent(
 private fun ChatTopBar(
     name: String,
     avatarSeed: String,
-    isEncrypted: Boolean,
-    encryptionInfo: String,
     isBlocked: Boolean,
     onBack: () -> Unit,
     onCall: () -> Unit,
@@ -1173,7 +1071,7 @@ private fun ChatTopBar(
 ) {
     val colors = MaterialTheme.colorScheme
     var showMenu by remember { mutableStateOf(false) }
-    // Transparent over the aurora; the message list ends at the hairline below it.
+    // Transparent over the screen's background; the message list ends at the hairline below it.
     Column {
         TopAppBar(
             colors = TopAppBarDefaults.topAppBarColors(
@@ -1187,7 +1085,7 @@ private fun ChatTopBar(
             },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    GradientAvatar(name = name, seed = avatarSeed, size = 40.dp)
+                    Avatar(name = name, seed = avatarSeed, size = 40.dp)
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
@@ -1199,7 +1097,7 @@ private fun ChatTopBar(
                         if (verifiedInPerson == false) {
                             // Not checked face to face: say so where the name is, and lead to the check.
                             // A code compared in a call is said too, as the weaker proof it is.
-                            val tint = if (verifiedByCall) colors.primary else Aurora.colors.warning
+                            val tint = if (verifiedByCall) colors.primary else SottoTheme.colors.warning
                             Row(
                                 modifier = Modifier.clickable(onClickLabel = stringResource(R.string.chat_verify_in_person_action), onClick = onVerify),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1208,6 +1106,7 @@ private fun ChatTopBar(
                                     if (verifiedByCall) com.sotto.app.domain.model.ContactTrust.BY_PHONE
                                     else com.sotto.app.domain.model.ContactTrust.NONE,
                                     size = 13.dp,
+                                    said = null,
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
@@ -1217,19 +1116,15 @@ private fun ChatTopBar(
                                     maxLines = 1,
                                 )
                             }
-                        } else if (isEncrypted) {
+                        } else if (verifiedInPerson == true) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    if (verifiedInPerson == true) Icons.Rounded.VerifiedUser else Icons.Rounded.Lock,
-                                    contentDescription = if (verifiedInPerson == true) stringResource(R.string.chat_verified_in_person) else null,
-                                    modifier = Modifier.size(11.dp),
-                                    tint = colors.tertiary,
-                                )
+                                // The strongest level in its colour (green), like everywhere else.
+                                com.sotto.app.ui.components.TrustIcon(com.sotto.app.domain.model.ContactTrust.IN_PERSON, size = 13.dp, said = null)
                                 Spacer(Modifier.width(4.dp))
-                                GradientText(
-                                    text = encryptionInfo,
+                                Text(
+                                    text = stringResource(R.string.chat_verified_in_person),
                                     style = MaterialTheme.typography.labelSmall,
-                                    colors = listOf(colors.tertiary, colors.primary),
+                                    color = com.sotto.app.ui.components.trustColor(com.sotto.app.domain.model.ContactTrust.IN_PERSON),
                                     maxLines = 1,
                                 )
                             }
@@ -1239,7 +1134,7 @@ private fun ChatTopBar(
             },
             actions = {
                 if (!isBlocked) {
-                    GlassIconButton(
+                    TopBarIconButton(
                         icon = Icons.Rounded.Call,
                         contentDescription = stringResource(R.string.chat_voice_call),
                         onClick = onCall,
@@ -1261,7 +1156,7 @@ private fun ChatTopBar(
                                 Icon(
                                     if (verifiedInPerson == true) Icons.Rounded.VerifiedUser else Icons.Rounded.GppMaybe,
                                     contentDescription = null,
-                                    tint = if (verifiedInPerson == true) Aurora.colors.success else Aurora.colors.warning,
+                                    tint = if (verifiedInPerson == true) SottoTheme.colors.success else SottoTheme.colors.warning,
                                 )
                             },
                             onClick = {
@@ -1389,7 +1284,7 @@ internal fun RenameContactDialog(
         title = { Text(stringResource(R.string.chat_rename_title)) },
         text = {
             Column {
-                AuroraTextField(
+                AppTextField(
                     value = name,
                     onValueChange = { if (it.codePointCount(0, it.length) <= DisplayNames.MAX_LENGTH) name = it },
                     placeholder = stringResource(R.string.chat_rename_placeholder),
@@ -1508,10 +1403,6 @@ private fun ChatRowItem(
     onUnsend: (Message) -> Unit = {},
     onQuoteClick: (String) -> Unit = {},
     highlighted: Boolean = false,
-    animateIn: Boolean = false,
-    onAnimateInDone: () -> Unit = {},
-    hidden: Boolean = false,
-    onBubblePlaced: ((Rect) -> Unit)? = null,
     group: GroupChatUi? = null,
     /** The contact is blocked: a failed message to them doesn't go by itself. */
     contactBlocked: Boolean = false,
@@ -1650,10 +1541,6 @@ private fun ChatRowItem(
                         } else {
                             null
                         },
-                        animateIn = animateIn,
-                        onAnimateInDone = onAnimateInDone,
-                        hidden = hidden,
-                        onBubblePlaced = onBubblePlaced,
                         onLongClick = if (message.canReact || unsendable || copyText != null) {
                             {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1738,7 +1625,7 @@ private fun EncryptionNotice(modifier: Modifier = Modifier) {
         Row(
             modifier = Modifier
                 .widthIn(max = 320.dp)
-                .glass(Aurora.colors, RoundedCornerShape(16.dp))
+                .cardSurface(SottoTheme.colors, RoundedCornerShape(16.dp))
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1778,7 +1665,7 @@ internal fun NoticeCard(
             .fillMaxWidth()
             .padding(start = 12.dp, end = 12.dp, top = 6.dp)
             .clip(shape)
-            .background(if (Aurora.colors.isDark) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
+            .background(if (SottoTheme.colors.isDark) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
             .background(tint.copy(alpha = 0.08f))
             .border(1.dp, tint.copy(alpha = 0.28f), shape)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
@@ -1835,7 +1722,6 @@ private fun Composer(
     enabled: Boolean,
     canSend: Boolean,
     placeholder: String,
-    onTextPlaced: (Offset) -> Unit = {},
     recordState: RecordState = RecordState.IDLE,
     recordElapsedMs: Long = 0,
     recordLevel: Float = 0f,
@@ -1856,7 +1742,7 @@ private fun Composer(
     ) {
         if (recordState == RecordState.IDLE) {
             AttachButton(enabled = enabled, onPhoto = onAttach, onFile = onAttachFile)
-            AuroraTextField(
+            AppTextField(
                 value = text,
                 onValueChange = onTextChange,
                 placeholder = placeholder,
@@ -1864,7 +1750,6 @@ private fun Composer(
                 enabled = enabled,
                 maxLines = 5,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                onTextPlaced = onTextPlaced,
             )
         } else {
             Spacer(Modifier.width(6.dp))
@@ -1896,156 +1781,23 @@ private fun Composer(
     }
 }
 
-/** Round gradient send button with an up arrow; pops in when there's something to send. */
+/** Round send button with an up arrow, filled with the accent once there's something to send. */
 @Composable
 private fun SendButton(enabled: Boolean, onClick: () -> Unit) {
-    val aurora = Aurora.colors
     val colors = MaterialTheme.colorScheme
-    val ready by animateFloatAsState(
-        targetValue = if (enabled) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
-        label = "sendReady",
-    )
     Box(
         modifier = Modifier
             .size(52.dp)
-            .graphicsLayer {
-                val scale = 0.9f + 0.1f * ready
-                scaleX = scale
-                scaleY = scale
-            }
-            .then(
-                if (enabled) {
-                    Modifier.shadow(14.dp, CircleShape, ambientColor = aurora.glow, spotColor = aurora.glow)
-                } else {
-                    Modifier
-                },
-            )
             .clip(CircleShape)
-            .background(
-                if (enabled) Brush.linearGradient(aurora.brand) else SolidColor(colors.onSurface.copy(alpha = 0.08f)),
-            )
+            .background(if (enabled) colors.primary else colors.onSurface.copy(alpha = 0.08f))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             Icons.Rounded.ArrowUpward,
             contentDescription = stringResource(R.string.chat_send),
-            tint = if (enabled) Color.White else colors.onSurfaceVariant.copy(alpha = 0.5f),
+            tint = if (enabled) colors.onPrimary else colors.onSurfaceVariant.copy(alpha = 0.5f),
             modifier = Modifier.size(24.dp),
         )
     }
-}
-
-/** The chat's rows, and whether they were made from the stored history (not the empty list shown while it loads). */
-private class ChatRowsBuilt(val rows: List<ChatRow>, val history: Boolean)
-
-/** Longer messages skip the flight from the composer and rise into place instead. */
-private const val FLIGHT_MAX_CHARS = 280
-
-/** A flight gives way to the bubble itself after this long, whatever happened. */
-private const val FLIGHT_TIMEOUT_MS = 3_000L
-
-/** How far along its way the text counts as landed, ready to flip (the spring settles the rest). */
-private const val LANDED = 0.97f
-
-/** Of messages that arrive together, only this many of the newest animate. */
-private const val MAX_ARRIVAL_ANIMATIONS = 3
-
-/**
- * A sent message's text on its way from the composer to its bubble: it lifts out of the
- * text box (whose own text just vanished), turns into the bubble on the way and lands where
- * the message appeared in the list. Only there do its letters flip and settle like a
- * departure board.
- */
-@Stable
-private class SendFlight(
-    val text: String,
-    /** Where the composer's text started, in root coordinates. */
-    val textOrigin: Offset,
-) {
-    /** The composer emptied after the tap, so the send went ahead. */
-    var cleared by mutableStateOf(false)
-    /** The message it became, once that's in the list. */
-    var messageId by mutableStateOf<String?>(null)
-    /** That message's bubble, in root coordinates, once it's laid out. */
-    var target by mutableStateOf<Rect?>(null)
-}
-
-/** Draws [flight] over the chat, and calls [onLanded] once it's in place and its text has settled. */
-@Composable
-private fun SendFlightOverlay(flight: SendFlight, entry: ChatRow.Entry?, composerEmpty: Boolean, onLanded: () -> Unit) {
-    if (!flight.cleared && !composerEmpty) return
-    val density = LocalDensity.current
-    val origin = remember { arrayOf(Offset.Zero) }
-    val progress = remember(flight) { Animatable(0f) }
-    // Plain on the way; the letters flip once the text has landed.
-    var scrambleMs by remember(flight) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(flight) {
-        // It takes off as soon as its bubble has a place in the list.
-        snapshotFlow { flight.target != null }.first { it }
-        coroutineScope {
-            launch { progress.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 260f)) }
-            snapshotFlow { progress.value }.first { it >= LANDED }
-            runScramble(flight.text.length) { scrambleMs = it }
-            scrambleMs = null
-        }
-        onLanded()
-    }
-    // The bubble's corner is that far up and left of its text, so the text starts out
-    // exactly where it was in the composer.
-    val from = flight.textOrigin - with(density) { Offset(BubbleTextInsetStart.toPx(), BubbleTextInsetTop.toPx()) }
-    val time = remember(entry?.time) { entry?.time?.clockTime().orEmpty() }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .onGloballyPositioned { origin[0] = it.positionInRoot() }
-            .clearAndSetSemantics {},
-    ) {
-        BubbleSurface(
-            text = flight.text,
-            timestamp = time,
-            isOutgoing = true,
-            state = entry?.message?.state ?: MessageState.SENDING,
-            groupedWithPrevious = entry?.groupedWithPrevious ?: false,
-            onClick = null,
-            scrambleMs = scrambleMs,
-            look = progress.value,
-            modifier = Modifier
-                .offset {
-                    val to = flight.target?.topLeft ?: from
-                    val at = from + (to - from) * progress.value - origin[0]
-                    IntOffset(at.x.roundToInt(), at.y.roundToInt())
-                }
-                .graphicsLayer {
-                    // Lifted a little on the way, as if picked up out of the text box.
-                    val lift = sin(PI * progress.value.coerceIn(0f, 1f)).toFloat()
-                    scaleX = 1f + 0.05f * lift
-                    scaleY = 1f + 0.05f * lift
-                },
-        )
-    }
-}
-
-internal data class Arrivals(val animate: List<String>, val flightId: String?)
-
-/**
- * The messages of [messages] not in [seen] yet (adding them): which ones arrive with the
- * rise-and-flip animation, and which one is [flightText], just sent from the composer.
- * Call and key events never animate, and of a batch that arrives at once only the newest
- * few do.
- */
-internal fun newArrivals(messages: List<Message>, seen: MutableSet<String>, flightText: String?): Arrivals {
-    var flightId: String? = null
-    val animate = ArrayList<String>()
-    for (message in messages) {
-        if (!seen.add(message.id)) continue
-        if (message.state.isCallEvent || message.state.isKeyChangeEvent) continue
-        if (flightId == null && flightText != null && message.isOutgoing && message.media == null && message.plaintext == flightText) {
-            flightId = message.id
-        } else {
-            animate += message.id
-        }
-    }
-    return Arrivals(animate.takeLast(MAX_ARRIVAL_ANIMATIONS), flightId)
 }

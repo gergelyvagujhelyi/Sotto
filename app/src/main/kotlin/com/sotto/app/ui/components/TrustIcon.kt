@@ -22,14 +22,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sotto.app.R
 import com.sotto.app.domain.model.ContactTrust
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 
 /** The colour of a contact's trust: green in person, purple by phone, yellow not verified. */
 @Composable
 fun trustColor(trust: ContactTrust): Color = when (trust) {
-    ContactTrust.IN_PERSON -> Aurora.colors.success
+    ContactTrust.IN_PERSON -> SottoTheme.colors.success
     ContactTrust.BY_PHONE -> MaterialTheme.colorScheme.primary
-    ContactTrust.NONE -> Aurora.colors.warning
+    ContactTrust.NONE -> SottoTheme.colors.warning
 }
 
 /** How far a contact is verified, in words: "Verified in person", "Verified by phone only", "Not verified". */
@@ -49,9 +49,14 @@ fun trustLabel(trust: ContactTrust): String = stringResource(
  * shield with "!" not verified.
  */
 @Composable
-fun TrustIcon(trust: ContactTrust, size: Dp, modifier: Modifier = Modifier) {
+fun TrustIcon(
+    trust: ContactTrust,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    // Null where the same words are written beside it, so a screen reader says them once.
+    said: String? = trustLabel(trust),
+) {
     val tint = trustColor(trust)
-    val said = trustLabel(trust)
     Box(modifier.size(size)) {
         Icon(
             if (trust == ContactTrust.NONE) Icons.Rounded.GppMaybe else Icons.Rounded.VerifiedUser,

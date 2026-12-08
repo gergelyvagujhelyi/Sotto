@@ -55,7 +55,6 @@ internal fun DesignSample(name: String) {
             contactName = if (name == "chat-request") "Tilda Lindqvist" else "Maja Sjöberg",
             avatarSeed = if (name == "chat-request") "u-tilda" else "u-maja",
             isEncrypted = true,
-            encryptionInfo = SampleData.PQC_INFO,
             messages = when (name) {
                 "chat-request" -> SampleData.messages.take(1)
                 "chat-reply" -> SampleData.replyMessages
@@ -96,7 +95,6 @@ internal fun DesignSample(name: String) {
                 "call-connected" -> SampleData.connectedCall
                 else -> SampleData.outgoingCall
             },
-            encryptionInfo = SampleData.PQC_INFO,
             snackbarHostState = snackbar,
             onAccept = {},
             onDecline = {},
@@ -104,7 +102,7 @@ internal fun DesignSample(name: String) {
             onToggleMute = {},
             onToggleSpeaker = {},
         )
-        "onboarding-welcome", "onboarding-relay", "onboarding-privacy", "onboarding-name",
+        "onboarding-welcome", "onboarding-relay", "onboarding-name",
         "onboarding-notifications", "onboarding-generating" -> OnboardingContent(
             state = when (name) {
                 "onboarding-welcome" -> OnboardingState.Welcome
@@ -115,13 +113,11 @@ internal fun DesignSample(name: String) {
                     code = SampleData.INVITE_CODE,
                     inviterShareCode = SampleData.SHARE_CODE,
                 )
-                "onboarding-privacy" -> OnboardingState.PrivacyExplainer
                 "onboarding-name" -> OnboardingState.NameEntry
                 "onboarding-notifications" -> OnboardingState.NotificationPermission
                 else -> OnboardingState.CreatingIdentity
             },
             onWelcomeContinue = {},
-            onPrivacyContinue = {},
             onNameContinue = {},
             onNameSkip = {},
             onAllowNotifications = {},

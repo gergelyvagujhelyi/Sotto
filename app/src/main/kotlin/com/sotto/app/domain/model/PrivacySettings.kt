@@ -33,13 +33,13 @@ data class PrivacySettings(
      * gain instead of the phone's own (ADR-25). Off by default: the phone's own, tuned for it.
      */
     val webRtcVoiceProcessing: Boolean = false,
-    /** No send animation, and still backgrounds and call screen (see LocalReduceMotion). */
-    val reduceAnimations: Boolean = false,
     /**
      * What incoming calls ring with: null for the phone's ringtone, "" for no sound (it still
      * vibrates), else the chosen sound's URI (CallRingtone).
      */
     val callRingtone: String? = null,
+    /** Pure black backgrounds in the dark theme (saves battery on OLED screens). Off by default. */
+    val amoledBlack: Boolean = false,
 )
 
 enum class LockScreenPreviewMode {

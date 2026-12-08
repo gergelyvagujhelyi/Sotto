@@ -5,17 +5,20 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.lifecycleScope
 import com.sotto.app.MainActivity
 import com.sotto.app.domain.repository.SettingsRepository
 import com.sotto.app.ui.call.CallScreen
 import com.sotto.app.ui.theme.SottoTheme
+import com.sotto.app.ui.theme.AmoledStartCopy
+import com.sotto.app.ui.theme.WindowBackgroundFollows
+import com.sotto.app.ui.theme.rememberAmoledBlack
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -38,7 +41,12 @@ class CallActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // Always dark: dark bar scrims (Android 8-9 draws them from these, not from the theme)
+        // and light bar icons, in light mode too.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
             // The manifest attribute exists from Android 8.1.
             @Suppress("DEPRECATION")
@@ -55,10 +63,16 @@ class CallActivity : ComponentActivity() {
             }
         }
         if (!handle(intent)) return
-        val reduceAnimations = settingsRepository.getPrivacySettings().map { it.reduceAnimations }
+        val amoledAtStart = AmoledStartCopy.read(this)
+        val nightMode = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+        if (amoledAtStart && nightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES) {
+            // Black before Compose's first frame, not the manifest theme's dark grey first.
+            window.setBackgroundDrawable(android.graphics.Color.BLACK.toDrawable())
+        }
         setContent {
-            val reduceMotion by reduceAnimations.collectAsState(initial = false)
-            SottoTheme(reduceMotion = reduceMotion) {
+            val amoledBlack = rememberAmoledBlack(settingsRepository, amoledAtStart)
+            WindowBackgroundFollows(amoledBlack, alwaysDark = true)
+            SottoTheme(amoledBlack = amoledBlack) {
                 CallScreen(
                     onCallEnded = { finishAndRemoveTask() },
                     onMinimize = {

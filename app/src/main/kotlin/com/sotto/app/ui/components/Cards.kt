@@ -31,30 +31,22 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.sotto.app.ui.theme.Aurora
-import com.sotto.app.ui.theme.AuroraColors
+import com.sotto.app.ui.theme.SottoTheme
+import com.sotto.app.ui.theme.SottoColors
 
-/**
- * The glass material on any shape: the theme's translucent fill and hairline edge,
- * clipped to [shape]. Pass `Aurora.colors` from the calling composable.
- */
-fun Modifier.glass(colors: AuroraColors, shape: Shape): Modifier =
-    clip(shape).background(colors.glass).border(1.dp, colors.glassBorder, shape)
+/** A card's fill on any shape, clipped to [shape]. Pass `SottoTheme.colors` from the calling composable. */
+fun Modifier.cardSurface(colors: SottoColors, shape: Shape): Modifier =
+    clip(shape).background(colors.card)
 
-/**
- * The app's card material: a translucent fill with a hairline edge, so the
- * aurora behind it shows through faintly.
- */
+/** The app's card: a solid fill a step off the background, no edge. */
 @Composable
-fun GlassCard(
+fun AppCard(
     modifier: Modifier = Modifier,
     shape: Shape = MaterialTheme.shapes.large,
     border: BorderStroke? = null,
-    fill: Color = Aurora.colors.glass,
+    fill: Color = SottoTheme.colors.card,
     onClick: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit,
@@ -63,16 +55,19 @@ fun GlassCard(
         modifier
             .clip(shape)
             .background(fill)
-            .border(border ?: BorderStroke(1.dp, Aurora.colors.glassBorder), shape)
+            .then(if (border != null) Modifier.border(border, shape) else Modifier)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(contentPadding),
         content = content,
     )
 }
 
-/** A round glass button for top bars. Keeps a 48dp touch target. */
+/**
+ * A round icon button for top bars. Keeps a 48dp touch target. Over a camera picture,
+ * give it a [backdrop] so the icon stays readable on anything behind it.
+ */
 @Composable
-fun GlassIconButton(
+fun TopBarIconButton(
     icon: ImageVector,
     contentDescription: String?,
     onClick: () -> Unit,
@@ -80,12 +75,14 @@ fun GlassIconButton(
     tint: Color = MaterialTheme.colorScheme.onSurface,
     enabled: Boolean = true,
     size: Dp = 44.dp,
+    backdrop: Color? = null,
 ) {
     Box(
         modifier
             .minimumInteractiveComponentSize()
             .size(size)
-            .glass(Aurora.colors, CircleShape)
+            .clip(CircleShape)
+            .then(if (backdrop != null) Modifier.background(backdrop) else Modifier)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -93,12 +90,12 @@ fun GlassIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = if (enabled) tint else tint.copy(alpha = 0.38f),
-            modifier = Modifier.size(size * 0.5f),
+            modifier = Modifier.size(24.dp),
         )
     }
 }
 
-/** Small spaced-out caps above a group of content. */
+/** A section's heading, above a group of content. */
 @Composable
 fun SectionLabel(
     text: String,
@@ -108,15 +105,12 @@ fun SectionLabel(
     Row(
         modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 10.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = text.uppercase(),
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.2.sp,
-            ),
+            text = text,
+            style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
                 .weight(1f)

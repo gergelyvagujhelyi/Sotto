@@ -53,7 +53,6 @@ class OnboardingViewModel @Inject constructor(
     private val _state = MutableStateFlow<OnboardingState>(OnboardingState.Welcome)
     val state: StateFlow<OnboardingState> = _state.asStateFlow()
 
-
     /** The optional name from the name step; stored once the identity exists. */
     private var pendingName: String? = null
 
@@ -168,7 +167,7 @@ class OnboardingViewModel @Inject constructor(
         relayConfig.set(relay)
         inviteCode = code.orEmpty()
         inviterShareCode = current.inviterShareCode
-        if (detailsChosen) signUp() else _state.value = OnboardingState.PrivacyExplainer
+        if (detailsChosen) signUp() else _state.value = OnboardingState.NameEntry
     }
 
     fun chooseAnotherRelay() {
@@ -177,11 +176,6 @@ class OnboardingViewModel @Inject constructor(
         inviteCode = ""
         inviterShareCode = null
         _state.value = freshRelayChoice()
-    }
-
-    /** Every account gets post-quantum keys: there's no key type to choose. */
-    fun advanceToNameEntry() {
-        _state.value = OnboardingState.NameEntry
     }
 
     /** The name the user entered; blank or null (Skip) means no name. */
@@ -195,7 +189,7 @@ class OnboardingViewModel @Inject constructor(
         // Only from the notification step, or as a retry after an error. A second
         // call while one runs (a double tap, a late permission result) would store
         // a second key pair over the first one's, and a permission result replayed
-        // after process death would skip the user's choice of name and notifications.
+        // after process death would skip the steps before it.
         val current = _state.value
         if (current != OnboardingState.NotificationPermission && current !is OnboardingState.Error) return
         signUp()
@@ -273,7 +267,6 @@ sealed interface OnboardingState {
         val error: UiText? = null,
     ) : OnboardingState
 
-    data object PrivacyExplainer : OnboardingState
     data object NameEntry : OnboardingState
     data object NotificationPermission : OnboardingState
     data object CreatingIdentity : OnboardingState

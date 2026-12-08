@@ -37,12 +37,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.sotto.app.R
-import com.sotto.app.ui.components.AuroraBackground
-import com.sotto.app.ui.components.AuroraStyle
-import com.sotto.app.ui.components.GlassIconButton
-import com.sotto.app.ui.components.GradientButton
+import com.sotto.app.ui.components.ScreenBackground
+import com.sotto.app.ui.components.TopBarIconButton
+import com.sotto.app.ui.components.PrimaryButton
 import com.sotto.app.ui.components.QrCodeImage
-import com.sotto.app.ui.theme.Aurora
+import com.sotto.app.ui.theme.SottoTheme
 
 /** The two sides of a QR code exchange on New chat. */
 enum class QrTab { SCAN, MINE }
@@ -108,13 +107,13 @@ private fun MyCode(
         }
     }
     val colors = MaterialTheme.colorScheme
-    AuroraBackground(Modifier.fillMaxSize(), style = AuroraStyle.Header) {
+    ScreenBackground(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                GlassIconButton(icon = Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.common_back), onClick = onClose)
+                TopBarIconButton(icon = Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.common_back), onClick = onClose)
             }
             QrTabs(tab, onTab, Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
             Column(
@@ -123,7 +122,7 @@ private fun MyCode(
             ) {
                 if (yourTurnFor != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = Aurora.colors.success, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = SottoTheme.colors.success, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.contacts_name_verified, yourTurnFor), style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
                     }
@@ -162,7 +161,7 @@ private fun MyCode(
                 )
                 if (yourTurnFor != null) {
                     Spacer(Modifier.height(24.dp))
-                    GradientButton(text = stringResource(R.string.contacts_done_open_chat), onClick = onDone, modifier = Modifier.fillMaxWidth())
+                    PrimaryButton(text = stringResource(R.string.contacts_done_open_chat), onClick = onDone, modifier = Modifier.fillMaxWidth())
                 }
             }
         }
