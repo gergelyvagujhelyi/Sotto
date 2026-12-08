@@ -442,8 +442,25 @@ class GroupRepositoryImpl @Inject constructor(
     }
 
     /** Queues and sends a copy of our message [row] for every active member. */
-    private suspend fun fanOut(row: MessageEntity) {
-        val groupId = row.groupId ?: return
+    private suspend fun fanOut(given: MessageEntity) {
+        val groupId = given.groupId ?: return
+        // An album's photo: its copies go when the account's share of the relay's limit
+        // allows, so a big group's album isn't refused halfway (an HD photo's go once its
+        // upload is done, so it's paced here, not when it's handed over). Everything below is
+        // read after the wait: the members, the epoch and the message may have changed.
+        val row = if (given.albumId == null) given else {
+            CopyPacer.relay.take(recipientsFor(groupId).size)
+            val fresh = messageDao.getById(given.id) ?: return
+            // Unsent, deleted by its timer, or sent by another path meanwhile.
+            if (fresh.state != MessageState.SENDING.name) return
+            // The user left (or was removed) while it waited: it can't go.
+            val status = groupDao.get(groupId)?.status?.let(GroupStatus::fromWire)
+            if (status?.canSend != true) {
+                messageDao.updateState(fresh.id, MessageState.FAILED.name)
+                return
+            }
+            fresh
+        }
         val me = env.me() ?: return
         val group = groupDao.get(groupId) ?: return
         if (recipientsFor(groupId).isEmpty()) {
@@ -458,10 +475,6 @@ class GroupRepositoryImpl @Inject constructor(
         val ref = replyRef(row)
         val logicalId = row.groupMessageId ?: return
         val recipients = recipientsFor(groupId)
-        // An album's photo: its copies go when the account's share of the relay's limit
-        // allows, so a big group's album isn't refused halfway (an HD photo's go once its
-        // upload is done, so it's paced here, not when it's handed over).
-        if (row.albumId != null) CopyPacer.relay.take(recipients.size)
         val now = env.now()
         val copies = recipients.map { member ->
             val packet = GroupPacket(

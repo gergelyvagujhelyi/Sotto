@@ -748,7 +748,7 @@ fun ChatContent(
         val youName = stringResource(R.string.chat_reactions_you)
         val entries = when {
             message == null -> emptyList()
-            group != null -> members.flatMap { group.reactions[it.id].orEmpty() }.distinctBy { it.reactorId }
+            group != null -> members.flatMap { group.reactions[it.id].orEmpty() }.distinctBy { it.reactorId to it.emoji }
                 .map { ReactionEntry(it.reactorName, it.reactorId, it.emoji, it.isMine) }
             else -> listOfNotNull(
                 members.firstNotNullOfOrNull { it.theirReaction }?.let { ReactionEntry(quoteName, avatarSeed, it, isMine = false) },
@@ -1579,7 +1579,7 @@ private fun ChatRowItem(
                 val photos = row.album
                 val members = photos.ifEmpty { listOf(message) }
                 val status = if (photos.isEmpty()) message else behindmost(photos, group)
-                val groupReactions = if (group == null) emptyList() else members.flatMap { group.reactions[it.id].orEmpty() }.distinctBy { it.reactorId }
+                val groupReactions = if (group == null) emptyList() else members.flatMap { group.reactions[it.id].orEmpty() }.distinctBy { it.reactorId to it.emoji }
                 // Failed, but it goes again by itself once there's a connection: shown as waiting, by
                 // the same rules the resend goes by (AutoResend; in a group, the outbox's own count).
                 // Not a file that couldn't follow its message (shownState): that's a tap.
