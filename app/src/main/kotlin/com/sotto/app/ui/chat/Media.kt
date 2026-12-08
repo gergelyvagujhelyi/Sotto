@@ -10,6 +10,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -604,55 +610,27 @@ private fun AlbumTile(message: Message, modifier: Modifier) {
     }
 }
 
-/** A photo on its own, full screen: pinch to zoom, drag to move, Back or ✕ to close. */
+/**
+ * Photos full screen: the one tapped, and for an album its other photos a swipe away, in the
+ * album's order, with "2 / 5" at the top. Pinch to zoom, drag to move a zoomed photo (a swipe
+ * moves to the next photo only while the shown one isn't zoomed), Back or ← to close.
+ * [photos] are the album's (or just the tapped one); [onShown] hears which one is shown, so
+ * the viewer comes back on it after a rotation.
+ */
 @Composable
-fun PhotoViewer(messageId: String, message: Message?, onDismiss: () -> Unit) {
-    val host = LocalChatMedia.current
-    val media = message?.media
-    // An HD photo's full-size copy is shown once it's on this phone; until then the normal one.
-    val hdHere = media?.hd == true && (message.isOutgoing || media.fileState == com.sotto.app.domain.model.FileState.READY)
+fun PhotoViewer(photos: List<Message>, startId: String, onShown: (String) -> Unit, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val normal by rememberPhoto(messageId, maxSide = 2048)
-        val full by rememberPhoto(messageId, maxSide = 4096, hd = hdHere)
-        val photo = if (hdHere) full ?: normal else normal
-        var scale by remember { mutableFloatStateOf(1f) }
-        var offsetX by remember { mutableFloatStateOf(0f) }
-        var offsetY by remember { mutableFloatStateOf(0f) }
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(1f, 5f)
-                        if (scale == 1f) {
-                            offsetX = 0f
-                            offsetY = 0f
-                        } else {
-                            offsetX += pan.x
-                            offsetY += pan.y
-                        }
-                    }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            val p = photo
-            if (p != null) {
-                Image(
-                    p,
-                    contentDescription = stringResource(R.string.chat_photo),
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offsetX
-                            translationY = offsetY
-                        },
-                )
-            } else {
-                CircularProgressIndicator(color = Color.White)
+        // The tapped photo alone when it isn't in the list (it went meanwhile): as before albums.
+        val start = photos.indexOfFirst { it.id == startId }
+        val ids = if (start >= 0) photos.map { it.id } else listOf(startId)
+        val pager = rememberPagerState(initialPage = start.coerceAtLeast(0)) { ids.size }
+        val shown by rememberUpdatedState(onShown)
+        LaunchedEffect(pager, ids) {
+            snapshotFlow { pager.currentPage }.collect { page -> ids.getOrNull(page)?.let(shown) }
+        }
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            HorizontalPager(pager, Modifier.fillMaxSize(), key = { ids[it] }) { page ->
+                ViewerPage(ids[page], photos.getOrNull(page)?.takeIf { start >= 0 })
             }
             IconButton(
                 onClick = onDismiss,
@@ -662,28 +640,103 @@ fun PhotoViewer(messageId: String, message: Message?, onDismiss: () -> Unit) {
             ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.chat_photo_close), tint = Color.White)
             }
-            if (message != null && media?.hd == true && !hdHere) {
-                val progress = host?.fileProgress?.value?.get(messageId + "-hd")
-                val gone = media.fileState == com.sotto.app.domain.model.FileState.GONE
-                val queued = media.fileState == com.sotto.app.domain.model.FileState.DOWNLOADING
+            if (ids.size > 1) {
+                val number = pager.currentPage + 1
+                val description = stringResource(R.string.chat_photo_number, number, ids.size)
                 Text(
-                    text = when {
-                        progress != null -> stringResource(R.string.chat_hd_downloading_percent, (progress * 100).toInt())
-                        queued -> stringResource(R.string.chat_hd_downloading)
-                        gone -> stringResource(R.string.chat_hd_gone)
-                        else -> stringResource(R.string.chat_hd_download, byteSize(media.size))
-                    },
+                    text = stringResource(R.string.chat_photo_position, number, ids.size),
                     style = MaterialTheme.typography.labelLarge,
                     color = Color.White,
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 48.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color.White.copy(alpha = 0.18f))
-                        .clickable(enabled = progress == null && !gone && !queued) { host?.onFile?.invoke(message) }
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                        .align(Alignment.TopCenter)
+                        .padding(top = 20.dp)
+                        .semantics { contentDescription = description },
                 )
             }
+        }
+    }
+}
+
+/** One photo of the viewer: its own zoom, and the HD copy's button. */
+@Composable
+private fun ViewerPage(messageId: String, message: Message?) {
+    val host = LocalChatMedia.current
+    val media = message?.media
+    // An HD photo's full-size copy is shown once it's on this phone; until then the normal one.
+    val hdHere = media?.hd == true && (message.isOutgoing || media.fileState == com.sotto.app.domain.model.FileState.READY)
+    val normal by rememberPhoto(messageId, maxSide = 2048)
+    val full by rememberPhoto(messageId, maxSide = 4096, hd = hdHere)
+    val photo = if (hdHere) full ?: normal else normal
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                // Two fingers zoom; one finger moves a zoomed photo. A one-finger drag of a photo
+                // that isn't zoomed is left to the pager, which turns to the next photo.
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val fingers = event.changes.count { it.pressed }
+                        if (fingers > 1 || scale > 1f) {
+                            scale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
+                            if (scale == 1f) {
+                                offsetX = 0f
+                                offsetY = 0f
+                            } else {
+                                val pan = event.calculatePan()
+                                offsetX += pan.x
+                                offsetY += pan.y
+                            }
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val p = photo
+        if (p != null) {
+            Image(
+                p,
+                contentDescription = stringResource(R.string.chat_photo),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offsetX
+                        translationY = offsetY
+                    },
+            )
+        } else {
+            CircularProgressIndicator(color = Color.White)
+        }
+        if (message != null && media?.hd == true && !hdHere) {
+            val progress = host?.fileProgress?.value?.get(messageId + "-hd")
+            val gone = media.fileState == com.sotto.app.domain.model.FileState.GONE
+            val queued = media.fileState == com.sotto.app.domain.model.FileState.DOWNLOADING
+            Text(
+                text = when {
+                    progress != null -> stringResource(R.string.chat_hd_downloading_percent, (progress * 100).toInt())
+                    queued -> stringResource(R.string.chat_hd_downloading)
+                    gone -> stringResource(R.string.chat_hd_gone)
+                    else -> stringResource(R.string.chat_hd_download, byteSize(media.size))
+                },
+                style = MaterialTheme.typography.labelLarge,
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 48.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color.White.copy(alpha = 0.18f))
+                    .clickable(enabled = progress == null && !gone && !queued) { host?.onFile?.invoke(message) }
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            )
         }
     }
 }

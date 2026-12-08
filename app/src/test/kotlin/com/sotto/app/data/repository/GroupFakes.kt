@@ -1,5 +1,6 @@
 package com.sotto.app.data.repository
 
+import com.sotto.app.data.local.dao.AlbumPart
 import com.sotto.app.data.local.dao.BlockedUserDao
 import com.sotto.app.data.local.dao.ContactDao
 import com.sotto.app.data.local.dao.ConversationDao
@@ -194,6 +195,12 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
         gone.forEach { rows.remove(it.id) }
         return gone.size
     }
+
+    override suspend fun getAlbumParts(conversationId: String, albumId: String, senderId: String) =
+        rows.values.filter {
+            it.conversationId == conversationId && it.albumId == albumId && it.senderId == senderId &&
+                it.mediaKind == "photo" && it.state !in listOf("UNSENDING", "UNSENT")
+        }.sortedWith(compareBy({ it.albumIndex }, { it.timestamp })).map { AlbumPart(it.id, it.plaintext, it.albumIndex) }
 
     fun inGroup(groupId: String) = rows.values.filter { it.conversationId == groupId }.sortedBy { it.timestamp }
     fun messagesIn(groupId: String) = inGroup(groupId).filter { it.state != "GROUP_EVENT" }

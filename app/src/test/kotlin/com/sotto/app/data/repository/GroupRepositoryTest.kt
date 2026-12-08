@@ -108,6 +108,7 @@ class GroupRepositoryTest {
             override suspend fun myName() = me.replaceFirstChar { it.uppercase() }
             override fun now() = relay.clock
             override fun preview(entity: MessageEntity) = if (entity.mediaKind != null) "[${entity.mediaKind}] ${entity.plaintext}".trim() else entity.plaintext
+            override fun albumPreview(count: Int, caption: String) = "[album $count] $caption".trim()
             override fun reactionText(emoji: String, original: String) = "Reacted $emoji to \"$original\""
             override fun unknownPayloadNote() = "Needs a newer Sotto"
             override suspend fun notifyMessage(group: GroupEntity, senderId: String, senderName: String, text: String, isReaction: Boolean, names: Map<String, String>) {
@@ -324,6 +325,19 @@ class GroupRepositoryTest {
         assertEquals(listOf(album, album, null), got.map { it.albumId })
         assertEquals(listOf("Midsommar", "", ""), got.map { it.plaintext })
         assertEquals(listOf(0, 1, 0), got.map { it.albumIndex })
+    }
+
+    @Test
+    fun `an album is one line in the chat list, with its caption, for the sender and the members`() = runTest {
+        val id = fika()
+        val album = com.sotto.app.domain.model.MediaPayload.newAlbumId()
+        val photo = com.sotto.app.domain.model.MessageMedia(com.sotto.app.domain.model.MediaKind.PHOTO, "image/jpeg", width = 4, height = 3, album = album)
+        astrid.repo.sendMedia(id, photo, ByteArray(2_000) { 1 }, "Midsommar", null, null)
+        astrid.repo.sendMedia(id, photo.copy(albumIndex = 1), ByteArray(2_000) { 1 }, "", null, null)
+        astrid.repo.sendMedia(id, photo.copy(albumIndex = 2), ByteArray(2_000) { 1 }, "", null, null)
+        fetchAll()
+        assertEquals("[album 3] Midsommar", astrid.group(id)!!.lastMessagePreview)
+        assertTrue(bjorn.group(id)!!.lastMessagePreview!!.endsWith(": [album 3] Midsommar"))
     }
 
     @Test

@@ -24,6 +24,8 @@ interface GroupEnvironment {
     fun now(): Long
     /** What a chat list or notification says for [entity]. */
     fun preview(entity: MessageEntity): String
+    /** What the chat list and a notification say for an album's [count] photos ("📷 5 photos: caption"). */
+    fun albumPreview(count: Int, caption: String): String
     fun reactionText(emoji: String, original: String): String
     /** What stands for a payload from a newer Sotto ("needs a newer Sotto"). */
     fun unknownPayloadNote(): String
@@ -67,6 +69,9 @@ class AndroidGroupEnvironment @Inject constructor(
     override fun now(): Long = System.currentTimeMillis()
 
     override fun preview(entity: MessageEntity): String = entity.preview(context)
+
+    override fun albumPreview(count: Int, caption: String): String =
+        com.sotto.app.domain.model.albumPreviewUiText(count, caption).resolve(context)
 
     override fun reactionText(emoji: String, original: String): String = reactionNotificationText(emoji, original).resolve(context)
 

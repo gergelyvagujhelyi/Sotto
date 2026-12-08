@@ -10,13 +10,23 @@ import com.sotto.app.data.local.entity.MessageEntity
 import kotlinx.coroutines.flow.Flow
 
 /** A received message's text and time, for its chat's notification. */
-data class UnseenText(val text: String, val timestamp: Long, val mediaKind: String? = null, val mediaName: String? = null)
+data class UnseenText(
+    val text: String, val timestamp: Long, val mediaKind: String? = null, val mediaName: String? = null,
+    /** Its album, for a photo sent in one: the notification lists the album as one line. */
+    val albumId: String? = null,
+)
+
+/** One of an album's photos, for the chat list's line: its caption and its place in the album. */
+data class AlbumPart(val id: String, val text: String, val albumIndex: Int)
 
 /** A received group message not seen yet: whose it is, and the relay's id for our copy (for a read receipt). */
 data class UnseenGroupMessage(val id: String, val senderId: String, val relayId: String?)
 
 /** A received group message for a notification: who wrote it, and what. */
-data class UnseenGroupText(val senderId: String, val text: String, val timestamp: Long, val mediaKind: String? = null, val mediaName: String? = null)
+data class UnseenGroupText(
+    val senderId: String, val text: String, val timestamp: Long, val mediaKind: String? = null, val mediaName: String? = null,
+    val albumId: String? = null,
+)
 
 @Dao
 interface MessageDao {
@@ -59,7 +69,7 @@ interface MessageDao {
      * what its notification lists.
      */
     @Query(
-        "SELECT text, timestamp, mediaKind, mediaName FROM (SELECT plaintext AS text, timestamp, mediaKind, mediaName FROM messages " +
+        "SELECT text, timestamp, mediaKind, mediaName, albumId FROM (SELECT plaintext AS text, timestamp, mediaKind, mediaName, albumId FROM messages " +
             "WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED' " +
             "ORDER BY timestamp DESC LIMIT :limit) ORDER BY timestamp ASC"
     )
@@ -77,11 +87,19 @@ interface MessageDao {
 
     /** The newest [limit] received group messages not seen yet, oldest first, with their senders. */
     @Query(
-        "SELECT senderId, plaintext AS text, timestamp, mediaKind, mediaName FROM (SELECT * FROM messages " +
+        "SELECT senderId, plaintext AS text, timestamp, mediaKind, mediaName, albumId FROM (SELECT * FROM messages " +
             "WHERE conversationId = :groupId AND isOutgoing = 0 AND state = 'DELIVERED' ORDER BY timestamp DESC LIMIT :limit) " +
             "ORDER BY timestamp ASC"
     )
     suspend fun getUnseenGroupTexts(groupId: String, limit: Int): List<UnseenGroupText>
+
+    /** The photos of [senderId]'s album [albumId] in a chat that are here and not unsent, in the album's order. */
+    @Query(
+        "SELECT id, plaintext AS text, albumIndex FROM messages WHERE conversationId = :conversationId " +
+            "AND albumId = :albumId AND senderId = :senderId AND mediaKind = 'photo' " +
+            "AND state NOT IN ('UNSENDING', 'UNSENT') ORDER BY albumIndex ASC, timestamp ASC"
+    )
+    suspend fun getAlbumParts(conversationId: String, albumId: String, senderId: String): List<AlbumPart>
 
     /** Cheap trigger for marking a visible chat read. */
     @Query("SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED'")

@@ -611,7 +611,18 @@ fun ChatContent(
     }
     viewingPhoto?.let { id ->
         val shown = messages.firstOrNull { it.id == id }
-        ProvideChatMedia(chatMedia) { PhotoViewer(id, shown, onDismiss = { viewingPhoto = null }) }
+        // An album's photos a swipe apart, in the order its bubble shows them.
+        val key = shown?.albumKey
+        val photos = remember(messages, key, id) {
+            key?.let { k -> messages.filter { it.albumKey == k }.inAlbumOrder() }
+                ?.takeIf { album -> album.any { it.id == id } }
+                ?: listOfNotNull(shown)
+        }
+        ProvideChatMedia(chatMedia) {
+            androidx.compose.runtime.key(key ?: id) {
+                PhotoViewer(photos, id, onShown = { viewingPhoto = it }, onDismiss = { viewingPhoto = null })
+            }
+        }
     }
 
     // Voice messages: hold the mic to record (see MicButton).
@@ -1435,10 +1446,7 @@ internal fun buildChatRows(messages: List<Message>, showEncryptionNotice: Boolea
     // id (a faulty or hostile sender) are rows of their own.
     val position = messages.withIndex().associate { (i, m) -> m.id to i }
     val albums = messages.filter { it.albumKey != null }.groupBy { it.albumKey!! }
-        .mapValues { (_, photos) ->
-            photos.sortedWith(compareBy<Message>({ it.media?.albumIndex ?: 0 }, { it.timestamp }))
-                .take(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM)
-        }
+        .mapValues { (_, photos) -> photos.inAlbumOrder() }
     val albumOf = albums.flatMap { (key, photos) -> photos.map { it.id to key } }.toMap()
     val albumLast = albums.mapValues { (_, photos) -> photos.maxBy { position.getValue(it.id) }.id }
     for (message in messages) {
@@ -1470,6 +1478,11 @@ internal fun buildChatRows(messages: List<Message>, showEncryptionNotice: Boolea
     }
     return rows
 }
+
+/** An album's photos in their order in it; at most MAX_ALBUM (more under one id are rows of their own). */
+private fun List<Message>.inAlbumOrder(): List<Message> =
+    sortedWith(compareBy<Message>({ it.media?.albumIndex ?: 0 }, { it.timestamp }))
+        .take(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM)
 
 private val Message.isBubble get() = !state.isCallEvent && !state.isKeyChangeEvent && !state.isGroupEvent
 

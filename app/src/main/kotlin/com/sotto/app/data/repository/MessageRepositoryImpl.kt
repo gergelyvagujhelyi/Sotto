@@ -369,7 +369,7 @@ class MessageRepositoryImpl @Inject constructor(
                 )
             )
             messageDao.updateStateAndTimestamp(messageId, MessageState.SENT.name, response.timestamp)
-            updateConversationPreview(ready.conversationId, ready.recipientId, ready.preview(context), response.timestamp)
+            updateConversationPreview(ready.conversationId, ready.recipientId, messageDao.previewOf(ready, context), response.timestamp)
         }
     }
 
@@ -801,7 +801,7 @@ class MessageRepositoryImpl @Inject constructor(
             // A voice message or photo takes its upload's time: only the rest says the line was slow.
             if (entity.mediaKind == null) deliveryLog.sent(entity.timestamp)
 
-            updateConversationPreview(conversationId, recipientId, entity.preview(context), response.timestamp)
+            updateConversationPreview(conversationId, recipientId, messageDao.previewOf(entity, context), response.timestamp)
 
             return entity.toDomain().copy(
                 state = MessageState.SENT,
@@ -1060,7 +1060,7 @@ class MessageRepositoryImpl @Inject constructor(
             // From when the user first sent it: a message that failed and went again was that late.
             if (entity.mediaKind == null) deliveryLog.sent(entity.timestamp)
             // The message now sorts as the newest one (relay timestamp): show it in the list.
-            updateConversationPreview(entity.conversationId, entity.recipientId, entity.preview(context), response.timestamp)
+            updateConversationPreview(entity.conversationId, entity.recipientId, messageDao.previewOf(entity, context), response.timestamp)
         } catch (e: Exception) {
             messageDao.updateState(messageId, MessageState.FAILED.name)
             resend.schedule()
@@ -1607,7 +1607,7 @@ class MessageRepositoryImpl @Inject constructor(
                 }
             }
         }
-        val shownText = entity.preview(context)
+        val shownText = messageDao.previewOf(entity, context)
 
         val isActive = conversationId == activeConversationId
         updateConversationPreview(
@@ -2129,3 +2129,25 @@ internal fun MessageEntity.media(): MessageMedia? {
 /** What the chat list or a notification says for this row. */
 internal fun MessageEntity.preview(context: Context): String =
     previewUiText(MediaKind.fromWire(mediaKind), plaintext, mediaName.orEmpty()).resolve(context)
+
+/**
+ * For a photo sent in an album: how many of the album's photos are here (not unsent) and its
+ * caption, which travels on its first photo. Null for anything else, and for an album only one
+ * of whose photos is here so far (it reads as that photo).
+ */
+internal suspend fun com.sotto.app.data.local.dao.MessageDao.albumLine(entity: MessageEntity): Pair<Int, String>? {
+    val album = entity.albumId?.takeIf { entity.mediaKind == MediaKind.PHOTO.wire } ?: return null
+    val parts = getAlbumParts(entity.conversationId, album, entity.senderId).take(MediaPayload.MAX_ALBUM)
+    if (parts.size < 2) return null
+    return parts.size to parts.firstOrNull { it.text.isNotBlank() }?.text.orEmpty()
+}
+
+/**
+ * What the chat list and a notification say for [entity]: its [preview], or for a photo of an
+ * album the whole album ("📷 5 photos: caption"). Each of an album's photos writes the chat
+ * list's line as it goes out or comes in; the last of them, without the caption, used to leave
+ * it at "📷 Photo".
+ */
+internal suspend fun com.sotto.app.data.local.dao.MessageDao.previewOf(entity: MessageEntity, context: Context): String =
+    albumLine(entity)?.let { (count, caption) -> com.sotto.app.domain.model.albumPreviewUiText(count, caption).resolve(context) }
+        ?: entity.preview(context)
