@@ -123,8 +123,8 @@ android {
         manifestPlaceholders["inviteHost"] = ownerRelayHost.ifEmpty { "relay.invalid" }
         minSdk = 26
         targetSdk = 35
-        versionCode = 89
-        versionName = "0.7.47"
+        versionCode = 90
+        versionName = "0.7.48"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
