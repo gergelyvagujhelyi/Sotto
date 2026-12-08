@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **A share code you type is no longer changed by the keyboard** — The field for a share code asked the keyboard to auto-correct what is typed, as a field for ordinary writing does. A share code is 16 letters, digits, "-" and "_" that mean nothing, and a keyboard that corrects words changes them: on the test phone, "teh_" typed into the field became "the_". A changed code finds nobody, and all Sotto can say is "Couldn't add them. Check the share code and try again." The field no longer asks for corrections, and neither does the one for an invite link or a relay's address when you set Sotto up. On the test phone's keyboard the suggestions still show above the keys, but none is applied by itself.
+
 ## 0.7.48 — 2026-12-08
 
 - **Swipe through an album's photos** — Tapping a photo of an album used to open that one photo on its own; the others meant closing it and tapping the next. The viewer now holds the whole album in its order, a swipe sideways away, with "2 / 5" at the top. Zoom stays with each photo: two fingers zoom, one finger moves a zoomed photo, and a swipe moves on only while the shown photo isn't zoomed. Each photo keeps its own HD button. A photo on its own opens as before.
