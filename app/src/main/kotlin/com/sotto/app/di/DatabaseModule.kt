@@ -42,25 +42,51 @@ object DatabaseModule {
         // SQLite connection (e.g. for concurrent queries on different threads).
         // Zeroizing it causes "file is not a database" crashes on later queries.
         // The raw key material (`dbKey`) is already zeroized above.
-        return try {
-            buildDatabase(context, factory).also {
-                // Force open to detect SQLCipher errors early
-                it.openHelper.writableDatabase
-            }
-        } catch (e: Exception) {
-            if (!isUnreadableDatabase(e)) {
-                // Everything else keeps every chat on disk and stops here: a migration that
-                // failed or is missing (an update with the fix can still open the file), a
-                // full or locked disk (it will be readable again), or an error we don't
-                // recognise. Deleting the database would lose all chats for good.
-                Log.e("DatabaseModule", "Database couldn't be opened; keeping it", e)
-                throw e
-            }
-            Log.e("DatabaseModule", "Database unreadable (key mismatch or corruption), deleting and recreating", e)
-            context.deleteDatabase(DB_NAME)
-            databaseWasReset = true
-            buildDatabase(context, factory)
+        return openDatabase(
+            known = null,
+            passphrase = passphrase,
+            open = {
+                buildDatabase(context, factory).also {
+                    // Force open to detect SQLCipher errors early
+                    it.openHelper.writableDatabase
+                }
+            },
+            forget = {},
+            startOver = {
+                context.deleteDatabase(DB_NAME)
+                databaseWasReset = true
+                buildDatabase(context, factory)
+            },
+        )
+    }
+
+    /**
+     * Open the database with the [passphrase], and if that doesn't open the file,
+     * [startOver] with an empty one.
+     *
+     * Any other failure keeps every chat on disk and stops here: a migration that failed or is
+     * missing (an update with the fix can still open the file), a full or locked disk (it will
+     * be readable again), or an error we don't recognise. Deleting the database would lose all
+     * chats for good.
+     *
+     * [known], the database's key itself, isn't used yet (DatabaseModuleTest says what is wanted).
+     */
+    @Suppress("UNUSED_PARAMETER")
+    internal fun <T> openDatabase(
+        known: ByteArray?,
+        passphrase: ByteArray,
+        open: (key: ByteArray) -> T,
+        forget: () -> Unit,
+        startOver: () -> T,
+    ): T = try {
+        open(passphrase)
+    } catch (e: Exception) {
+        if (!isUnreadableDatabase(e)) {
+            Log.e("DatabaseModule", "Database couldn't be opened; keeping it", e)
+            throw e
         }
+        Log.e("DatabaseModule", "Database unreadable (key mismatch or corruption), deleting and recreating", e)
+        startOver()
     }
 
     /**
