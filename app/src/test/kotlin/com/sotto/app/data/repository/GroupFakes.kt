@@ -202,6 +202,9 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
                 it.mediaKind == "photo" && it.state !in listOf("UNSENDING", "UNSENT")
         }.sortedWith(compareBy({ it.albumIndex }, { it.timestamp })).map { AlbumPart(it.id, it.plaintext, it.albumIndex) }
 
+    override suspend fun countAlbum(conversationId: String, albumId: String, senderId: String) =
+        rows.values.count { it.conversationId == conversationId && it.albumId == albumId && it.senderId == senderId }
+
     fun inGroup(groupId: String) = rows.values.filter { it.conversationId == groupId }.sortedBy { it.timestamp }
     fun messagesIn(groupId: String) = inGroup(groupId).filter { it.state != "GROUP_EVENT" }
 }

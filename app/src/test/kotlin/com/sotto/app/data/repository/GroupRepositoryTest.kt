@@ -117,7 +117,10 @@ class GroupRepositoryTest {
             override suspend fun notifyInvitation(group: GroupEntity, inviterName: String) { invitations += group.title }
             override fun cancelNotification(groupId: String) = Unit
             override suspend fun refreshAfterUnsend(group: GroupEntity, names: Map<String, String>) { refreshed += group.title }
-            override fun unsentNote(ours: Boolean) = if (ours) "You unsent a message" else "Unsent a message"
+            override fun unsentNote(ours: Boolean, photos: Int) = when {
+                photos > 1 -> if (ours) "You unsent $photos photos" else "Unsent $photos photos"
+                else -> if (ours) "You unsent a message" else "Unsent a message"
+            }
             override fun scheduleOutbox() { outboxScheduled++ }
             override fun noteSent(createdAt: Long) { notedSent += createdAt }
         }
@@ -338,6 +341,12 @@ class GroupRepositoryTest {
         fetchAll()
         assertEquals("[album 3] Midsommar", astrid.group(id)!!.lastMessagePreview)
         assertTrue(bjorn.group(id)!!.lastMessagePreview!!.endsWith(": [album 3] Midsommar"))
+
+        // Unsent, it's one line too: as the chat shows it.
+        for (row in astrid.messageDao.messagesIn(id)) astrid.repo.unsend(row.id)
+        fetchAll()
+        assertTrue(astrid.group(id)!!.lastMessagePreview!!.endsWith("You unsent 3 photos"))
+        assertTrue(bjorn.group(id)!!.lastMessagePreview!!.endsWith(": Unsent 3 photos"))
     }
 
     @Test

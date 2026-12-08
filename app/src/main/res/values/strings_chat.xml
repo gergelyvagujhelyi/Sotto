@@ -119,6 +119,10 @@
         <item quantity="one">%1$s unsent a photo</item>
         <item quantity="other">%1$s unsent %2$d photos</item>
     </plurals>
+    <plurals name="chat_unsent_photos_preview">
+        <item quantity="one">Photo unsent</item>
+        <item quantity="other">%1$d photos unsent</item>
+    </plurals>
     <string name="chat_unsent_preview">Message unsent</string>
     <string name="chat_unsending">Unsending…</string>
     <string name="chat_quote_unsent">Unsent message</string>

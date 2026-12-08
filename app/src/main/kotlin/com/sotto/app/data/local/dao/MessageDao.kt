@@ -101,6 +101,10 @@ interface MessageDao {
     )
     suspend fun getAlbumParts(conversationId: String, albumId: String, senderId: String): List<AlbumPart>
 
+    /** How many photos [senderId]'s album [albumId] has in a chat, unsent ones too (they keep their album). */
+    @Query("SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId AND albumId = :albumId AND senderId = :senderId")
+    suspend fun countAlbum(conversationId: String, albumId: String, senderId: String): Int
+
     /** Cheap trigger for marking a visible chat read. */
     @Query("SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED'")
     fun observeUnseenIncomingCount(conversationId: String): Flow<Int>

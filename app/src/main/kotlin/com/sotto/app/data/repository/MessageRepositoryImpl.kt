@@ -912,11 +912,19 @@ class MessageRepositoryImpl @Inject constructor(
         return waiting
     }
 
-    /** The chat list shows "You unsent a message" when [row] was its latest message. */
+    /**
+     * The chat list shows "You unsent a message" when [row] was its latest message; for a photo
+     * of an album, the album, as the chat shows it ("You unsent 3 photos").
+     */
     private suspend fun notePreviewUnsent(row: MessageEntity) {
         val conversation = conversationDao.getByIdOnce(row.conversationId) ?: return
         if (conversation.lastMessageTimestamp != row.timestamp) return
-        val text = context.getString(if (row.isOutgoing) R.string.chat_unsent_by_you else R.string.chat_unsent_preview)
+        val photos = messageDao.unsentAlbumSize(row)
+        val text = when {
+            photos > 1 && row.isOutgoing -> UiText.plural(R.plurals.chat_unsent_photos_by_you, photos).resolve(context)
+            photos > 1 -> UiText.plural(R.plurals.chat_unsent_photos_preview, photos).resolve(context)
+            else -> context.getString(if (row.isOutgoing) R.string.chat_unsent_by_you else R.string.chat_unsent_preview)
+        }
         conversationDao.updatePreview(row.conversationId, text, row.timestamp, 0)
     }
 
@@ -2141,6 +2149,10 @@ internal suspend fun com.sotto.app.data.local.dao.MessageDao.albumLine(entity: M
     if (parts.size < 2) return null
     return parts.size to parts.firstOrNull { it.text.isNotBlank() }?.text.orEmpty()
 }
+
+/** How many photos the album of an unsent [row] had (unsent ones keep their album); 1 for anything else. */
+internal suspend fun com.sotto.app.data.local.dao.MessageDao.unsentAlbumSize(row: MessageEntity): Int =
+    row.albumId?.let { countAlbum(row.conversationId, it, row.senderId) }?.coerceIn(1, MediaPayload.MAX_ALBUM) ?: 1
 
 /**
  * What the chat list and a notification say for [entity]: its [preview], or for a photo of an

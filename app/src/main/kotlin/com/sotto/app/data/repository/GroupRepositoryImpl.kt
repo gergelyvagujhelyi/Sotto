@@ -1445,7 +1445,7 @@ class GroupRepositoryImpl @Inject constructor(
     private suspend fun notePreviewUnsent(groupId: String, row: MessageEntity, senderName: String) {
         val group = groupDao.get(groupId) ?: return
         if (group.lastMessageTimestamp != row.timestamp) return
-        val text = env.unsentNote(row.isOutgoing)
+        val text = env.unsentNote(row.isOutgoing, messageDao.unsentAlbumSize(row))
         groupDao.updatePreview(groupId, (if (senderName.isEmpty()) text else "$senderName: $text").take(100), row.timestamp, 0)
     }
 

@@ -115,6 +115,10 @@
         <item quantity="one">%1$s visszavont egy fényképet</item>
         <item quantity="other">%1$s visszavont %2$d fényképet</item>
     </plurals>
+    <plurals name="chat_unsent_photos_preview">
+        <item quantity="one">Visszavont fénykép</item>
+        <item quantity="other">%1$d visszavont fénykép</item>
+    </plurals>
     <string name="chat_unsent_preview">Visszavont üzenet</string>
     <string name="chat_unsending">Visszavonás…</string>
     <string name="chat_quote_unsent">Visszavont üzenet</string>
