@@ -193,7 +193,7 @@ class ChatNotificationManager @Inject constructor(
             mode = settings.lockScreenPreview,
             senderName = senderName,
             unread = unread,
-            unreadCount = conversationId?.let { messageDao.countUnseenIncoming(it) } ?: 0,
+            unreadCount = conversationId?.let { messageDao.unreadCountOf(it) } ?: 0,
             latest = NotifiedMessage(messageBody, System.currentTimeMillis()),
             latestIsReaction = isReaction,
         )
@@ -285,7 +285,7 @@ class ChatNotificationManager @Inject constructor(
             mode = settings.lockScreenPreview,
             senderName = groupTitle,
             unread = lines.map { it.second },
-            unreadCount = messageDao.countUnseenIncoming(groupId),
+            unreadCount = messageDao.unreadCountOf(groupId),
             latest = NotifiedMessage(messageBody, System.currentTimeMillis()),
             latestIsReaction = isReaction,
         )

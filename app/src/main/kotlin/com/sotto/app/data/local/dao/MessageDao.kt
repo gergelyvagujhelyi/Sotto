@@ -65,18 +65,29 @@ interface MessageDao {
     suspend fun markIncomingSeen(conversationId: String, before: Long)
 
     /**
-     * The newest [limit] received messages of a conversation not seen yet, oldest first:
-     * what its notification lists.
+     * The newest received messages of a conversation that the user hasn't read, oldest first:
+     * what its notification lists. As many as the chat list counts as unread, and no more than
+     * [limit]. Not every 'DELIVERED' one: a message read while its read receipt couldn't go out
+     * (no connection) stays 'DELIVERED' until it can (ReceiptManager), and the notification
+     * for the next message listed those again.
      */
     @Query(
         "SELECT text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM messages " +
             "WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED' " +
-            "ORDER BY timestamp DESC LIMIT :limit) ORDER BY timestamp ASC"
+            "ORDER BY timestamp DESC " +
+            "LIMIT MIN(:limit, COALESCE((SELECT unreadCount FROM conversations WHERE id = :conversationId), 0))) ORDER BY timestamp ASC"
     )
     suspend fun getUnseenIncomingTexts(conversationId: String, limit: Int): List<UnseenText>
 
     @Query("SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED'")
     suspend fun countUnseenIncoming(conversationId: String): Int
+
+    /** How many messages the chat list counts as unread for a conversation or a group: what its notification says too. */
+    @Query(
+        "SELECT COALESCE((SELECT unreadCount FROM conversations WHERE id = :id), " +
+            "(SELECT unreadCount FROM groups WHERE id = :id), 0)"
+    )
+    suspend fun unreadCountOf(id: String): Int
 
     /** A group's received messages not seen yet since [since], oldest first. */
     @Query(
@@ -85,10 +96,14 @@ interface MessageDao {
     )
     suspend fun getRecentUnseenGroupMessages(groupId: String, since: Long, limit: Int): List<UnseenGroupMessage>
 
-    /** The newest [limit] received group messages not seen yet, oldest first, with their senders. */
+    /**
+     * The newest received group messages that the user hasn't read, oldest first, with their
+     * senders: as many as the group counts as unread, and no more than [limit] ([getUnseenIncomingTexts]).
+     */
     @Query(
         "SELECT senderId, plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT * FROM messages " +
-            "WHERE conversationId = :groupId AND isOutgoing = 0 AND state = 'DELIVERED' ORDER BY timestamp DESC LIMIT :limit) " +
+            "WHERE conversationId = :groupId AND isOutgoing = 0 AND state = 'DELIVERED' ORDER BY timestamp DESC " +
+            "LIMIT MIN(:limit, COALESCE((SELECT unreadCount FROM groups WHERE id = :groupId), 0))) " +
             "ORDER BY timestamp ASC"
     )
     suspend fun getUnseenGroupTexts(groupId: String, limit: Int): List<UnseenGroupText>

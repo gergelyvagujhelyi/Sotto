@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **A notification no longer lists messages you already read** — With read receipts on, Sotto marks a message as seen once the receipt that says so has gone out. A message read without a connection therefore stays "not seen" until the chat is opened again with one, and a notification listed every message not seen yet: on the test phone, after two messages were read offline, the notification for the next one listed all three and counted three. It now lists as many of the newest messages as the chat list counts as unread, and says that number. Groups get the same change; that part was not tried on the phone.
+
 ## 0.7.48 — 2026-12-08
 
 - **Swipe through an album's photos** — Tapping a photo of an album used to open that one photo on its own; the others meant closing it and tapping the next. The viewer now holds the whole album in its order, a swipe sideways away, with "2 / 5" at the top. Zoom stays with each photo: two fingers zoom, one finger moves a zoomed photo, and a swipe moves on only while the shown photo isn't zoomed. Each photo keeps its own HD button. A photo on its own opens as before.
