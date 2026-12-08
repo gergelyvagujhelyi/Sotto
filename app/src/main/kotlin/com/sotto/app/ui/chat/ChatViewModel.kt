@@ -385,10 +385,13 @@ class ChatViewModel @Inject constructor(
     }
 
     /**
-     * Shrinks the photo at [uri] and sends it with [caption] (from the photo preview, which
-     * starts out with the composer's text); [hd] also sends its full-size copy.
+     * Shrinks the photos at [uris] and sends them, in order, each as its own photo message;
+     * two or more share an album id, so the chat shows them as one album. [caption] (from the
+     * photo preview, which starts out with the composer's text) goes with the first; [hd]
+     * also sends each one's full-size copy.
      */
-    fun sendPhoto(uri: android.net.Uri, hd: Boolean = false, caption: String = "") {
+    fun sendPhotos(uris: List<android.net.Uri>, hd: Boolean = false, caption: String = "") {
+        if (uris.isEmpty()) return
         mediaRefusal()?.let {
             _sendError.value = it
             return
@@ -399,45 +402,87 @@ class ChatViewModel @Inject constructor(
             _sendError.value = UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH)
             return
         }
-        viewModelScope.launch {
-            val photo = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                runCatching { com.sotto.app.media.PhotoShrinker.shrink(appContext, uri) }.getOrNull()
-            }
-            if (photo == null) {
-                _sendError.value = UiText.res(R.string.chat_error_photo_unreadable)
-                return@launch
-            }
-            // HD: also a full-size copy, through the relay's store. Not for a picture that's
-            // no bigger than the normal one anyway.
-            val made = if (hd) {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    runCatching {
-                        com.sotto.app.media.PhotoShrinker.shrink(
-                            appContext, uri,
-                            maxBytes = com.sotto.app.domain.model.MediaPayload.HD_MAX_BYTES.toInt(),
-                            maxSide = com.sotto.app.media.PhotoShrinker.HD_SIDE,
-                            qualities = com.sotto.app.media.PhotoShrinker.HD_QUALITIES,
-                        )
-                    }.getOrNull()
+        val picked = uris.take(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM)
+        val album = if (picked.size > 1) com.sotto.app.domain.model.MediaPayload.newAlbumId() else null
+        // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
+        album?.let(AlbumSends::start)
+        viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
+            var held = emptyList<android.net.Uri>()
+            try {
+                // Each photo's place in the album, counting those in the chat: the caption and the
+                // reply go with the one at 0. A failed photo that was stored stays as failed (and
+                // goes again by itself), caption and all; one that wasn't leaves its place to the next.
+                var index = 0
+                // Said once all are handed over: each send clears the last error.
+                var problem: UiText? = null
+                held = com.sotto.app.media.PhotoShrinker.holdPicked(appContext, picked)
+                for (uri in held) {
+                    // One at a time: a photo is read, shrunk and handed over before the next is read.
+                    val photo = com.sotto.app.media.PhotoShrinker.prepare(appContext, uri, hd)
+                    if (photo == null) {
+                        problem = UiText.res(R.string.chat_error_photo_unreadable)
+                        continue
+                    }
+                    // The user asked for HD, so they hear it didn't happen.
+                    // Not over a photo that was dropped or not sent: that matters more.
+                    if (photo.hdFailed && problem == null) problem = UiText.res(R.string.chat_error_hd_failed)
+                    val first = index == 0
+                    val sent = sendMediaNow(
+                        com.sotto.app.domain.model.MessageMedia(
+                            com.sotto.app.domain.model.MediaKind.PHOTO, "image/jpeg",
+                            width = photo.normal.width, height = photo.normal.height, album = album, albumIndex = index,
+                        ),
+                        photo.normal.bytes,
+                        caption = if (first) caption else "",
+                        replyTo = if (first) replyTo else null,
+                        hdBytes = photo.full?.bytes,
+                    )
+                    if (sent || album == null || isStored(album, index)) index++
+                    if (!sent) {
+                        problem = _sendError.value ?: problem
+                        // Blocked, keys changed...: the rest wouldn't go either (sendMediaNow said why).
+                        if (whyNotSendable() != null) break
+                        continue
+                    }
+                    // The composer's text went with it as the caption (the preview started with it).
+                    if (first && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
                 }
-            } else {
-                null
+                if (problem != null && _sendError.value == null) _sendError.value = problem
+            } finally {
+                com.sotto.app.media.PhotoShrinker.releasePicked(appContext, held)
+                album?.let(AlbumSends::end)
             }
-            if (hd && made == null) {
-                // Out of memory, say: the user asked for HD, so they hear it didn't happen.
-                _sendError.value = UiText.res(R.string.chat_error_hd_failed)
-            }
-            val full = made?.takeIf { maxOf(it.width, it.height) > maxOf(photo.width, photo.height) }
-            val sent = sendMediaNow(
-                com.sotto.app.domain.model.MessageMedia(
-                    com.sotto.app.domain.model.MediaKind.PHOTO, "image/jpeg", width = photo.width, height = photo.height,
-                ),
-                photo.bytes, caption = caption, replyTo = replyTo, hdBytes = full?.bytes,
-            )
-            // The composer's text went with it as the caption (the preview started with it).
-            if (sent && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
         }
     }
+
+    /**
+     * Unsends an album's [messages], all of them even if the user leaves the chat; meanwhile
+     * the album counts as in flight, so it isn't offered for unsending a second time.
+     */
+    fun unsendAll(messages: List<Message>) {
+        val unsendable = messages.filter { it.canUnsend }
+        if (unsendable.isEmpty()) return
+        val album = unsendable.first().media?.album
+        album?.let(AlbumSends::start)
+        viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
+            try {
+                for (message in unsendable) {
+                    try {
+                        messageRepository.unsend(message.id)
+                    } catch (e: Exception) {
+                        _sendError.value = UiText.res(R.string.chat_error_unsend)
+                    }
+                }
+            } finally {
+                album?.let(AlbumSends::end)
+            }
+        }
+    }
+
+    /** Whether our photo [index] of [album] is in the chat (stored, even if its send failed). */
+    private suspend fun isStored(album: String, index: Int): Boolean =
+        messageRepository.getMessages(conversationId).first()
+            .any { it.isOutgoing && it.media?.album == album && it.media.albumIndex == index }
 
     private suspend fun sendMediaNow(
         media: com.sotto.app.domain.model.MessageMedia,

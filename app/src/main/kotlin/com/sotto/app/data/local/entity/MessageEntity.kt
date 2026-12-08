@@ -52,6 +52,10 @@ data class MessageEntity(
     val hdKey: ByteArray? = null,
     /** A file's preview (a few KB of JPEG), kept in the (encrypted) database. */
     val thumbnail: ByteArray? = null,
+    /** Photos sent together share this id (MessageMedia.album), and each has its place in it; null and 0 otherwise. */
+    val albumId: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val albumIndex: Int = 0,
     /**
      * The group this message belongs to (ADR-32), or null for a one-to-one message. A group
      * message's [conversationId] is the group's id too; our own has an empty [recipientId]
