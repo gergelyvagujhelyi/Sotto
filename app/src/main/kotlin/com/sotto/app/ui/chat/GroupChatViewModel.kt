@@ -203,43 +203,38 @@ class GroupChatViewModel @Inject constructor(
         }
     }
 
-    fun sendPhoto(uri: android.net.Uri, hd: Boolean = false, caption: String = "") {
-        if (!canSend()) return
+    /** Sends the photos at [uris] as one album; see ChatViewModel.sendPhotos. */
+    fun sendPhotos(uris: List<android.net.Uri>, hd: Boolean = false, caption: String = "") {
+        if (uris.isEmpty() || !canSend()) return
         val replyTo = replyingTo.value
         val composer = draft.trim()
         if (caption.length > SendMessageUseCase.MAX_MESSAGE_LENGTH) {
             _error.value = UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH)
             return
         }
+        val picked = uris.take(MediaPayload.MAX_ALBUM)
+        val album = if (picked.size > 1) MediaPayload.newAlbumId() else null
         viewModelScope.launch {
-            val photo = withContext(Dispatchers.Default) {
-                runCatching { com.sotto.app.media.PhotoShrinker.shrink(appContext, uri) }.getOrNull()
-            }
-            if (photo == null) {
-                _error.value = UiText.res(R.string.chat_error_photo_unreadable)
-                return@launch
-            }
-            val made = if (hd) {
-                withContext(Dispatchers.Default) {
-                    runCatching {
-                        com.sotto.app.media.PhotoShrinker.shrink(
-                            appContext, uri,
-                            maxBytes = MediaPayload.HD_MAX_BYTES.toInt(),
-                            maxSide = com.sotto.app.media.PhotoShrinker.HD_SIDE,
-                            qualities = com.sotto.app.media.PhotoShrinker.HD_QUALITIES,
-                        )
-                    }.getOrNull()
+            var first = true
+            for (uri in picked) {
+                val photo = com.sotto.app.media.PhotoShrinker.prepare(appContext, uri, hd)
+                if (photo == null) {
+                    _error.value = UiText.res(R.string.chat_error_photo_unreadable)
+                    continue
                 }
-            } else {
-                null
+                if (photo.hdFailed) _error.value = UiText.res(R.string.chat_error_hd_failed)
+                val sent = sendMediaNow(
+                    MessageMedia(MediaKind.PHOTO, "image/jpeg", width = photo.normal.width, height = photo.normal.height, album = album),
+                    photo.normal.bytes,
+                    if (first) caption else "",
+                    if (first) replyTo else null,
+                    photo.full?.bytes,
+                )
+                if (first && sent && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
+                first = false
+                // Left the group meanwhile, say: the rest wouldn't go either.
+                if (group.value?.status?.canSend != true) return@launch
             }
-            if (hd && made == null) _error.value = UiText.res(R.string.chat_error_hd_failed)
-            val full = made?.takeIf { maxOf(it.width, it.height) > maxOf(photo.width, photo.height) }
-            val sent = sendMediaNow(
-                MessageMedia(MediaKind.PHOTO, "image/jpeg", width = photo.width, height = photo.height),
-                photo.bytes, caption, replyTo, full?.bytes,
-            )
-            if (sent && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
         }
     }
 

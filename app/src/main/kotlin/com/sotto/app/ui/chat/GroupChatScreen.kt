@@ -160,7 +160,7 @@ fun GroupChatScreen(
         onReact = viewModel::react,
         onUnsend = viewModel::unsend,
         onSendVoice = viewModel::sendVoice,
-        onSendPhoto = { uri, hd, caption -> viewModel.sendPhoto(uri, hd, caption) },
+        onSendPhotos = { uris, hd, caption -> viewModel.sendPhotos(uris, hd, caption) },
         loadHd = viewModel::loadHd,
         onSendFile = viewModel::sendFile,
         checkMediaAllowed = { status == GroupStatus.ACTIVE },

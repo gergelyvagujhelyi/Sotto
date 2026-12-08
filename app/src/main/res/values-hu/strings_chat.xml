@@ -97,10 +97,22 @@
     <string name="chat_unsend">Visszavonás</string>
     <string name="chat_copied">Üzenet kimásolva</string>
     <string name="chat_unsend_title">Visszavonod ezt az üzenetet?</string>
+    <plurals name="chat_unsend_album_title">
+        <item quantity="one">Visszavonod ezt a fényképet?</item>
+        <item quantity="other">Visszavonod ezt a %1$d fényképet?</item>
+    </plurals>
     <string name="chat_unsend_body">Eltűnik a te telefonodról és %1$s telefonjáról is. Lehet, hogy már látta vagy elmentette.</string>
     <string name="chat_unsend_body_group">Eltűnik a csoport minden tagjának telefonjáról. Lehet, hogy néhányan már látták vagy elmentették.</string>
     <string name="chat_unsent_by_you">Visszavontál egy üzenetet</string>
     <string name="chat_unsent_by_them">%1$s visszavont egy üzenetet</string>
+    <plurals name="chat_unsent_photos_by_you">
+        <item quantity="one">Visszavontál egy fényképet</item>
+        <item quantity="other">Visszavontál %1$d fényképet</item>
+    </plurals>
+    <plurals name="chat_unsent_photos_by_them">
+        <item quantity="one">%1$s visszavont egy fényképet</item>
+        <item quantity="other">%1$s visszavont %2$d fényképet</item>
+    </plurals>
     <string name="chat_unsent_preview">Visszavont üzenet</string>
     <string name="chat_unsending">Visszavonás…</string>
     <string name="chat_quote_unsent">Visszavont üzenet</string>
@@ -162,8 +174,9 @@
     <string name="chat_hd_gone">A HD-másolat már nem érhető el</string>
     <string name="chat_photo_to_send">Küldendő fénykép</string>
     <string name="chat_photo_caption_hint">Képaláírás hozzáadása</string>
-    <string name="chat_photo_send">Fénykép küldése</string>
     <string name="chat_photo_dont_send">Ne küldd el</string>
+    <string name="chat_photo_remove">Fénykép kivétele</string>
+    <string name="chat_photo_number">%1$d. fénykép (%2$d közül)</string>
     <string name="chat_photo_send_hd">Küldés HD-ben</string>
     <string name="chat_photo_send_standard">Küldés normál minőségben</string>
     <string name="chat_photo_hd_on">HD be</string>
@@ -203,6 +216,18 @@
     <plurals name="chat_error_caption_too_long">
         <item quantity="one">A képaláírás túl hosszú (legfeljebb %1$d karakter).</item>
         <item quantity="other">A képaláírás túl hosszú (legfeljebb %1$d karakter).</item>
+    </plurals>
+    <plurals name="chat_photos_send">
+        <item quantity="one">Fénykép küldése</item>
+        <item quantity="other">%1$d fénykép küldése</item>
+    </plurals>
+    <plurals name="chat_photos_limit">
+        <item quantity="one">Egyszerre legfeljebb %1$d fényképet küldhetsz: az első maradt.</item>
+        <item quantity="other">Egyszerre legfeljebb %1$d fényképet küldhetsz: az első %1$d maradt.</item>
+    </plurals>
+    <plurals name="chat_album">
+        <item quantity="one">Album, %1$d fénykép</item>
+        <item quantity="other">Album, %1$d fénykép</item>
     </plurals>
     <plurals name="chat_error_message_too_long">
         <item quantity="one">Az üzenet túl hosszú (legfeljebb %1$d karakter).</item>

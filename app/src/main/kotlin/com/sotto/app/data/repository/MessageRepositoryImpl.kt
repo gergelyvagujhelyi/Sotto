@@ -751,6 +751,7 @@ class MessageRepositoryImpl @Inject constructor(
             hdKey = hdKey,
             thumbnail = file?.thumbnail,
             mediaDurationMs = media?.durationMs ?: file?.durationMs ?: 0,
+            albumId = media?.album?.takeIf { media.kind == MediaKind.PHOTO },
         )
         try {
             messageDao.insert(entity)
@@ -1589,6 +1590,7 @@ class MessageRepositoryImpl @Inject constructor(
             attachmentId = file?.id?.ifEmpty { null } ?: media?.hd?.id,
             hdKey = media?.hd?.key,
             thumbnail = file?.thumbnail,
+            albumId = media?.media?.album,
         )
         messageDao.insert(entity)
         receivedIds.add(dto.messageId)
@@ -2105,6 +2107,7 @@ private fun MessageEntity.toDomain(): Message {
         myReaction = myReaction,
         theirReaction = theirReaction,
         media = media(),
+        album = albumId,
     )
 }
 
@@ -2116,6 +2119,7 @@ internal fun MessageEntity.media(): MessageMedia? {
         name = mediaName.orEmpty(), size = mediaSize, fileState = com.sotto.app.domain.model.FileState.fromWire(mediaState),
         hd = hdKey != null,
         thumbnail = thumbnail,
+        album = albumId,
     )
 }
 

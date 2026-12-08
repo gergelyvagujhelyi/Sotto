@@ -19,6 +19,11 @@ data class Message(
     val theirReaction: String? = null,
     /** A voice message or photo carried by it; [plaintext] is then its caption (often empty). */
     val media: MessageMedia? = null,
+    /**
+     * The album this photo was sent in (MessageMedia.album), kept after it's unsent so the
+     * chat can say "unsent 5 photos" once instead of five times.
+     */
+    val album: String? = null,
 ) {
     /** What a chat list, notification or quote says for it: the text, or the media's kind and caption. */
     val preview: UiText get() = previewUiText(media?.kind, plaintext, media?.name.orEmpty())

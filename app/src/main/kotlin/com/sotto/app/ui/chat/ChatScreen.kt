@@ -389,7 +389,7 @@ fun ChatScreen(
         onReact = viewModel::react,
         onUnsend = viewModel::unsend,
         onSendVoice = { recording -> gated(onCancel = { recording.file.delete() }) { viewModel.sendVoice(recording) } },
-        onSendPhoto = { uri, hd, caption -> gated { viewModel.sendPhoto(uri, hd, caption) } },
+        onSendPhotos = { uris, hd, caption -> gated { viewModel.sendPhotos(uris, hd, caption) } },
         loadHd = viewModel::loadHd,
         onSendFile = { uri -> gated { viewModel.sendFile(uri) } },
         checkMediaAllowed = viewModel::checkMediaAllowed,
@@ -568,7 +568,7 @@ fun ChatContent(
     onUnsend: (Message) -> Unit = {},
     /** Send a recorded voice message, or the photo picked. */
     onSendVoice: (com.sotto.app.media.VoiceRecording) -> Unit = {},
-    onSendPhoto: (android.net.Uri, Boolean, String) -> Unit = { _, _, _ -> },
+    onSendPhotos: (List<android.net.Uri>, Boolean, String) -> Unit = { _, _, _ -> },
     loadHd: suspend (String) -> ByteArray? = { null },
     onSendFile: (android.net.Uri) -> Unit = {},
     /** Voice, photos and files only once the contact accepted; false (with a note shown) before. */
@@ -675,12 +675,26 @@ fun ChatContent(
             voicePlayer.stop()
         }
     }
-    // A picked photo waits in a preview with its caption and the HD switch; the switch
-    // remembers its last setting.
-    var pickedPhoto by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
+    // Picked photos (up to MAX_ALBUM) wait in a preview with their caption and the HD switch;
+    // the switch remembers its last setting.
+    var pickedPhotos by rememberSaveable(stateSaver = UriListSaver) { mutableStateOf(emptyList<android.net.Uri>()) }
     var lastHd by rememberSaveable { mutableStateOf(false) }
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) pickedPhoto = uri
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM),
+    ) { uris ->
+        // Older phones' pickers don't enforce the limit: the first ones are kept, and the user hears it.
+        if (uris.size > com.sotto.app.domain.model.MediaPayload.MAX_ALBUM) {
+            Toast.makeText(
+                context,
+                context.resources.getQuantityString(
+                    R.plurals.chat_photos_limit,
+                    com.sotto.app.domain.model.MediaPayload.MAX_ALBUM,
+                    com.sotto.app.domain.model.MediaPayload.MAX_ALBUM,
+                ),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+        if (uris.isNotEmpty()) pickedPhotos = uris.take(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM)
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onSendFile(uri)
@@ -695,6 +709,11 @@ fun ChatContent(
     var unsendFor by rememberSaveable { mutableStateOf<String?>(null) }
     unsendFor?.let { id ->
         val target = messages.firstOrNull { it.id == id }?.takeIf { it.canUnsend && group?.canSend != false }
+        // An album's bubble unsends every photo sent with it.
+        val album = target?.albumId
+        val targets = if (target == null || album == null) listOfNotNull(target) else {
+            messages.filter { it.albumId == album && it.senderId == target.senderId && it.canUnsend }
+        }
         if (target == null) {
             // Gone, or no longer unsendable (it was unsent, or is being sent again). Not before the
             // history is in: after a restart the list starts empty, and the question should stay.
@@ -702,9 +721,10 @@ fun ChatContent(
         } else {
             UnsendDialog(
                 name = if (group != null) null else quoteName,
+                photos = if (album != null) targets.size else 0,
                 onConfirm = {
                     unsendFor = null
-                    onUnsend(target)
+                    targets.forEach(onUnsend)
                 },
                 onDismiss = { unsendFor = null },
             )
@@ -870,7 +890,7 @@ fun ChatContent(
                                     onReact = onReact,
                                     onUnsend = { unsendFor = it.id },
                                     onQuoteClick = { targetId ->
-                                        val index = newestFirst.indexOfFirst { it.key == "m:$targetId" }
+                                        val index = newestFirst.indexOfFirst { (it as? ChatRow.Entry)?.holds(targetId) == true }
                                         if (index < 0) {
                                             scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.chat_quote_not_here)) }
                                         } else {
@@ -878,7 +898,7 @@ fun ChatContent(
                                             highlighted = targetId
                                         }
                                     },
-                                    highlighted = id != null && id == highlighted,
+                                    highlighted = (row as? ChatRow.Entry)?.holds(highlighted) == true,
                                     modifier = Modifier.animateItem(),
                                 )
                             }
@@ -1009,9 +1029,11 @@ fun ChatContent(
                         recordLevel = recordLevel,
                         recordSlide = recordSlide,
                         onAttach = {
-                            if (checkMediaAllowed()) photoPicker.launch(
-                                androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
+                            if (checkMediaAllowed()) {
+                                photoPicker.launch(
+                                    androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            }
                         },
                         onAttachFile = { if (checkMediaAllowed()) filePicker.launch(arrayOf("*/*")) },
                         onRecordPress = startRecording,
@@ -1035,17 +1057,19 @@ fun ChatContent(
             }
         }
         // Over everything, the chat's top bar included.
-        pickedPhoto?.let { uri ->
+        if (pickedPhotos.isNotEmpty()) {
             PhotoSendScreen(
-                uri = uri,
+                uris = pickedPhotos,
                 initialCaption = composerText.trim(),
                 initialHd = lastHd,
+                onRemove = { uri -> pickedPhotos = pickedPhotos - uri },
                 onSend = { caption, hd ->
-                    pickedPhoto = null
+                    val uris = pickedPhotos
+                    pickedPhotos = emptyList()
                     lastHd = hd
-                    onSendPhoto(uri, hd, caption)
+                    onSendPhotos(uris, hd, caption)
                 },
-                onDismiss = { pickedPhoto = null },
+                onDismiss = { pickedPhotos = emptyList() },
             )
         }
     }
@@ -1247,11 +1271,19 @@ internal fun DeleteChatDialog(name: String?, onConfirm: () -> Unit, onDismiss: (
 
 /** Asks before unsending our message (ADR-36): from [name]'s phone too, or (null) every member's in a group. */
 @Composable
-internal fun UnsendDialog(name: String?, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+internal fun UnsendDialog(name: String?, onConfirm: () -> Unit, onDismiss: () -> Unit, photos: Int = 0) {
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-        title = { Text(stringResource(R.string.chat_unsend_title)) },
+        title = {
+            Text(
+                if (photos > 0) {
+                    androidx.compose.ui.res.pluralStringResource(R.plurals.chat_unsend_album_title, photos, photos)
+                } else {
+                    stringResource(R.string.chat_unsend_title)
+                },
+            )
+        },
         text = {
             Text(
                 if (name != null) stringResource(R.string.chat_unsend_body, name) else stringResource(R.string.chat_unsend_body_group),
@@ -1333,13 +1365,21 @@ private sealed interface ChatRow {
         override val contentType get() = "day"
     }
 
-    /** [time] is formatted only when the row is shown, not for the whole history. */
+    /**
+     * [time] is formatted only when the row is shown, not for the whole history. [album]: the
+     * photos sent together with [message] (the first), it included, shown as one bubble;
+     * empty for anything else.
+     */
     data class Entry(
         val message: Message,
         val time: LocalTime,
         val groupedWithPrevious: Boolean,
+        val album: List<Message> = emptyList(),
     ) : ChatRow {
         override val key get() = "m:${message.id}"
+
+        /** Whether this row shows the message [id]: its own, or one of its album's photos. */
+        fun holds(id: String?): Boolean = id != null && (message.id == id || album.any { it.id == id })
         override val contentType
             get() = when {
                 message.state.isKeyChangeEvent -> "key"
@@ -1364,6 +1404,14 @@ private fun buildChatRows(messages: List<Message>, showEncryptionNotice: Boolean
     for (message in messages) {
         val local = message.timestamp.toLocalDateTime(tz)
         val sameDay = local.date == previousDate
+        // A photo of the album the last row shows joins it (it has no caption of its own:
+        // the album's caption is its first photo's).
+        val last = rows.lastOrNull() as? ChatRow.Entry
+        if (sameDay && last != null && message.plaintext.isBlank() && joinsAlbum(last.message, message)) {
+            rows[rows.size - 1] = last.copy(album = last.album.ifEmpty { listOf(last.message) } + message)
+            previous = message
+            continue
+        }
         if (!sameDay) {
             rows += ChatRow.DayHeader(dayLabel(local.date, today, dates), key = "d:${local.date}")
         }
@@ -1385,6 +1433,45 @@ private fun buildChatRows(messages: List<Message>, showEncryptionNotice: Boolean
 }
 
 private val Message.isBubble get() = !state.isCallEvent && !state.isKeyChangeEvent && !state.isGroupEvent
+
+/** A photo that's part of an album and still shows as one (not unsent). */
+private val Message.albumId: String?
+    get() = media?.takeIf { it.kind == MediaKind.PHOTO && !state.isUnsent }?.album
+
+/** The album a photo was sent in, also once it's unsent (then it's one "unsent N photos" row). */
+private val Message.rowAlbum: String?
+    get() = if (state.isUnsent) album else albumId
+
+/**
+ * Whether [next] belongs in the album [lead] starts: same album, same sender, and both shown
+ * as photos or both unsent.
+ */
+private fun joinsAlbum(lead: Message, next: Message): Boolean {
+    val album = lead.rowAlbum ?: return false
+    return next.rowAlbum == album && next.state.isUnsent == lead.state.isUnsent &&
+        next.senderId == lead.senderId && next.isOutgoing == lead.isOutgoing
+}
+
+/**
+ * Which of an album's photos its bubble's ticks follow: the one furthest behind (failed,
+ * then still sending, then sent, delivered, seen), so the bubble never claims more than all
+ * of them reached.
+ */
+private fun behindmost(photos: List<Message>): Message = photos.maxBy {
+    when (it.shownState) {
+        MessageState.FAILED -> 4
+        MessageState.SENDING -> 3
+        MessageState.SENT -> 2
+        MessageState.DELIVERED -> 1
+        else -> 0
+    }
+}
+
+/** Saves the picked photos over a rotation or a restart (as their addresses). */
+private val UriListSaver = androidx.compose.runtime.saveable.listSaver<List<android.net.Uri>, String>(
+    save = { list -> list.map { it.toString() } },
+    restore = { list -> list.map(android.net.Uri::parse) },
+)
 
 @Composable
 private fun ChatRowItem(
@@ -1461,21 +1548,25 @@ private fun ChatRowItem(
                     pickingMore = false
                 }
                 val groupReactions = group?.reactions?.get(message.id).orEmpty()
+                // An album's bubble: the reactions, reply and copy are its first photo's (the
+                // one with the caption); the ticks and the retry follow the photo furthest behind.
+                val photos = row.album
+                val status = if (photos.isEmpty()) message else behindmost(photos)
                 // Failed, but it goes again by itself once there's a connection: shown as waiting, by
                 // the same rules the resend goes by (AutoResend; in a group, the outbox's own count).
                 // Not a file that couldn't follow its message (shownState): that's a tap.
-                val waiting = message.isOutgoing && message.state == MessageState.FAILED && if (group != null) {
-                    (group.progress[message.id]?.retrying ?: 0) > 0
+                val waiting = status.isOutgoing && status.state == MessageState.FAILED && if (group != null) {
+                    (group.progress[status.id]?.retrying ?: 0) > 0
                 } else {
                     com.sotto.app.data.repository.AutoResend.oneToOneDue(
-                        writtenAt = message.timestamp.toEpochMilliseconds(),
+                        writtenAt = status.timestamp.toEpochMilliseconds(),
                         now = now,
                         blocked = contactBlocked,
-                        storeBacked = message.media?.let { it.kind == MediaKind.FILE || (it.kind == MediaKind.PHOTO && it.hd) } == true,
+                        storeBacked = status.media?.let { it.kind == MediaKind.FILE || (it.kind == MediaKind.PHOTO && it.hd) } == true,
                     )
                 }
                 // A group message partway delivered or read shows how far ("1/2").
-                val ticks = if (group != null && message.isOutgoing) groupTicks(message.shownState, group.progress[message.id]) else message.shownState to null
+                val ticks = if (group != null && status.isOutgoing) groupTicks(status.shownState, group.progress[status.id]) else status.shownState to null
                 val myReaction = if (group != null) groupReactions.firstOrNull { it.isMine }?.emoji else message.myReaction
                 SwipeToReply(
                     enabled = message.canReply,
@@ -1500,13 +1591,22 @@ private fun ChatRowItem(
                         text = when {
                             message.state == MessageState.REJECTED -> stringResource(R.string.chat_message_rejected)
                             message.state == MessageState.DECRYPT_FAILED -> stringResource(R.string.chat_message_undecryptable)
+                            message.state.isUnsent && photos.isNotEmpty() && message.isOutgoing ->
+                                androidx.compose.ui.res.pluralStringResource(R.plurals.chat_unsent_photos_by_you, photos.size, photos.size)
+                            message.state.isUnsent && photos.isNotEmpty() -> androidx.compose.ui.res.pluralStringResource(
+                                R.plurals.chat_unsent_photos_by_them, photos.size, group?.nameOf(message.senderId) ?: contactName, photos.size,
+                            )
                             message.state.isUnsent && message.isOutgoing -> stringResource(R.string.chat_unsent_by_you)
                             message.state.isUnsent -> stringResource(R.string.chat_unsent_by_them, group?.nameOf(message.senderId) ?: contactName)
                             message.media != null -> message.plaintext.trim()
                             message.plaintext.isEmpty() -> "..."
                             else -> message.plaintext
                         },
-                        media = message.media?.let { { color -> BubbleMedia(message, color) } },
+                        media = if (photos.isNotEmpty() && !message.state.isUnsent) {
+                            { _ -> AlbumGrid(photos) }
+                        } else {
+                            message.media?.let { { color -> BubbleMedia(message, color) } }
+                        },
                         timestamp = time,
                         isOutgoing = message.isOutgoing,
                         state = ticks.first,
@@ -1514,8 +1614,8 @@ private fun ChatRowItem(
                         waiting = waiting,
                         // A group message some members got says so, not a blanket "not sent"; a tap on
                         // our group message opens who has it (with a retry there), so it says "details".
-                        failedNote = if (group != null && message.isOutgoing && message.state == MessageState.FAILED) {
-                            val p = group.progress[message.id]
+                        failedNote = if (group != null && status.isOutgoing && status.state == MessageState.FAILED) {
+                            val p = group.progress[status.id]
                             when {
                                 p != null && p.sent > 0 -> stringResource(
                                     if (waiting) R.string.chat_group_partly_sent_waiting else R.string.chat_group_partly_sent,
@@ -1535,9 +1635,10 @@ private fun ChatRowItem(
                         onClick = if (message.state.isUnsent) {
                             null
                         } else if (group != null && message.isOutgoing) {
-                            { group.onMessageInfo(message) }
-                        } else if (message.isOutgoing && message.shownState == MessageState.FAILED) {
-                            { onRetry(message.id) }
+                            { group.onMessageInfo(status) }
+                        } else if (status.isOutgoing && status.shownState == MessageState.FAILED) {
+                            // An album: every photo of it that didn't go.
+                            { photos.ifEmpty { listOf(message) }.filter { it.shownState == MessageState.FAILED }.forEach { onRetry(it.id) } }
                         } else {
                             null
                         },
@@ -1607,9 +1708,10 @@ private fun ChatRowItem(
                     )
                     // Who read up to here (Messenger's little circles), under our group message.
                     if (group != null && message.isOutgoing && !message.state.isUnsent) {
-                        group.readUpTo[message.id]?.let { ids ->
-                            ReadCircles(ids.map { group.nameOf(it) to it }, Modifier.align(Alignment.End))
-                        }
+                        // An album: whoever read up to any of its photos.
+                        photos.ifEmpty { listOf(message) }.flatMap { group.readUpTo[it.id].orEmpty() }.distinct()
+                            .takeIf { it.isNotEmpty() }
+                            ?.let { ids -> ReadCircles(ids.map { group.nameOf(it) to it }, Modifier.align(Alignment.End)) }
                     }
                     }
                 }

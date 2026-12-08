@@ -16,6 +16,13 @@ import kotlin.math.roundToInt
 class ShrunkPhoto(val bytes: ByteArray, val width: Int, val height: Int)
 
 /**
+ * A picked photo made ready to send: the [normal] copy that travels in the message, and with
+ * HD its [full]-size copy (null when it's no bigger than the normal one). [hdFailed]: HD was
+ * asked for but couldn't be made (out of memory, say).
+ */
+class PreparedPhoto(val normal: ShrunkPhoto, val full: ShrunkPhoto?, val hdFailed: Boolean)
+
+/**
  * Shrinks a picked photo to travel inline (ADR-29): at most [MAX_SIDE] px on the long
  * side, turned upright, and re-encoded as JPEG at the best quality that fits in
  * [MediaPayload.MAX_BYTES]. Re-encoding keeps no metadata, so the photo's location,
@@ -27,6 +34,25 @@ object PhotoShrinker {
     const val HD_SIDE = 4096
     val HD_QUALITIES = intArrayOf(90, 85, 80)
     private val QUALITIES = intArrayOf(82, 72, 62, 52, 42)
+
+    /**
+     * The photo at [uri] shrunk to send, off the main thread, and with [hd] its full-size copy
+     * too. Null when it isn't a picture this phone can decode.
+     */
+    suspend fun prepare(context: Context, uri: Uri, hd: Boolean): PreparedPhoto? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val normal = runCatching { shrink(context, uri) }.getOrNull() ?: return@withContext null
+            val made = if (hd) {
+                runCatching {
+                    shrink(context, uri, maxBytes = MediaPayload.HD_MAX_BYTES.toInt(), maxSide = HD_SIDE, qualities = HD_QUALITIES)
+                }.getOrNull()
+            } else {
+                null
+            }
+            // Not for a picture that's no bigger than the normal one anyway.
+            val full = made?.takeIf { max(it.width, it.height) > max(normal.width, normal.height) }
+            PreparedPhoto(normal, full, hdFailed = hd && made == null)
+        }
 
     /** Null when the file isn't a picture this phone can decode. */
     fun shrink(

@@ -45,11 +45,13 @@ class MediaPayloadTest {
     fun `the largest media still fits in one relay message`() {
         // The relay takes 262,144 base64 characters of ciphertext; AES-GCM adds 16 bytes.
         val payload = MediaPayload.encode(
-            photo,
+            photo.copy(album = MediaPayload.newAlbumId()),
             Random.nextBytes(MediaPayload.MAX_BYTES),
             "x".repeat(2_000),
             MediaPayload.Reply("f".repeat(32), "q".repeat(ReplyPayload.QUOTE_MAX), mine = false),
-        )
+            // An album's photo with an HD copy carries the most besides the photo itself.
+            MediaPayload.Hd("0".repeat(32), MediaCrypto.newKey(), MediaPayload.HD_MAX_BYTES),
+        ).also { assertTrue(it.contains("\"album\"")) }
         val ciphertext = payload.toByteArray(Charsets.UTF_8).size + 16
         val base64 = (ciphertext + 2) / 3 * 4
         assertTrue("$base64 base64 characters", base64 <= 262_144)
@@ -140,5 +142,27 @@ class MediaPayloadTest {
         assertNull(with("{\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"$k\",\"size\":0}").hd)
         // Only photos have an HD copy.
         assertNull(with("{\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"$k\",\"size\":5}", "voice", "audio/ogg").hd)
+    }
+
+    @Test
+    fun `photos sent together carry their album, and a bad album is ignored`() {
+        val album = MediaPayload.newAlbumId()
+        assertTrue(Regex("^[0-9a-f]{32}$").matches(album))
+        assertFalse(album == MediaPayload.newAlbumId())
+        val d = MediaPayload.decode(MediaPayload.encode(photo.copy(album = album), byteArrayOf(1, 2, 3), ""))!!
+        assertEquals(album, d.media.album)
+        // A photo on its own has none.
+        assertNull(MediaPayload.decode(MediaPayload.encode(photo, byteArrayOf(1, 2, 3), ""))!!.media.album)
+        // Only a photo is part of an album.
+        assertNull(MediaPayload.decode(MediaPayload.encode(voice.copy(album = album), byteArrayOf(1, 2, 3), ""))!!.media.album)
+
+        val data = Base64.getEncoder().encodeToString(byteArrayOf(1))
+        fun with(albumJson: String, kind: String = "photo", mime: String = "image/jpeg") =
+            MediaPayload.decode("\u0001sotto/media/v1:{\"kind\":\"$kind\",\"mime\":\"$mime\",\"data\":\"$data\",\"album\":$albumJson}")!!
+        assertEquals(album, with("\"$album\"").media.album)
+        assertNull(with("\"../x\"").media.album)
+        assertNull(with("\"${album.uppercase()}\"").media.album)
+        assertNull(with("42").media.album)
+        assertNull(with("\"$album\"", "voice", "audio/ogg").media.album)
     }
 }
