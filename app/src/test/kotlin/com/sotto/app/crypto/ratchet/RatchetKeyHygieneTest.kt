@@ -8,7 +8,6 @@ import com.sotto.app.domain.repository.PeerKeys
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
-import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -17,7 +16,6 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import java.io.File
-import java.security.Security
 
 /**
  * The session engine wipes our private keys after use (also when it fails), drops
@@ -67,10 +65,8 @@ class RatchetKeyHygieneTest {
 
     @Before
     fun setup() {
-        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME)?.javaClass != BouncyCastleProvider::class.java) {
-            Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
-            Security.insertProviderAt(BouncyCastleProvider(), 1)
-        }
+        // As the app has it (SecurityProviders.kt), not first among the providers.
+        com.sotto.app.crypto.installBouncyCastle()
         pqc = BouncyCastlePqcProvider()
     }
 

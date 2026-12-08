@@ -16,8 +16,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import org.bouncycastle.jce.provider.BouncyCastleProvider
-import java.security.Security
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
@@ -30,9 +28,8 @@ class SottoApp : Application(), Configuration.Provider {
             System.loadLibrary("sqlcipher")
 
             // Android ships a stripped-down BC provider that lacks Ed25519/X25519/Kyber.
-            // Replace it with the full Bouncy Castle 1.79 provider.
-            Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
-            Security.insertProviderAt(BouncyCastleProvider(), 1)
+            // Replace it with the full Bouncy Castle provider.
+            com.sotto.app.crypto.installBouncyCastle()
         }
     }
 
