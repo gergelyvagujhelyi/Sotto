@@ -489,21 +489,22 @@ class ChatNotificationManager @Inject constructor(
             ?.firstOrNull { it.id == id }
             ?.notification?.extras?.getInt(EXTRA_MISSED_CALLS, 1)
 
-    /** Drop the summary once no chat notification is left under it. */
-    private fun cancelEmptyGroupSummary() {
+    /** Drop the summary once no chat notification is left under it. [gone]: cancelled a moment ago ([summaryStandsAlone]). */
+    private fun cancelEmptyGroupSummary(gone: Set<Int> = emptySet()) {
         val active = context.getSystemService(NotificationManager::class.java)?.activeNotifications ?: return
-        if (active.none { it.id != GROUP_SUMMARY_ID && it.notification.group == GROUP_CHATS }) {
+        if (summaryStandsAlone(active.map { it.id to it.notification.group }, gone, GROUP_SUMMARY_ID, GROUP_CHATS)) {
             NotificationManagerCompat.from(context).cancel(GROUP_SUMMARY_ID)
         }
     }
 
     fun cancelNotification(conversationId: String, contactId: String? = null) {
         val compat = NotificationManagerCompat.from(context)
-        compat.cancel(conversationId.hashCode() and Int.MAX_VALUE)
-        if (contactId != null) {
-            compat.cancel((MISSED_CALL_PREFIX + contactId).hashCode() and Int.MAX_VALUE)
-        }
-        cancelEmptyGroupSummary()
+        val gone = setOfNotNull(
+            conversationId.hashCode() and Int.MAX_VALUE,
+            contactId?.let { (MISSED_CALL_PREFIX + it).hashCode() and Int.MAX_VALUE },
+        )
+        gone.forEach { compat.cancel(it) }
+        cancelEmptyGroupSummary(gone)
     }
 
     private fun hasNotificationPermission(): Boolean {
@@ -536,3 +537,12 @@ class ChatNotificationManager @Inject constructor(
         private const val EXTRA_MISSED_CALLS = "com.sotto.app.MISSED_CALLS"
     }
 }
+
+/**
+ * Whether the summary [summaryId] of [group] has nothing left under it. [shown] is what Android
+ * lists for the app, each with its id and group. [gone] are notifications cancelled a moment
+ * ago: Android takes one off its list a little after the call returns, and while it was still
+ * listed it kept the summary in the shade with nothing under it.
+ */
+internal fun summaryStandsAlone(shown: List<Pair<Int, String?>>, gone: Set<Int>, summaryId: Int, group: String): Boolean =
+    shown.none { (id, itsGroup) -> id != summaryId && id !in gone && itsGroup == group }
