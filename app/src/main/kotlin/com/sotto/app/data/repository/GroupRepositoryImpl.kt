@@ -457,9 +457,8 @@ class GroupRepositoryImpl @Inject constructor(
         val body = bodyOf(row)
         val ref = replyRef(row)
         val logicalId = row.groupMessageId ?: return
-        val recipients = recipientsFor(groupId)
         val now = env.now()
-        val copies = recipients.map { member ->
+        val copies = recipientsFor(groupId).map { member ->
             val packet = GroupPacket(
                 kind = GroupPacket.KIND_MSG, groupId = groupId, id = logicalId, sender = me, to = member.userId,
                 epoch = epoch, timestamp = row.timestamp, body = body,

@@ -567,7 +567,7 @@ fun ChatContent(
     onReact: (Message, String) -> Unit = { _, _ -> },
     /** Unsend our message (ADR-36), once the user confirmed. */
     onUnsend: (Message) -> Unit = {},
-    /** Unsend an album's photos (a group paces them); by default one by one with [onUnsend]. */
+    /** Unsend an album's photos, all of them even if the user leaves; by default one by one with [onUnsend]. */
     onUnsendAlbum: ((List<Message>) -> Unit)? = null,
     /** Send a recorded voice message, or the photo picked. */
     onSendVoice: (com.sotto.app.media.VoiceRecording) -> Unit = {},
@@ -1585,7 +1585,7 @@ private fun ChatRowItem(
                 val members = photos.ifEmpty { listOf(message) }
                 val reactOn = members.firstOrNull { m ->
                     if (group != null) group.reactions[m.id].orEmpty().any { it.isMine } else m.myReaction != null
-                } ?: message
+                } ?: members.firstOrNull { it.canReact } ?: message
                 val react = { emoji: String ->
                     picking = false
                     pickingMore = false

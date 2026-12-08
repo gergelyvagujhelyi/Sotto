@@ -39,13 +39,12 @@ object PhotoShrinker {
      * Copies picked photos into this app's cache at once: an album is read one photo at a time
      * over many seconds, and the picker's permission to read them may end with the screen
      * that asked (on older phones). A photo that can't be copied keeps its own address (it
-     * fails to open later, and the user hears it). [releasePicked] deletes the copies.
+     * fails to open later, and the user hears it). [releasePicked] deletes the copies, and
+     * [clearPicked] any a send left behind when the process ended.
      */
     suspend fun holdPicked(context: Context, uris: List<Uri>): List<Uri> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val dir = java.io.File(context.cacheDir, "picked").apply { mkdirs() }
-            // Left behind by a send the process didn't live to finish.
-            dir.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 3_600_000L }?.forEach { it.delete() }
+            val dir = pickedDir(context).apply { mkdirs() }
             uris.map { uri ->
                 runCatching {
                     val file = java.io.File.createTempFile("photo", ".img", dir)
@@ -61,10 +60,20 @@ object PhotoShrinker {
             }
         }
 
-    /** Deletes the copies [holdPicked] made. */
-    fun releasePicked(uris: List<Uri>) {
-        uris.filter { it.scheme == "file" }.forEach { uri -> uri.path?.let { java.io.File(it).delete() } }
+    /** Deletes the copies [holdPicked] made: only files in its own folder, never a photo it was given. */
+    fun releasePicked(context: Context, uris: List<Uri>) {
+        val dir = pickedDir(context).canonicalFile
+        uris.filter { it.scheme == "file" }.mapNotNull { uri -> uri.path?.let { java.io.File(it).canonicalFile } }
+            .filter { it.parentFile == dir }
+            .forEach { it.delete() }
     }
+
+    /** At start, before any send: the copies of a send the process didn't live to finish. */
+    fun clearPicked(context: Context) {
+        pickedDir(context).listFiles()?.forEach { it.delete() }
+    }
+
+    private fun pickedDir(context: Context) = java.io.File(context.cacheDir, "picked")
 
     /**
      * The photo at [uri] shrunk to send, off the main thread, and with [hd] its full-size copy

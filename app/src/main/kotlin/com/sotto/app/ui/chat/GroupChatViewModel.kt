@@ -242,11 +242,12 @@ class GroupChatViewModel @Inject constructor(
                     // all; one that wasn't leaves its place, and the caption, to the next.
                     if (sent || album == null || isStored(album, index)) index++
                     if (first && sent && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
-                    // Left the group meanwhile, say: the rest wouldn't go either.
-                    if (group.value?.status?.canSend != true) break
+                    // Left the group meanwhile, say: the rest wouldn't go either. Read from the
+                    // repository: the screen's flow stops a few seconds after the user leaves it.
+                    if (groups.observeGroup(groupId).first()?.status?.canSend != true) break
                 }
             } finally {
-                com.sotto.app.media.PhotoShrinker.releasePicked(held)
+                com.sotto.app.media.PhotoShrinker.releasePicked(appContext, held)
                 album?.let(AlbumSends::end)
             }
         }

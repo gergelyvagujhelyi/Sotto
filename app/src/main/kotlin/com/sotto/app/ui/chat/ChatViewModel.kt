@@ -424,7 +424,8 @@ class ChatViewModel @Inject constructor(
                         continue
                     }
                     // The user asked for HD, so they hear it didn't happen.
-                    if (photo.hdFailed) problem = UiText.res(R.string.chat_error_hd_failed)
+                    // Not over a photo that was dropped or not sent: that matters more.
+                    if (photo.hdFailed && problem == null) problem = UiText.res(R.string.chat_error_hd_failed)
                     val first = index == 0
                     val sent = sendMediaNow(
                         com.sotto.app.domain.model.MessageMedia(
@@ -448,7 +449,7 @@ class ChatViewModel @Inject constructor(
                 }
                 if (problem != null && _sendError.value == null) _sendError.value = problem
             } finally {
-                com.sotto.app.media.PhotoShrinker.releasePicked(held)
+                com.sotto.app.media.PhotoShrinker.releasePicked(appContext, held)
                 album?.let(AlbumSends::end)
             }
         }
