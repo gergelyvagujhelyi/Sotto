@@ -8,6 +8,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -87,7 +90,22 @@ fun AppTextField(
                 keyboardOptions = keyboardOptions,
                 keyboardActions = keyboardActions,
                 decorationBox = { innerTextField ->
-                    Box(Modifier.padding(contentPadding), contentAlignment = Alignment.CenterStart) {
+                    // Squeezed (over the keyboard with the phone on its side), the padding above
+                    // and below gives way to the text: with ordinary padding the line being
+                    // typed was cut instead.
+                    val direction = LocalLayoutDirection.current
+                    Box(
+                        Modifier
+                            .padding(
+                                start = contentPadding.calculateStartPadding(direction),
+                                end = contentPadding.calculateEndPadding(direction),
+                            )
+                            .paddingThatGivesWay(
+                                top = contentPadding.calculateTopPadding(),
+                                bottom = contentPadding.calculateBottomPadding(),
+                            ),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
                         if (value.isEmpty()) {
                             Text(
                                 text = placeholder,

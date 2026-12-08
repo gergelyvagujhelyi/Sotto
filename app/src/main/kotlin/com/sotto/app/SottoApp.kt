@@ -41,10 +41,11 @@ class SottoApp : Application(), Configuration.Provider {
     @Inject lateinit var resendScheduler: com.sotto.app.worker.ResendScheduler
     @Inject lateinit var groupOutbox: com.sotto.app.worker.GroupOutboxScheduler
     /**
-     * Created eagerly: it is the only collector of call signals from the WebSocket.
+     * Created eagerly: it is the only reader of call signals from the WebSocket.
      * When an FCM push starts the process for an incoming call, the server flushes
-     * the buffered offer as soon as the socket connects; without a collector it
-     * would be dropped (the SharedFlow has no replay).
+     * the buffered offer as soon as the socket connects, and the call should ring
+     * without waiting for something else to need this object. (An offer that comes
+     * before it reads waits for it: WebSocketClient.incomingCallSignals.)
      */
     @Inject lateinit var callManager: com.sotto.app.call.CallManager
     @Inject lateinit var backgroundConnection: com.sotto.app.connection.BackgroundConnection

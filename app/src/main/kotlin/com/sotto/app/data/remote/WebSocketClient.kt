@@ -19,15 +19,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
@@ -61,6 +61,13 @@ class WebSocketClient @Inject constructor(
 ) {
     private companion object {
         private const val TAG = "WebSocketClient"
+        /**
+         * Call signals that can wait for the call manager before reading the socket has to wait
+         * too: more than three times what the relay keeps for one phone (20, websocket_manager's
+         * _MAX_PENDING_SIGNALS_PER_USER). With room for 16, a whole hand-over didn't fit while
+         * the main thread was busy.
+         */
+        private const val CALL_SIGNAL_ROOM = 64
         private const val INITIAL_RECONNECT_DELAY = 1_000L
         /** During a call: the first retry after a failed reconnect (then doubling). */
         private const val URGENT_RECONNECT_DELAY = 250L
@@ -88,8 +95,21 @@ class WebSocketClient @Inject constructor(
     private val _sessionEpoch = MutableStateFlow(0L)
     val sessionEpoch: StateFlow<Long> = _sessionEpoch.asStateFlow()
 
-    private val _incomingCallSignals = MutableSharedFlow<CallSignalDto>(extraBufferCapacity = 16)
-    val incomingCallSignals: SharedFlow<CallSignalDto> = _incomingCallSignals.asSharedFlow()
+    /** Call signals from the relay, waiting for the call manager to take them ([incomingCallSignals]). */
+    private val callSignals = Channel<CallSignalDto>(CALL_SIGNAL_ROOM)
+
+    /**
+     * Call signals, for the call manager and nobody else: each signal goes to one collector
+     * only, so a second one would take signals away from it.
+     *
+     * A signal waits until it is taken. The relay hands over a call it kept as soon as the
+     * socket has signed in, once, and at the app's start that can be before the main thread has
+     * got the call manager reading; this used to be a SharedFlow, which drops what comes while
+     * nobody listens, and such a call never rang. It needs its reader, though: with
+     * [CALL_SIGNAL_ROOM] signals waiting, reading the socket waits too (the app makes the call
+     * manager at its start, SottoApp).
+     */
+    val incomingCallSignals: Flow<CallSignalDto> = callSignals.receiveAsFlow()
 
     private var connectionJob: Job? = null
     @Volatile
@@ -587,10 +607,11 @@ class WebSocketClient @Inject constructor(
 
                 in CALL_SIGNAL_TYPES -> {
                     val signal = callSignalOf(msg) ?: return
-                    // Suspend instead of tryEmit: the server flushes up to 20 buffered
-                    // signals in one burst, which overflowed the buffer and lost the
-                    // tail (often the hangup or the offer's last ICE candidates).
-                    _incomingCallSignals.emit(signal)
+                    // Waits when there is no room left, rather than lose a signal: the
+                    // server flushes up to 20 buffered signals in one burst, which once
+                    // overflowed a smaller buffer and lost the tail (often the hangup or
+                    // the offer's last ICE candidates).
+                    callSignals.send(signal)
                 }
             }
         } catch (e: Exception) {
