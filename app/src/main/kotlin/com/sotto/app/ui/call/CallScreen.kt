@@ -802,10 +802,8 @@ private fun CallDurationTimer(connectedAt: Long) {
         }
     }
 
-    val minutes = elapsed / 60
-    val seconds = elapsed % 60
     Text(
-        text = "%d:%02d".format(minutes, seconds),
+        text = formatElapsed(elapsed * 1000),
         style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
         color = MaterialTheme.colorScheme.onSurface,
     )
