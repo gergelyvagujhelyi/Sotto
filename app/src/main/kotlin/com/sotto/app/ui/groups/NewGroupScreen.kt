@@ -3,6 +3,7 @@ package com.sotto.app.ui.groups
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,11 +23,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -57,7 +61,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -71,6 +77,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -79,6 +90,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
@@ -299,7 +311,7 @@ fun NewGroupScreen(
  * picked so far), then name it. Adding members to a group stops after the first step.
  * [startOnName] opens on the second step (design previews).
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun NewGroupContent(
     adding: Boolean,
@@ -330,6 +342,42 @@ fun NewGroupContent(
         if (step == GroupStep.NAME && candidates != null && picked.isEmpty()) step = GroupStep.PICK
     }
 
+    // Whether a step has room for what it keeps in place around its text field, once the
+    // keyboard is where it is going: the steps' height without the keyboard, less the keyboard
+    // as it will be (less the navigation bar, which is in both). Going by where the keyboard
+    // is going, a step changes once, as the keyboard sets off, not somewhere on its way.
+    val density = LocalDensity.current
+    val keyboardToBe = WindowInsets.imeAnimationTarget
+    val navigationBar = WindowInsets.navigationBars
+    var stepsHeightPx by remember { mutableIntStateOf(NOT_MEASURED) }
+    val roomy by remember(density) {
+        derivedStateOf {
+            stepsHeightPx == NOT_MEASURED || roomAroundTheField(
+                heightDp = stepHeightDp(
+                    stepsPx = stepsHeightPx,
+                    keyboardPx = keyboardToBe.getBottom(density),
+                    navigationBarPx = navigationBar.getBottom(density),
+                    density = density.density,
+                ),
+                fontScale = density.fontScale,
+            )
+        }
+    }
+    // Step one moves on with a floating button once someone is picked (adding members invites),
+    // and as long as they fit: picks restored after Android ended Sotto, or a group that grew
+    // meanwhile, can be more than that ("5 of 3 picked": take some out).
+    val buttonForPicks = picked.isNotEmpty() && picked.size <= maxPicks
+    // With little room above the keyboard that button comes level with the search field. The
+    // field then ends before it instead of running under it. Both are measured where they are
+    // on the screen (until then, they are taken to be apart).
+    var buttonTopPx by remember { mutableIntStateOf(Int.MAX_VALUE) }
+    var buttonWidthPx by remember { mutableIntStateOf(0) }
+    var searchBottomPx by remember { mutableIntStateOf(0) }
+    val buttonAtSearch by remember { derivedStateOf { buttonTopPx < searchBottomPx } }
+    // (Not only while step one is the step: it keeps its shape while it slides out.)
+    val besideSearch = if (buttonForPicks && buttonAtSearch) with(density) { buttonWidthPx.toDp() } + 12.dp else 0.dp
+    val keyboard = LocalSoftwareKeyboardController.current
+
     ScreenBackground(Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
@@ -358,31 +406,48 @@ fun NewGroupContent(
                 )
             },
             floatingActionButton = {
-                // Step one moves on with the FAB once someone is picked (adding members invites),
-                // and as long as they fit: picks restored after Android ended Sotto, or a group
-                // that grew meanwhile, can be more than that ("5 of 3 picked": take some out).
-                AnimatedVisibility(
-                    visible = step == GroupStep.PICK && picked.isNotEmpty() && picked.size <= maxPicks,
-                    enter = scaleIn() + fadeIn(),
-                    exit = scaleOut() + fadeOut(),
+                // Up by the keyboard's height. The Scaffold already keeps the button clear of the
+                // navigation bar, which the keyboard's height includes, so that part isn't added
+                // a second time (the button used to float the navigation bar's height too high).
+                // Measured around the button, not on it: it comes and goes by scaling, and its
+                // own position would be the scaled one.
+                Box(
+                    Modifier
+                        .consumeWindowInsets(WindowInsets.navigationBars)
+                        .imePadding()
+                        .onGloballyPositioned {
+                            buttonTopPx = it.positionInRoot().y.toInt()
+                            buttonWidthPx = it.size.width
+                        },
                 ) {
-                    if (adding) {
-                        AppFab(
-                            text = stringResource(R.string.group_invite_action),
-                            icon = Icons.Rounded.Check,
-                            expanded = true,
-                            loading = busy,
-                            onClick = { if (!busy) onCreate() },
-                            modifier = Modifier.imePadding(),
-                        )
-                    } else {
-                        AppFab(
-                            text = stringResource(R.string.group_next),
-                            icon = Icons.AutoMirrored.Rounded.ArrowForward,
-                            expanded = true,
-                            onClick = { step = GroupStep.NAME },
-                            modifier = Modifier.imePadding(),
-                        )
+                    AnimatedVisibility(
+                        visible = step == GroupStep.PICK && buttonForPicks,
+                        enter = scaleIn() + fadeIn(),
+                        exit = scaleOut() + fadeOut(),
+                    ) {
+                        if (adding) {
+                            AppFab(
+                                text = stringResource(R.string.group_invite_action),
+                                icon = Icons.Rounded.Check,
+                                expanded = true,
+                                loading = busy,
+                                onClick = {
+                                    if (!busy) {
+                                        // Where only the search field shows, an error under it
+                                        // wouldn't: the keyboard steps aside for what comes of this.
+                                        if (!roomy) keyboard?.hide()
+                                        onCreate()
+                                    }
+                                },
+                            )
+                        } else {
+                            AppFab(
+                                text = stringResource(R.string.group_next),
+                                icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                                expanded = true,
+                                onClick = { step = GroupStep.NAME },
+                            )
+                        }
                     }
                 }
             },
@@ -397,6 +462,13 @@ fun NewGroupContent(
                 label = "groupStep",
                 modifier = Modifier
                     .padding(padding)
+                    .onSizeChanged { stepsHeightPx = it.height }
+                    // The steps end at the keyboard. Its height includes the navigation bar,
+                    // which the padding above keeps clear already: that part is taken off
+                    // here, or as much as the navigation bar is high stays empty over the
+                    // keyboard (it did: 24 dp with gesture navigation).
+                    .consumeWindowInsets(padding)
+                    .imePadding()
                     .fillMaxSize(),
             ) { current ->
                 when (current) {
@@ -410,6 +482,9 @@ fun NewGroupContent(
                         maxPicks = maxPicks,
                         busy = busy,
                         error = if (adding) error else null,
+                        roomy = roomy,
+                        besideSearch = besideSearch,
+                        onSearchBottom = { searchBottomPx = it },
                     )
                     GroupStep.NAME -> NameStep(
                         title = title,
@@ -418,6 +493,7 @@ fun NewGroupContent(
                         busy = busy,
                         error = error,
                         onCreate = onCreate,
+                        pinned = roomy,
                     )
                 }
             }
@@ -437,6 +513,12 @@ private fun PickStep(
     /** An invite is under way: the picks stay as they are. */
     busy: Boolean,
     error: String?,
+    /** Whether there is room for what a step keeps in place around its field ([roomAroundTheField]). */
+    roomy: Boolean,
+    /** What the floating button takes beside the search field where it comes level with it. */
+    besideSearch: Dp,
+    /** Where the search field ends on the screen, in px from the top. */
+    onSearchBottom: (Int) -> Unit,
 ) {
     // Still loading: nothing yet, rather than "no contacts" for a moment.
     if (candidates == null) return
@@ -458,9 +540,15 @@ private fun PickStep(
     // row it showed first, hiding everyone above it once the search is cleared.
     val listState = rememberLazyListState()
     LaunchedEffect(query) { listState.scrollToItem(0) }
-    Column(Modifier.fillMaxSize().imePadding()) {
-        // Who's picked so far: tap one to take them out again.
-        AnimatedVisibility(visible = picked.isNotEmpty()) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    // The button comes and goes over a moment: so does the room the field leaves it.
+    val besideField by animateDpAsState(besideSearch, label = "besideSearch")
+    Column(Modifier.fillMaxSize()) {
+        // Who's picked so far: tap one to take them out again. Not where there isn't room for
+        // them and the search field (the phone on its side, the keyboard up): the strip is
+        // higher than what is left, and the field under it couldn't be seen. Their number is
+        // in the top bar.
+        AnimatedVisibility(visible = picked.isNotEmpty() && roomy) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -476,6 +564,9 @@ private fun PickStep(
             placeholder = stringResource(R.string.contacts_search_hint),
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            // Where only the field shows, the keyboard's search key puts the keyboard away:
+            // that is what brings the people found into sight.
+            keyboardActions = KeyboardActions(onSearch = { if (!roomy) keyboard?.hide() }),
             minHeight = 48.dp,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             trailing = {
@@ -494,7 +585,9 @@ private fun PickStep(
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(start = 16.dp, end = 16.dp + besideField)
+                .padding(vertical = 8.dp)
+                .onGloballyPositioned { onSearchBottom((it.positionInRoot().y + it.size.height).toInt()) },
         )
         error?.let {
             Text(
@@ -559,8 +652,23 @@ private fun NameStep(
     busy: Boolean,
     error: String?,
     onCreate: () -> Unit,
+    /**
+     * Whether the button stays put under the list. Not where there isn't room for it and the
+     * name field (the phone on its side, the keyboard up): there the button took all that was
+     * left, and the name couldn't be seen while it was typed. Then the button is the list's
+     * last row.
+     */
+    pinned: Boolean,
 ) {
     val canCreate = title.isNotBlank() && picked.isNotEmpty() && !busy
+    // With the button in the list, its progress and an error are down there with it, out of
+    // sight: the keyboard steps aside for what comes of creating, and the button is back in
+    // its place.
+    val keyboard = LocalSoftwareKeyboardController.current
+    val create = {
+        if (!pinned) keyboard?.hide()
+        onCreate()
+    }
     val focus = remember { FocusRequester() }
     // The keyboard comes up for the name right away. The field may not be laid out yet on the
     // first frame (the step is still sliding in, inside a lazy list): try again on the next few.
@@ -570,11 +678,7 @@ private fun NameStep(
             if (runCatching { focus.requestFocus() }.isSuccess) return@LaunchedEffect
         }
     }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .imePadding(),
-    ) {
+    Column(Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -593,7 +697,16 @@ private fun NameStep(
                             capitalization = KeyboardCapitalization.Sentences,
                             imeAction = ImeAction.Done,
                         ),
-                        keyboardActions = KeyboardActions(onDone = { if (canCreate) onCreate() }),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                when {
+                                    canCreate -> create()
+                                    // No name yet, and the button that would show it (greyed
+                                    // out) is down in the list: the keyboard steps aside.
+                                    !pinned -> keyboard?.hide()
+                                }
+                            },
+                        ),
                         trailing = {
                             Text(
                                 "${title.length}/${GroupRoster.MAX_TITLE}",
@@ -638,28 +751,73 @@ private fun NameStep(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 20.dp),
                 )
             }
+            if (!pinned) {
+                item(key = "create") {
+                    Column { CreateGroupButton(error, canCreate, busy, create, pinned = false) }
+                }
+            }
         }
-        error?.let {
-            Text(
-                it,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 20.dp),
-            )
-        }
-        PrimaryButton(
-            text = stringResource(R.string.group_create_action),
-            icon = Icons.Rounded.Check,
-            onClick = onCreate,
-            enabled = canCreate,
-            loading = busy,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp)
-                .navigationBarsPadding(),
-        )
+        if (pinned) CreateGroupButton(error, canCreate, busy, create, pinned = true)
     }
 }
+
+/** The naming step's error, if there is one, and its button: under the list ([pinned]) or as its last row. */
+@Composable
+private fun CreateGroupButton(error: String?, enabled: Boolean, busy: Boolean, onCreate: () -> Unit, pinned: Boolean) {
+    error?.let {
+        Text(
+            it,
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+            // The list has its own 16 dp at the sides.
+            modifier = Modifier.padding(horizontal = if (pinned) 20.dp else 4.dp),
+        )
+    }
+    PrimaryButton(
+        text = stringResource(R.string.group_create_action),
+        icon = Icons.Rounded.Check,
+        onClick = onCreate,
+        enabled = enabled,
+        loading = busy,
+        // Under the list, the Scaffold's padding keeps it clear of the navigation bar. In the
+        // list, the list's own padding is under it: more would push it out of a strip that is
+        // just about as high as the button.
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (pinned) Modifier.padding(16.dp) else Modifier.padding(top = 16.dp)),
+    )
+}
+
+private const val NOT_MEASURED = -1
+
+/**
+ * How high a step is above the keyboard, in dp: [stepsPx] is the steps' height without a
+ * keyboard (from the top bar down to the navigation bar), [keyboardPx] the keyboard's height
+ * from the screen's lower edge, which includes a navigation bar that is there under it
+ * ([navigationBarPx]; none when the navigation bar is at the side).
+ */
+internal fun stepHeightDp(stepsPx: Int, keyboardPx: Int, navigationBarPx: Int, density: Float): Float =
+    (stepsPx - (keyboardPx - navigationBarPx).coerceAtLeast(0)) / density
+
+/**
+ * Whether a step that is [heightDp] high has room for its text field and for what it keeps in
+ * place around the field: the strip of picked people above the search field, the button under
+ * the name field. With the phone on its side and the keyboard up, 60 dp are left under the top
+ * bar (211 px on a Galaxy Note 9): one text field. What is kept in place then takes all of
+ * that, and the field can't be seen while typing. Upright with the keyboard up, the same phone
+ * has about 400 dp, and a small one still has what both take. With larger text ([fontScale])
+ * the parts are higher, so it takes more.
+ */
+internal fun roomAroundTheField(heightDp: Float, fontScale: Float = 1f): Boolean =
+    heightDp >= ROOMY_STEP_HEIGHT_DP * fontScale.coerceAtLeast(1f)
+
+/**
+ * What a step's parts take when all of them show, at the usual text size: the picked people
+ * (70 dp), the search field with its margins (64 dp) and an error's line under it (28 dp); the
+ * naming step's (the name field 52 dp, an error's line 20 dp, the button with its margins
+ * 88 dp) take 160.
+ */
+private const val ROOMY_STEP_HEIGHT_DP = 162f
 
 /**
  * The new group's mark: its initials once it has a name, the group sign before. In the accent's
