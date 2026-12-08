@@ -117,9 +117,11 @@ class GroupRepositoryTest {
             override suspend fun notifyInvitation(group: GroupEntity, inviterName: String) { invitations += group.title }
             override fun cancelNotification(groupId: String) = Unit
             override suspend fun refreshAfterUnsend(group: GroupEntity, names: Map<String, String>) { refreshed += group.title }
-            override fun unsentNote(ours: Boolean, photos: Int) = when {
-                photos > 1 -> if (ours) "You unsent $photos photos" else "Unsent $photos photos"
-                else -> if (ours) "You unsent a message" else "Unsent a message"
+            override fun unsentNote(ours: Boolean) = if (ours) "You unsent a message" else "Unsent a message"
+            override fun albumAfterUnsend(album: AlbumNow, ours: Boolean) = when {
+                album.shown.size > 1 -> albumPreview(album.shown.size, album.caption)
+                album.shown.size == 1 -> preview(album.shown.single())
+                else -> if (ours) "You unsent ${album.size} photos" else "Unsent ${album.size} photos"
             }
             override fun scheduleOutbox() { outboxScheduled++ }
             override fun noteSent(createdAt: Long) { notedSent += createdAt }
@@ -342,8 +344,14 @@ class GroupRepositoryTest {
         assertEquals("[album 3] Midsommar", astrid.group(id)!!.lastMessagePreview)
         assertTrue(bjorn.group(id)!!.lastMessagePreview!!.endsWith(": [album 3] Midsommar"))
 
+        // A photo unsent leaves the rest as the album: the line counts them, whichever photo it was.
+        val photos = astrid.messageDao.messagesIn(id)
+        astrid.repo.unsend(photos[1].id)
+        fetchAll()
+        assertEquals("[album 2] Midsommar", astrid.group(id)!!.lastMessagePreview)
+        assertTrue(bjorn.group(id)!!.lastMessagePreview!!.endsWith(": [album 2] Midsommar"))
         // Unsent, it's one line too: as the chat shows it.
-        for (row in astrid.messageDao.messagesIn(id)) astrid.repo.unsend(row.id)
+        for (row in photos) if (row.id != photos[1].id) astrid.repo.unsend(row.id)
         fetchAll()
         assertTrue(astrid.group(id)!!.lastMessagePreview!!.endsWith("You unsent 3 photos"))
         assertTrue(bjorn.group(id)!!.lastMessagePreview!!.endsWith(": Unsent 3 photos"))

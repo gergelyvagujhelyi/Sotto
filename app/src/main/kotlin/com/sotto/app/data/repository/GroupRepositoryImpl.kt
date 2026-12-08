@@ -1441,12 +1441,15 @@ class GroupRepositoryImpl @Inject constructor(
         if (activeGroupId != group.id) runCatching { env.refreshAfterUnsend(group, memberNames(group.id)) }
     }
 
-    /** The group list shows the note when [row] was the group's latest message. */
+    /** The group list shows the note when [row] (or for an album's photo, the album) was the group's latest message. */
     private suspend fun notePreviewUnsent(groupId: String, row: MessageEntity, senderName: String) {
         val group = groupDao.get(groupId) ?: return
-        if (group.lastMessageTimestamp != row.timestamp) return
-        val text = env.unsentNote(row.isOutgoing, messageDao.unsentAlbumSize(row))
-        groupDao.updatePreview(groupId, (if (senderName.isEmpty()) text else "$senderName: $text").take(100), row.timestamp, 0)
+        // An album's line is its latest photo's, whichever of its photos was unsent.
+        val album = messageDao.albumNow(row)
+        val shownAt = album?.latest ?: row.timestamp
+        if (group.lastMessageTimestamp != shownAt) return
+        val text = album?.let { env.albumAfterUnsend(it, row.isOutgoing) } ?: env.unsentNote(row.isOutgoing)
+        groupDao.updatePreview(groupId, (if (senderName.isEmpty()) text else "$senderName: $text").take(100), shownAt, 0)
     }
 
     // ── Held packets ──────────────────────────────────────────────────────

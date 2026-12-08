@@ -34,11 +34,10 @@ interface GroupEnvironment {
     fun cancelNotification(groupId: String)
     /** A message in [group]'s notification was unsent: it's shown again without it, quietly, or goes. */
     suspend fun refreshAfterUnsend(group: GroupEntity, names: Map<String, String>)
-    /**
-     * What the chat list says for an unsent message: ours ("You unsent a message") or a member's;
-     * for an album's [photos] (more than one), the album ("You unsent 3 photos").
-     */
-    fun unsentNote(ours: Boolean, photos: Int = 1): String
+    /** What the chat list says for an unsent message: ours ("You unsent a message") or a member's. */
+    fun unsentNote(ours: Boolean): String
+    /** The chat list's line for an album after one of its photos was unsent (AlbumNow.lineAfterUnsend). */
+    fun albumAfterUnsend(album: AlbumNow, ours: Boolean): String
     /** Sends what waits in the outbox in the background, when there's a network. */
     fun scheduleOutbox()
     /** The relay took a copy whose post began at [createdAt] (this phone's clock): Diagnostics notes a slow one. */
@@ -103,11 +102,10 @@ class AndroidGroupEnvironment @Inject constructor(
     override suspend fun refreshAfterUnsend(group: GroupEntity, names: Map<String, String>) =
         notificationManager.get().refreshGroupAfterUnsend(group.id, group.title, names)
 
-    override fun unsentNote(ours: Boolean, photos: Int): String = when {
-        photos > 1 && ours -> context.resources.getQuantityString(R.plurals.chat_unsent_photos_by_you, photos, photos)
-        photos > 1 -> context.resources.getQuantityString(R.plurals.chat_unsent_photos_preview, photos, photos)
-        else -> context.getString(if (ours) R.string.chat_unsent_by_you else R.string.chat_unsent_preview)
-    }
+    override fun unsentNote(ours: Boolean): String =
+        context.getString(if (ours) R.string.chat_unsent_by_you else R.string.chat_unsent_preview)
+
+    override fun albumAfterUnsend(album: AlbumNow, ours: Boolean): String = album.lineAfterUnsend(context, ours)
 
     override fun scheduleOutbox() = outbox.schedule()
 

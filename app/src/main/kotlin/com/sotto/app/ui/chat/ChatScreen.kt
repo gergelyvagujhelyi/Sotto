@@ -611,16 +611,22 @@ fun ChatContent(
     }
     viewingPhoto?.let { id ->
         val shown = messages.firstOrNull { it.id == id }
-        // An album's photos a swipe apart, in the order its bubble shows them.
-        val key = shown?.albumKey
-        val photos = remember(messages, key, id) {
-            key?.let { k -> messages.filter { it.albumKey == k }.inAlbumOrder() }
-                ?.takeIf { album -> album.any { it.id == id } }
-                ?: listOfNotNull(shown)
-        }
-        ProvideChatMedia(chatMedia) {
-            androidx.compose.runtime.key(key ?: id) {
-                PhotoViewer(photos, id, onShown = { viewingPhoto = it }, onDismiss = { viewingPhoto = null })
+        if (shown != null && shown.state.isUnsent) {
+            // Its sender took it back while it was shown: nothing is left to show.
+            LaunchedEffect(id) { viewingPhoto = null }
+        } else {
+            // An album's photos a swipe apart, in the order its bubble shows them: those still
+            // shown (an unsent one is a row of its own, and has nothing to show).
+            val key = shown?.albumKey
+            val photos = remember(messages, key, id) {
+                key?.let { k -> messages.filter { it.albumKey == k }.inAlbumOrder() }
+                    ?.takeIf { album -> album.any { it.id == id } }
+                    ?: listOfNotNull(shown)
+            }
+            ProvideChatMedia(chatMedia) {
+                androidx.compose.runtime.key(shown?.album ?: id) {
+                    PhotoViewer(photos, id, onShown = { viewingPhoto = it }, onDismiss = { viewingPhoto = null })
+                }
             }
         }
     }

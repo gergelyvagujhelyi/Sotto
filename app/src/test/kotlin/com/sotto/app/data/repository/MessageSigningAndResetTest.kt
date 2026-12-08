@@ -786,10 +786,12 @@ class MessageSigningAndResetTest {
     fun `an album's later photo shows the whole album and its caption in the chat list`() = runTest {
         val album = com.sotto.app.domain.model.MediaPayload.newAlbumId()
         // The first photo, with the caption, came already; this one has none.
-        coEvery { messageDao.getAlbumParts("conv", album, "peer") } returns listOf(
-            com.sotto.app.data.local.dao.AlbumPart("p0", "Sjön", 0),
-            com.sotto.app.data.local.dao.AlbumPart("p1", "", 1),
+        fun photo(id: String, caption: String, index: Int) = MessageEntity(
+            id = id, conversationId = "conv", senderId = "peer", recipientId = "me", plaintext = caption,
+            encryptedBody = ByteArray(0), nonce = ByteArray(0), timestamp = 1_000L + index, state = "DELIVERED", expiresAt = null,
+            isOutgoing = false, mediaKind = "photo", albumId = album, albumIndex = index,
         )
+        coEvery { messageDao.getAlbumRows("conv", album, "peer") } returns listOf(photo("p0", "Sjön", 0), photo("p1", "", 1))
         receivePhoto(approved = true, album = album)
         coVerify { conversationDao.updatePreview("conv", "📷 2 photos: Sjön", any(), any()) }
     }
@@ -799,6 +801,6 @@ class MessageSigningAndResetTest {
         receivePhoto(approved = true)
         coVerify { conversationDao.updatePreview("conv", any(), any(), any()) }
         coVerify(exactly = 0) { conversationDao.updatePreview("conv", match { it.contains("photos") }, any(), any()) }
-        coVerify(exactly = 0) { messageDao.getAlbumParts(any(), any(), any()) }
+        coVerify(exactly = 0) { messageDao.getAlbumRows(any(), any(), any()) }
     }
 }

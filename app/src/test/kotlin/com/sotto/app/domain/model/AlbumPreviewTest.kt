@@ -35,9 +35,12 @@ class AlbumPreviewTest {
     }
 
     @Test
-    fun `an album's line holds at most MAX_ALBUM photos`() {
-        val rows = (0 until MediaPayload.MAX_ALBUM + 3).map { Row("a$it", "A") }.toTypedArray()
-        assertEquals(listOf((0 until MediaPayload.MAX_ALBUM).map { "a$it" }), merged(*rows))
+    fun `an album's line holds at most MAX_ALBUM photos, and more are lines of their own`() {
+        val rows = (0 until MediaPayload.MAX_ALBUM + 2).map { Row("a$it", "A") }.toTypedArray()
+        assertEquals(
+            listOf((0 until MediaPayload.MAX_ALBUM).map { "a$it" }, listOf("a10"), listOf("a11")),
+            merged(*rows),
+        )
     }
 
     @Test

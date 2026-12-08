@@ -16,8 +16,6 @@ data class UnseenText(
     val albumId: String? = null,
 )
 
-/** One of an album's photos, for the chat list's line: its caption and its place in the album. */
-data class AlbumPart(val id: String, val text: String, val albumIndex: Int)
 
 /** A received group message not seen yet: whose it is, and the relay's id for our copy (for a read receipt). */
 data class UnseenGroupMessage(val id: String, val senderId: String, val relayId: String?)
@@ -93,17 +91,15 @@ interface MessageDao {
     )
     suspend fun getUnseenGroupTexts(groupId: String, limit: Int): List<UnseenGroupText>
 
-    /** The photos of [senderId]'s album [albumId] in a chat that are here and not unsent, in the album's order. */
+    /**
+     * The photos of [senderId]'s album [albumId] in a chat, unsent ones too (they keep their
+     * album), in the album's order: the first MAX_ALBUM, as the chat shows them.
+     */
     @Query(
-        "SELECT id, plaintext AS text, albumIndex FROM messages WHERE conversationId = :conversationId " +
-            "AND albumId = :albumId AND senderId = :senderId AND mediaKind = 'photo' " +
-            "AND state NOT IN ('UNSENDING', 'UNSENT') ORDER BY albumIndex ASC, timestamp ASC"
+        "SELECT * FROM messages WHERE conversationId = :conversationId AND albumId = :albumId " +
+            "AND senderId = :senderId ORDER BY albumIndex ASC, timestamp ASC LIMIT 10"
     )
-    suspend fun getAlbumParts(conversationId: String, albumId: String, senderId: String): List<AlbumPart>
-
-    /** How many photos [senderId]'s album [albumId] has in a chat, unsent ones too (they keep their album). */
-    @Query("SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId AND albumId = :albumId AND senderId = :senderId")
-    suspend fun countAlbum(conversationId: String, albumId: String, senderId: String): Int
+    suspend fun getAlbumRows(conversationId: String, albumId: String, senderId: String): List<MessageEntity>
 
     /** Cheap trigger for marking a visible chat read. */
     @Query("SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED'")

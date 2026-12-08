@@ -244,12 +244,6 @@ class ChatNotificationManager @Inject constructor(
         postGroupSummary(visibility)
     }
 
-    /**
-     * A group message (or a reaction to the user's message in a group, or an invitation): the
-     * group's notification, titled with the group, each line with its sender. Lock screen
-     * previews follow the same setting as for 1:1 chats; there the group stands where a
-     * sender would.
-     */
     /** A notification's line for one message, or for an album's photos (two or more) together. */
     private fun <T> notifiedText(parts: List<T>, kind: (T) -> String?, text: (T) -> String, name: (T) -> String?): String {
         if (parts.size > 1) {
@@ -261,6 +255,12 @@ class ChatNotificationManager @Inject constructor(
         return com.sotto.app.domain.model.previewUiText(media, text(one), name(one).orEmpty()).resolve(context)
     }
 
+    /**
+     * A group message (or a reaction to the user's message in a group, or an invitation): the
+     * group's notification, titled with the group, each line with its sender. Lock screen
+     * previews follow the same setting as for 1:1 chats; there the group stands where a
+     * sender would.
+     */
     suspend fun showGroupNotification(
         groupId: String,
         groupTitle: String,

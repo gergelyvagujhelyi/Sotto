@@ -118,17 +118,21 @@ fun albumPreviewUiText(count: Int, caption: String): UiText {
  * [items] with each album's photos together, in the place of the latest of them (an HD album's
  * photos can arrive in any order, with other messages between): one list per line of a
  * notification. [albumOf] names an item's album (with its sender), null for anything else.
- * At most [MediaPayload.MAX_ALBUM] photos to an album, as the chat shows it.
+ * At most [MediaPayload.MAX_ALBUM] photos to an album (the first to come); more under one id
+ * (a faulty or hostile sender) are lines of their own, as the chat shows them as rows of their own.
  */
 fun <T> mergeAlbums(items: List<T>, albumOf: (T) -> String?): List<List<T>> {
-    val keys = items.map(albumOf)
+    val seen = HashMap<String, Int>()
+    val keys = items.map { item ->
+        albumOf(item)?.takeIf { key -> seen.merge(key, 1, Int::plus)!! <= MediaPayload.MAX_ALBUM }
+    }
     val lastAt = keys.withIndex().filter { it.value != null }.associate { it.value!! to it.index }
     val photos = items.indices.filter { keys[it] != null }.groupBy({ keys[it]!! }, { items[it] })
     return items.indices.mapNotNull { i ->
         val key = keys[i]
         when {
             key == null -> listOf(items[i])
-            lastAt[key] == i -> photos.getValue(key).take(MediaPayload.MAX_ALBUM)
+            lastAt[key] == i -> photos.getValue(key)
             else -> null
         }
     }
