@@ -940,6 +940,8 @@ fun PhotoSendScreen(
     val shown = shownUri.takeIf { it in uris } ?: uris.last()
     // Read (true) with the picture, or null when this phone can't decode it (HEIC on some phones).
     val preview by produceState<Pair<Boolean, ImageBitmap?>>(false to null, shown) {
+        // Not the last one while this one is read: what's shown is what the bin takes out.
+        value = false to null
         value = true to withContext(Dispatchers.Default) {
             runCatching { com.sotto.app.media.PhotoShrinker.decodeUpright(context, shown, 2048)?.asImageBitmap() }.getOrNull()
         }

@@ -267,6 +267,7 @@ object DatabaseModule {
     internal val MIGRATION_20_21 = object : Migration(20, 21) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL("ALTER TABLE `messages` ADD COLUMN `albumId` TEXT")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `albumIndex` INTEGER NOT NULL DEFAULT 0")
         }
     }
 

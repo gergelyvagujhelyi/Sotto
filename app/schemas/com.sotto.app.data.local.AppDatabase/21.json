@@ -2,11 +2,11 @@
   "formatVersion": 1,
   "database": {
     "version": 21,
-    "identityHash": "7daf7caf49b081da2dbe761d93b479e4",
+    "identityHash": "aee7f301ca21787fe1f95de814fc9b24",
     "entities": [
       {
         "tableName": "messages",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `senderId` TEXT NOT NULL, `recipientId` TEXT NOT NULL, `encryptedBody` BLOB NOT NULL, `nonce` BLOB NOT NULL, `plaintext` TEXT NOT NULL, `state` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `expiresAt` INTEGER, `isOutgoing` INTEGER NOT NULL, `replyToId` TEXT, `replyQuote` TEXT, `replyToOwn` INTEGER NOT NULL, `myReaction` TEXT, `theirReaction` TEXT, `mediaKind` TEXT, `mediaMime` TEXT, `mediaKey` BLOB, `mediaDurationMs` INTEGER NOT NULL, `mediaWidth` INTEGER NOT NULL, `mediaHeight` INTEGER NOT NULL, `mediaName` TEXT, `mediaSize` INTEGER NOT NULL, `mediaState` TEXT, `attachmentId` TEXT, `hdKey` BLOB, `thumbnail` BLOB, `albumId` TEXT, `groupId` TEXT, `groupMessageId` TEXT, `relayId` TEXT, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `senderId` TEXT NOT NULL, `recipientId` TEXT NOT NULL, `encryptedBody` BLOB NOT NULL, `nonce` BLOB NOT NULL, `plaintext` TEXT NOT NULL, `state` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `expiresAt` INTEGER, `isOutgoing` INTEGER NOT NULL, `replyToId` TEXT, `replyQuote` TEXT, `replyToOwn` INTEGER NOT NULL, `myReaction` TEXT, `theirReaction` TEXT, `mediaKind` TEXT, `mediaMime` TEXT, `mediaKey` BLOB, `mediaDurationMs` INTEGER NOT NULL, `mediaWidth` INTEGER NOT NULL, `mediaHeight` INTEGER NOT NULL, `mediaName` TEXT, `mediaSize` INTEGER NOT NULL, `mediaState` TEXT, `attachmentId` TEXT, `hdKey` BLOB, `thumbnail` BLOB, `albumId` TEXT, `albumIndex` INTEGER NOT NULL DEFAULT 0, `groupId` TEXT, `groupMessageId` TEXT, `relayId` TEXT, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -181,6 +181,13 @@
             "columnName": "albumId",
             "affinity": "TEXT",
             "notNull": false
+          },
+          {
+            "fieldPath": "albumIndex",
+            "columnName": "albumIndex",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           },
           {
             "fieldPath": "groupId",
@@ -912,7 +919,7 @@
     "views": [],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '7daf7caf49b081da2dbe761d93b479e4')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'aee7f301ca21787fe1f95de814fc9b24')"
     ]
   }
 }

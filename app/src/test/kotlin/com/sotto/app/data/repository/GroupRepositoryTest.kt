@@ -314,7 +314,7 @@ class GroupRepositoryTest {
         val album = com.sotto.app.domain.model.MediaPayload.newAlbumId()
         val photo = com.sotto.app.domain.model.MessageMedia(com.sotto.app.domain.model.MediaKind.PHOTO, "image/jpeg", width = 4, height = 3, album = album)
         astrid.repo.sendMedia(id, photo, ByteArray(2_000) { 1 }, "Midsommar", null, null)
-        astrid.repo.sendMedia(id, photo, ByteArray(2_000) { 1 }, "", null, null)
+        astrid.repo.sendMedia(id, photo.copy(albumIndex = 1), ByteArray(2_000) { 1 }, "", null, null)
         // A photo on its own is in no album.
         astrid.repo.sendMedia(id, photo.copy(album = null), ByteArray(2_000) { 1 }, "", null, null)
         fetchAll()
@@ -323,6 +323,7 @@ class GroupRepositoryTest {
         assertEquals(listOf("photo", "photo", "photo"), got.map { it.mediaKind })
         assertEquals(listOf(album, album, null), got.map { it.albumId })
         assertEquals(listOf("Midsommar", "", ""), got.map { it.plaintext })
+        assertEquals(listOf(0, 1, 0), got.map { it.albumIndex })
     }
 
     @Test

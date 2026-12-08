@@ -752,6 +752,7 @@ class MessageRepositoryImpl @Inject constructor(
             thumbnail = file?.thumbnail,
             mediaDurationMs = media?.durationMs ?: file?.durationMs ?: 0,
             albumId = media?.album?.takeIf { media.kind == MediaKind.PHOTO },
+            albumIndex = media?.albumIndex?.takeIf { media.kind == MediaKind.PHOTO && media.album != null } ?: 0,
         )
         try {
             messageDao.insert(entity)
@@ -1591,6 +1592,7 @@ class MessageRepositoryImpl @Inject constructor(
             hdKey = media?.hd?.key,
             thumbnail = file?.thumbnail,
             albumId = media?.media?.album,
+            albumIndex = media?.media?.albumIndex ?: 0,
         )
         messageDao.insert(entity)
         receivedIds.add(dto.messageId)
@@ -2120,6 +2122,7 @@ internal fun MessageEntity.media(): MessageMedia? {
         hd = hdKey != null,
         thumbnail = thumbnail,
         album = albumId,
+        albumIndex = albumIndex,
     )
 }
 

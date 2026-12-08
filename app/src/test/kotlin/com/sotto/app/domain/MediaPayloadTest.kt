@@ -149,8 +149,9 @@ class MediaPayloadTest {
         val album = MediaPayload.newAlbumId()
         assertTrue(Regex("^[0-9a-f]{32}$").matches(album))
         assertFalse(album == MediaPayload.newAlbumId())
-        val d = MediaPayload.decode(MediaPayload.encode(photo.copy(album = album), byteArrayOf(1, 2, 3), ""))!!
+        val d = MediaPayload.decode(MediaPayload.encode(photo.copy(album = album, albumIndex = 7), byteArrayOf(1, 2, 3), ""))!!
         assertEquals(album, d.media.album)
+        assertEquals(7, d.media.albumIndex)
         // A photo on its own has none.
         assertNull(MediaPayload.decode(MediaPayload.encode(photo, byteArrayOf(1, 2, 3), ""))!!.media.album)
         // Only a photo is part of an album.
@@ -164,5 +165,13 @@ class MediaPayloadTest {
         assertNull(with("\"${album.uppercase()}\"").media.album)
         assertNull(with("42").media.album)
         assertNull(with("\"$album\"", "voice", "audio/ogg").media.album)
+        // Its place is kept within the album's size; junk is the first place.
+        fun index(json: String) = MediaPayload.decode(
+            "\u0001sotto/media/v1:{\"kind\":\"photo\",\"mime\":\"image/jpeg\",\"data\":\"$data\",\"album\":\"$album\",\"album_i\":$json}",
+        )!!.media.albumIndex
+        assertEquals(3, index("3"))
+        assertEquals(MediaPayload.MAX_ALBUM - 1, index("999"))
+        assertEquals(0, index("-4"))
+        assertEquals(0, index("\"2\""))
     }
 }

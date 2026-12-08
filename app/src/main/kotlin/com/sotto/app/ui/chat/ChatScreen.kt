@@ -735,12 +735,15 @@ fun ChatContent(
     var scrollToPick by remember { mutableStateOf<String?>(null) }
     reactionsFor?.let { rid ->
         val message = messages.firstOrNull { it.id == rid }
+        // An album's: the reactions to any of its photos, as its bubble shows them.
+        val members = message?.albumKey?.let { key -> messages.filter { it.albumKey == key } } ?: listOfNotNull(message)
         val youName = stringResource(R.string.chat_reactions_you)
         val entries = when {
             message == null -> emptyList()
-            group != null -> group.reactions[rid].orEmpty().map { ReactionEntry(it.reactorName, it.reactorId, it.emoji, it.isMine) }
+            group != null -> members.flatMap { group.reactions[it.id].orEmpty() }.distinctBy { it.reactorId }
+                .map { ReactionEntry(it.reactorName, it.reactorId, it.emoji, it.isMine) }
             else -> listOfNotNull(
-                message.theirReaction?.let { ReactionEntry(quoteName, avatarSeed, it, isMine = false) },
+                members.firstNotNullOfOrNull { it.theirReaction }?.let { ReactionEntry(quoteName, avatarSeed, it, isMine = false) },
                 message.myReaction?.let { ReactionEntry(myself?.second ?: youName, myself?.first ?: "", it, isMine = true) },
             )
         }
@@ -1352,7 +1355,7 @@ private enum class SessionNotice { AccountDeleted, Reestablishing, KeysRotated }
  * Keys are namespaced ("n:", "d:", "m:"): message ids come from the relay, and a
  * raw id equal to another row's key would crash the list every time it opened.
  */
-private sealed interface ChatRow {
+internal sealed interface ChatRow {
     val key: String
     val contentType: String
 
@@ -1395,23 +1398,26 @@ private sealed interface ChatRow {
  * bubble only needs HH:mm), and consecutive bubbles from one side, minutes apart,
  * marked as a group.
  */
-private fun buildChatRows(messages: List<Message>, showEncryptionNotice: Boolean, today: LocalDate, dates: DateFormats): List<ChatRow> {
+internal fun buildChatRows(messages: List<Message>, showEncryptionNotice: Boolean, today: LocalDate, dates: DateFormats): List<ChatRow> {
     val tz = TimeZone.currentSystemDefault()
     val rows = ArrayList<ChatRow>(messages.size + 8)
     if (showEncryptionNotice) rows += ChatRow.EncryptionNotice
     var previous: Message? = null
     var previousDate: LocalDate? = null
+    // An album's photos (two or more), in their order in the album: shown as one row where the
+    // first of them to arrive is. Not by neighbouring rows: an HD album's photos go out as
+    // their uploads finish, so they can arrive in any order, with other messages between.
+    val albums = messages.filter { it.albumKey != null }.groupBy { it.albumKey!! }
+        .filterValues { it.size > 1 }
+        .mapValues { (_, photos) -> photos.sortedWith(compareBy<Message>({ it.media?.albumIndex ?: 0 }, { it.timestamp })) }
+    val albumsShown = HashSet<String>()
     for (message in messages) {
+        val key = message.albumKey
+        val album = key?.let { albums[it] }
+        // Already in its album's row.
+        if (album != null && !albumsShown.add(key)) continue
         val local = message.timestamp.toLocalDateTime(tz)
         val sameDay = local.date == previousDate
-        // A photo of the album the last row shows joins it (it has no caption of its own:
-        // the album's caption is its first photo's).
-        val last = rows.lastOrNull() as? ChatRow.Entry
-        if (sameDay && last != null && message.plaintext.isBlank() && joinsAlbum(last.message, message)) {
-            rows[rows.size - 1] = last.copy(album = last.album.ifEmpty { listOf(last.message) } + message)
-            previous = message
-            continue
-        }
         if (!sameDay) {
             rows += ChatRow.DayHeader(dayLabel(local.date, today, dates), key = "d:${local.date}")
         }
@@ -1422,9 +1428,11 @@ private fun buildChatRows(messages: List<Message>, showEncryptionNotice: Boolean
             previous.senderId == message.senderId &&
             message.timestamp - previous.timestamp <= 5.minutes
         rows += ChatRow.Entry(
-            message = message,
+            // An album's row speaks for its first photo (the one with the caption).
+            message = album?.first() ?: message,
             time = local.time,
             groupedWithPrevious = grouped,
+            album = album.orEmpty(),
         )
         previous = message
         previousDate = local.date
@@ -1443,29 +1451,28 @@ private val Message.rowAlbum: String?
     get() = if (state.isUnsent) album else albumId
 
 /**
- * Whether [next] belongs in the album [lead] starts: same album, same sender, and both shown
- * as photos or both unsent.
+ * Which album row a message belongs to: its album, its sender, and whether it's unsent (the
+ * album's unsent photos are one "unsent N photos" row, the others one album bubble).
  */
-private fun joinsAlbum(lead: Message, next: Message): Boolean {
-    val album = lead.rowAlbum ?: return false
-    return next.rowAlbum == album && next.state.isUnsent == lead.state.isUnsent &&
-        next.senderId == lead.senderId && next.isOutgoing == lead.isOutgoing
-}
+private val Message.albumKey: String?
+    get() = rowAlbum?.let { "$it|$senderId|${state.isUnsent}" }
 
 /**
  * Which of an album's photos its bubble's ticks follow: the one furthest behind (failed,
- * then still sending, then sent, delivered, seen), so the bubble never claims more than all
- * of them reached.
+ * then still sending, then sent, delivered, seen; in a group, then the one fewest members
+ * have), so the bubble never claims more than all of them reached.
  */
-private fun behindmost(photos: List<Message>): Message = photos.maxBy {
-    when (it.shownState) {
-        MessageState.FAILED -> 4
-        MessageState.SENDING -> 3
-        MessageState.SENT -> 2
-        MessageState.DELIVERED -> 1
-        else -> 0
-    }
-}
+private fun behindmost(photos: List<Message>, group: GroupChatUi?): Message = photos.maxWith(
+    compareBy<Message> {
+        when (it.shownState) {
+            MessageState.FAILED -> 4
+            MessageState.SENDING -> 3
+            MessageState.SENT -> 2
+            MessageState.DELIVERED -> 1
+            else -> 0
+        }
+    }.thenByDescending { group?.progress?.get(it.id)?.delivered ?: 0 },
+)
 
 /** Saves the picked photos over a rotation or a restart (as their addresses). */
 private val UriListSaver = androidx.compose.runtime.saveable.listSaver<List<android.net.Uri>, String>(
@@ -1503,7 +1510,8 @@ private fun ChatRowItem(
             val message = row.message
             val time = remember(row.time) { row.time.clockTime() }
             // In a group the user left, nobody can be told: Unsend isn't offered.
-            val unsendable = message.canUnsend && group?.canSend != false
+            // Nor for an album while any of its photos is still going out (it would arrive anyway).
+            val unsendable = message.canUnsend && group?.canSend != false && row.album.none { it.state == MessageState.SENDING }
             // What Copy in the held message's menu takes: its text, or a photo's or file's caption.
             val copyText = message.plaintext.trim().takeIf { message.canReply && it.isNotEmpty() }
             when {
@@ -1547,11 +1555,14 @@ private fun ChatRowItem(
                     picking = false
                     pickingMore = false
                 }
-                val groupReactions = group?.reactions?.get(message.id).orEmpty()
-                // An album's bubble: the reactions, reply and copy are its first photo's (the
-                // one with the caption); the ticks and the retry follow the photo furthest behind.
+                // An album's bubble: reacting, replying and copying act on its first photo (the
+                // one with the caption); it shows the reactions to any of its photos (an older
+                // app shows them one by one), and the ticks and the retry follow the photo
+                // furthest behind.
                 val photos = row.album
-                val status = if (photos.isEmpty()) message else behindmost(photos)
+                val members = photos.ifEmpty { listOf(message) }
+                val status = if (photos.isEmpty()) message else behindmost(photos, group)
+                val groupReactions = if (group == null) emptyList() else members.flatMap { group.reactions[it.id].orEmpty() }.distinctBy { it.reactorId }
                 // Failed, but it goes again by itself once there's a connection: shown as waiting, by
                 // the same rules the resend goes by (AutoResend; in a group, the outbox's own count).
                 // Not a file that couldn't follow its message (shownState): that's a tap.
@@ -1663,7 +1674,7 @@ private fun ChatRowItem(
                             if (group != null) {
                                 BubbleReactions(null, myReaction, others = groupReactions.filter { !it.isMine }.map { it.reactorName to it.emoji })
                             } else {
-                                BubbleReactions(message.theirReaction, message.myReaction, contactName)
+                                BubbleReactions(members.firstNotNullOfOrNull { it.theirReaction }, message.myReaction, contactName)
                             }
                             ).takeUnless { it.isEmpty },
                         onReactionsClick = onReactionsClick,
