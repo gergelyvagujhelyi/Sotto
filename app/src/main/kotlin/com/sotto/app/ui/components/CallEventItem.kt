@@ -42,9 +42,12 @@ fun CallEventItem(
     }.let { stringResource(it) }
 
     val durationText = if (wasConnected) {
-        val minutes = durationSeconds / 60
+        val hours = durationSeconds / 3600
+        val minutes = durationSeconds % 3600 / 60
         val seconds = durationSeconds % 60
-        if (minutes > 0) {
+        if (hours > 0) {
+            stringResource(R.string.chat_call_duration_hours, hours.toInt(), minutes.toInt(), seconds.toInt())
+        } else if (minutes > 0) {
             stringResource(R.string.chat_call_duration_minutes, minutes.toInt(), seconds.toInt())
         } else {
             stringResource(R.string.chat_call_duration_seconds, seconds.toInt())

@@ -4,6 +4,10 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.7.47 — 2026-12-08
+
+- **Call times count hours** — A call that went on for more than an hour showed only minutes and seconds: 180:45 on the call screen and 180m 45s in the chat. After the first hour they now show hours too: 3:00:45 on the call screen and 3h 0m 45s in the chat (3 ó 0 p 45 mp in Hungarian). The bar at the top of the app during a call already counted hours. The call screen's timer now also ticks on the whole second, as that bar does: before, it could skip a second now and then and be a second off from the bar.
+
 ## 0.7.46 — 2026-12-08
 
 - **A call handed over while Sotto is still starting is no longer dropped** — When a push starts Sotto for a call, Sotto connects to the relay, and the relay hands the call over as soon as the connection has signed in. It does that once. Inside Sotto, the connection passed a call on only to a call handling that was already listening, and dropped it otherwise: no ring, nothing in the history, and for the relay the call was delivered. The call handling is made at the very start, but it only began to listen when the phone's main thread got to it, a moment after the connection had been asked for. On a Galaxy Note 9 that was 0.13 to 0.2 seconds after, and signing in took 0.6 seconds at the very least (with the relay at the other end of a USB cable; a real network adds to that), so a call was only lost when the main thread was held up for about half a second at just that moment. That wasn't seen to happen by itself on the test phone. With the main thread held up for 1.5 seconds on purpose, the call never rang (2 tries of 2); with this change it rang (2 of 2). A call now waits for the call handling: the connection keeps what it brings until it is taken, with room for more than three times what the relay keeps for one phone, where a whole hand-over didn't fit before.
