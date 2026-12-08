@@ -4,7 +4,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
-- **A new contact's first message is one unread message, not two** — When someone who set a name adds you, their name reaches your phone first and makes the message request, with "Wants to connect" where the last message would be. That line was counted as an unread message. Requests show no count, so it only showed once you accepted: the chat list said 2 unread for a chat with one message in it, and 1 for a chat with none. The line isn't counted any more; each message they write counts once. A chat that already has the extra one keeps it until you open it.
+- **A new contact's first message is one unread message, not two** — When someone who set a name adds you, their name reaches your phone first and makes the message request, with "Wants to connect" where the last message would be. That line was counted as an unread message. Requests show no count, so it only showed once you accepted: the chat list said 2 unread for a chat with one message in it, and 1 for a chat with none. The line isn't counted any more; each message they write counts once. A chat that already has the extra one keeps it until you open it. Accepting a request that has nothing in it to read now also takes its "Wants to connect" notification away; it used to stay until you opened the chat.
 
 ## 0.7.46 — 2026-12-08
 

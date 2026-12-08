@@ -73,6 +73,11 @@ class ConversationRepositoryImpl @Inject constructor(
         conversationDao.approve(conversationId)
         // Accepting their request makes a group member known only through a group a contact.
         conversationDao.getByIdOnce(conversationId)?.contactId?.let { contactDao.clearGroupOnly(it) }
+        // Nothing of theirs to read: the notification only said that they want to connect, and
+        // accepting answers that. With unread messages it stays, as it lists them.
+        if (messageDao.countUnseenIncoming(conversationId) == 0) {
+            notificationManager.get().cancelNotification(conversationId)
+        }
     }
 
     override suspend fun clearUnread(conversationId: String) {

@@ -161,4 +161,42 @@ class FirstContactUnreadTest {
         assertEquals("Är du där?", chat?.lastMessagePreview)
         assertEquals(2, chat?.unreadCount)
     }
+
+    private fun known(verified: Boolean) = ContactEntity(
+        userId = "peer", displayName = "Cecilia",
+        publicIdentityKey = ByteArray(32) { 1 }, publicSigningKey = ByteArray(32) { 2 },
+        pqcSigningKey = ByteArray(1952) { 3 }, verified = verified,
+    )
+
+    /**
+     * A contact whose chat was deleted here (the contact stays) and who added the user again.
+     * Verified, they need no request: the chat is back at once. Its line is no more a message
+     * than a request's is (or a missed call's, which isn't counted either).
+     */
+    @Test
+    fun `a verified contact's name alone makes a chat at once, with a notification and nothing unread`() = runTest {
+        contact = known(verified = true)
+
+        receive(ProfilePayload.encode("Cecilia"))
+
+        assertEquals("Wants to connect", chat?.lastMessagePreview)
+        assertEquals(true, chat?.isApproved)
+        assertEquals(0, chat?.unreadCount)
+        coVerify { notifications.showMessageNotification("peer", any(), "Wants to connect", chat!!.id) }
+    }
+
+    @Test
+    fun `a name from someone who has a chat already leaves the chat list as it is`() = runTest {
+        contact = known(verified = false)
+        val before = ConversationEntity(
+            id = "conv", contactId = "peer", contactDisplayName = "Cecilia", lastMessagePreview = "Hej",
+            lastMessageTimestamp = 500L, unreadCount = 0, isEncrypted = true,
+        )
+        chat = before
+
+        receive(ProfilePayload.encode("Cecilia"))
+
+        assertEquals(before, chat)
+        coVerify(exactly = 0) { notifications.showMessageNotification(any(), any(), any(), any(), any(), any()) }
+    }
 }

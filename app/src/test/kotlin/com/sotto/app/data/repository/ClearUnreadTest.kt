@@ -16,10 +16,11 @@ import org.junit.Test
 
 class ClearUnreadTest {
     private val conversationDao = mockk<ConversationDao>(relaxed = true)
+    private val messageDao = mockk<MessageDao>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
     private val repository = ConversationRepositoryImpl(
         conversationDao = conversationDao,
-        messageDao = mockk<MessageDao>(relaxed = true),
+        messageDao = messageDao,
         contactDao = mockk<ContactDao>(relaxed = true),
         notificationManager = dagger.Lazy { notifications },
         blockedUserDao = mockk<BlockedUserDao>(relaxed = true),
@@ -39,5 +40,26 @@ class ClearUnreadTest {
 
         coVerify { conversationDao.clearUnread("conv-1") }
         verify { notifications.cancelNotification("conv-1", "peer-1") }
+    }
+
+    @Test
+    fun `accepting a request with nothing to read clears its Wants to connect notification`() = runTest {
+        coEvery { messageDao.countUnseenIncoming("conv-1") } returns 0
+
+        repository.approveConversation("conv-1")
+
+        coVerify { conversationDao.approve("conv-1") }
+        // Only the message notification: a missed call is still to be seen in the chat.
+        verify { notifications.cancelNotification("conv-1", null) }
+    }
+
+    @Test
+    fun `accepting a request with unread messages keeps the notification that lists them`() = runTest {
+        coEvery { messageDao.countUnseenIncoming("conv-1") } returns 2
+
+        repository.approveConversation("conv-1")
+
+        coVerify { conversationDao.approve("conv-1") }
+        verify(exactly = 0) { notifications.cancelNotification(any(), any()) }
     }
 }
