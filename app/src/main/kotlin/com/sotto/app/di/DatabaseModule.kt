@@ -156,6 +156,22 @@ object DatabaseModule {
     }
 
     /**
+     * Whether [learnKeyIfUnknown] would have work to do: there is a database, its key isn't
+     * known yet, and learning it hasn't failed [LEARN_TRIES] times. One small read.
+     */
+    fun keyToLearn(context: Context, keyManager: KeyManager): Boolean {
+        val page = DatabaseKey.firstPage(context.getDatabasePath(DB_NAME)) ?: return false
+        return worthLearning(page, keyManager)
+    }
+
+    private fun worthLearning(page: ByteArray, keyManager: KeyManager): Boolean {
+        val learnt = keyManager.getDatabaseDerivedKey()
+        val known = learnt != null && DatabaseKey.isKeyOf(page, learnt)
+        learnt?.fill(0)
+        return !known && DatabaseKey.failedTries(keyManager.getDatabaseKeyFailures(), fileName(page)) < LEARN_TRIES
+    }
+
+    /**
      * Derive the key of the database from its passphrase, as SQLCipher does, and remember it for
      * the next start (DatabaseKey.learn), unless it is known already or has failed for this file
      * [LEARN_TRIES] times. Takes seconds and returns when done; one at a time.
@@ -168,10 +184,7 @@ object DatabaseModule {
     fun learnKeyIfUnknown(context: Context, keyManager: KeyManager) = synchronized(learning) {
         val dbFile = context.getDatabasePath(DB_NAME)
         val page = DatabaseKey.firstPage(dbFile) ?: return@synchronized
-        val learnt = keyManager.getDatabaseDerivedKey()
-        val known = learnt != null && DatabaseKey.isKeyOf(page, learnt)
-        learnt?.fill(0)
-        if (known || DatabaseKey.failedTries(keyManager.getDatabaseKeyFailures(), fileName(page)) >= LEARN_TRIES) return@synchronized
+        if (!worthLearning(page, keyManager)) return@synchronized
         // Not made here if there is none: the account was wiped a moment ago.
         val dbKey = keyManager.peekDatabaseKey() ?: return@synchronized
         val passphrase = dbKey.joinToString("") { "%02x".format(it) }

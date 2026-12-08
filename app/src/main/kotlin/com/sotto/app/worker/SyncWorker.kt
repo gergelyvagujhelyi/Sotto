@@ -46,11 +46,13 @@ class SyncWorker @AssistedInject constructor(
      * The database's key, if no start of Sotto has lasted long enough to learn it yet
      * (DatabaseModule.learnKeyIfUnknown: it starts 10 s in and takes seconds). On a phone that
      * mostly runs Sotto for a push and ends it soon after, that could be never; this job is
-     * given the time. Once the key is known this is one small read. The sync's result waits
-     * for it: nothing reads that result but WorkManager's own bookkeeping.
+     * given the time. Once the key is known this is one small read, without the wait. The
+     * sync's result waits for it: nothing reads that result but WorkManager's own bookkeeping.
      */
     private suspend fun learnDatabaseKey() {
         try {
+            // Known already (the usual case): no wait, nothing to do.
+            if (!withContext(Dispatchers.IO) { DatabaseModule.keyToLearn(applicationContext, keyManager) }) return
             // Not in the first seconds of the app's life: a push may have started it for a
             // call, and this job can run right at a start (a sync that was due).
             val age = android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()

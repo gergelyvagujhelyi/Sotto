@@ -135,20 +135,21 @@ class WebSocketManager:
         # In one step (nothing in here waits): the offer stops being watched and the phone's
         # sockets stop taking signals. A candidate of the caller's that comes from now on is
         # kept, where it would have gone into a socket nobody reads.
+        # The call's signals are kept in that same step, before the sockets are closed (that can
+        # take seconds when a peer stopped reading): the caller, for the push, goes back at once,
+        # and an app that connects again meanwhile finds the call. Kept after the lock was let
+        # go, a sign-in waiting for it had its delivery first (of an empty buffer) and the phone
+        # never rang.
         async with self._lock:
             entry = self._unconfirmed.pop((callee_id, call_id), None)
             if entry is None:
                 return None
             dropped = self._drop_ready_sockets(callee_id)
+            for signal_type, payload in entry.signals:
+                self._store_pending_signal_locked(callee_id, payload, signal_type, entry.caller_id)
         dropped += [ws for ws in entry.sockets if ws not in dropped]
         metrics.active_ws_connections = self.connection_count()
         logger.info("Call offer to %s unanswered: closing its unread socket, keeping the call", callee_id[:8])
-        # Kept before the sockets are closed (that can take seconds when a peer stopped
-        # reading): the caller, for the push, goes back at once, and an app that connects again
-        # meanwhile finds the call. It used to find an empty buffer, filled just after its
-        # delivery, and never rang.
-        for signal_type, payload in entry.signals:
-            await self._store_pending_signal(callee_id, payload, signal_type, entry.caller_id)
         self.spawn(self._close_all(dropped, code=4011, reason="Not reading"))
         return entry.caller_id
 
@@ -415,55 +416,65 @@ class WebSocketManager:
         only when its own offer waits here (a later try must still connect); otherwise it is
         dropped without room, as before. A signal never pushes out its own call.
         """
+        async with self._lock:
+            return self._store_pending_signal_locked(
+                recipient_id, payload, signal_type, sender_id, ttl=ttl, unless_online=unless_online,
+            )
+
+    def _store_pending_signal_locked(
+        self, recipient_id: str, payload: str, signal_type: str = "", sender_id: str = "",
+        ttl: float = _PENDING_SIGNAL_TTL, unless_online: bool = False,
+    ) -> list:
+        """_store_pending_signal for a caller that holds the lock: kept in the same step as what
+        the caller did under it (nothing else gets the lock in between)."""
         now = time.monotonic()
         # Stored as if older, so the one expiry check (_PENDING_SIGNAL_TTL) ends it after ttl.
         stored_at = now - (_PENDING_SIGNAL_TTL - min(ttl, _PENDING_SIGNAL_TTL))
-        async with self._lock:
-            if unless_online and (online := self._ready_sockets(recipient_id)):
-                return online
-            if sender_id and not self._charge_sender(sender_id, len(payload), now, stored_at):
-                logger.warning("Signal buffer share used up by %s; dropping %s", sender_id[:8], signal_type)
-                return []
-            over_users = (
+        if unless_online and (online := self._ready_sockets(recipient_id)):
+            return online
+        if sender_id and not self._charge_sender(sender_id, len(payload), now, stored_at):
+            logger.warning("Signal buffer share used up by %s; dropping %s", sender_id[:8], signal_type)
+            return []
+        over_users = (
+            recipient_id not in self._pending_call_signals
+            and len(self._pending_call_signals) >= _MAX_PENDING_SIGNAL_USERS
+        )
+        over_bytes = self._pending_signal_bytes + len(payload) > _MAX_PENDING_SIGNAL_BYTES
+        if over_users or over_bytes:
+            self._prune_expired_signals(now)
+            if (
                 recipient_id not in self._pending_call_signals
                 and len(self._pending_call_signals) >= _MAX_PENDING_SIGNAL_USERS
-            )
-            over_bytes = self._pending_signal_bytes + len(payload) > _MAX_PENDING_SIGNAL_BYTES
-            if over_users or over_bytes:
-                self._prune_expired_signals(now)
-                if (
-                    recipient_id not in self._pending_call_signals
-                    and len(self._pending_call_signals) >= _MAX_PENDING_SIGNAL_USERS
-                ) or self._pending_signal_bytes + len(payload) > _MAX_PENDING_SIGNAL_BYTES:
-                    return []  # Still full after pruning — drop the signal
+            ) or self._pending_signal_bytes + len(payload) > _MAX_PENDING_SIGNAL_BYTES:
+                return []  # Still full after pruning — drop the signal
 
-            pending = self._pending_call_signals.setdefault(recipient_id, [])
-            # Evict expired entries
-            kept = [(ts, p) for ts, p in pending if now - ts <= _PENDING_SIGNAL_TTL]
-            self._pending_signal_bytes -= sum(len(p) for _, p in pending) - sum(len(p) for _, p in kept)
-            pending[:] = kept
-            if signal_type == "call_hangup" and (key := _call_key(_signal_fields(payload))):
-                self._drop_pending(pending, lambda f: f.get("type") == _ICE_SIGNAL and _call_key(f) == key)
-            # Cap at a reasonable number to prevent abuse
-            if len(pending) >= _MAX_PENDING_SIGNALS_PER_USER and signal_type != _ICE_SIGNAL:
-                for i, (_, p) in enumerate(pending):
-                    if _signal_type_of(p) == _ICE_SIGNAL:
-                        self._pending_signal_bytes -= len(p)
-                        del pending[i]
-                        break
-            # An ICE candidate only for a call whose offer waits here: alone it's no use.
-            own = _call_key(_signal_fields(payload))
-            offer_waits = signal_type != _ICE_SIGNAL or any(
-                f.get("type") == "call_offer" and _call_key(f) == own for f in (_signal_fields(p) for _, p in pending)
-            )
-            if len(pending) >= _MAX_PENDING_SIGNALS_PER_USER and offer_waits:
-                # Never the signal's own call: a repeated hangup would push out its own offer.
-                oldest = _oldest_call_over(pending, besides=own)
-                if oldest is not None:
-                    self._drop_pending(pending, lambda f: _call_key(f) == oldest)
-            if len(pending) < _MAX_PENDING_SIGNALS_PER_USER:
-                pending.append((stored_at, payload))
-                self._pending_signal_bytes += len(payload)
+        pending = self._pending_call_signals.setdefault(recipient_id, [])
+        # Evict expired entries
+        kept = [(ts, p) for ts, p in pending if now - ts <= _PENDING_SIGNAL_TTL]
+        self._pending_signal_bytes -= sum(len(p) for _, p in pending) - sum(len(p) for _, p in kept)
+        pending[:] = kept
+        if signal_type == "call_hangup" and (key := _call_key(_signal_fields(payload))):
+            self._drop_pending(pending, lambda f: f.get("type") == _ICE_SIGNAL and _call_key(f) == key)
+        # Cap at a reasonable number to prevent abuse
+        if len(pending) >= _MAX_PENDING_SIGNALS_PER_USER and signal_type != _ICE_SIGNAL:
+            for i, (_, p) in enumerate(pending):
+                if _signal_type_of(p) == _ICE_SIGNAL:
+                    self._pending_signal_bytes -= len(p)
+                    del pending[i]
+                    break
+        # An ICE candidate only for a call whose offer waits here: alone it's no use.
+        own = _call_key(_signal_fields(payload))
+        offer_waits = signal_type != _ICE_SIGNAL or any(
+            f.get("type") == "call_offer" and _call_key(f) == own for f in (_signal_fields(p) for _, p in pending)
+        )
+        if len(pending) >= _MAX_PENDING_SIGNALS_PER_USER and offer_waits:
+            # Never the signal's own call: a repeated hangup would push out its own offer.
+            oldest = _oldest_call_over(pending, besides=own)
+            if oldest is not None:
+                self._drop_pending(pending, lambda f: _call_key(f) == oldest)
+        if len(pending) < _MAX_PENDING_SIGNALS_PER_USER:
+            pending.append((stored_at, payload))
+            self._pending_signal_bytes += len(payload)
         return []
 
     def _drop_pending(self, pending: list[tuple[float, str]], drop: Callable[[dict], bool]) -> None:
@@ -524,6 +535,14 @@ class WebSocketManager:
         payload = json.dumps(msg)
 
         if not sockets:
+            if (
+                expect_answer and signal_type == "call_offer"
+                and self._answered_lately(recipient_id, sender_id, call_id)
+            ):
+                # The same offer again, for a call the phone has answered (ringing, busy,
+                # rejected) and whose socket has closed since: nothing to keep, and no push to
+                # wake a phone for a call it already has.
+                return True
             # Recipient offline — buffer the signal for delivery when they connect
             if recipient_exists is not None and not await recipient_exists():
                 return False
@@ -588,10 +607,11 @@ class WebSocketManager:
             # phone its push woke found no call. A socket that signed in while the failed ones
             # were being dropped had its delivery before this: it is closed, so its app
             # connects again and gets the call (_drop_ready_sockets).
+            # Dropped and kept in one step, as in park_unconfirmed_offer.
             async with self._lock:
                 late = self._drop_ready_sockets(recipient_id)
-            for kept_type, kept in watched.signals:
-                await self._store_pending_signal(recipient_id, kept, kept_type, sender_id)
+                for kept_type, kept in watched.signals:
+                    self._store_pending_signal_locked(recipient_id, kept, kept_type, sender_id)
             if late:
                 metrics.active_ws_connections = self.connection_count()
                 self.spawn(self._close_all(late, code=4011, reason="Not reading"))

@@ -947,3 +947,42 @@ async def test_a_repeat_of_an_offer_the_phone_declined_isnt_kept_when_its_socket
 
     assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)  # no push
     assert "bob" not in mgr._pending_call_signals  # and nothing to ring for at its next sign-in
+
+
+async def test_a_sign_in_queued_behind_the_giving_up_still_finds_the_call():
+    """park_unconfirmed_offer drops the phone's sockets and keeps the call in one step. A sign-in
+    whose flush waits for the lock must get the call: kept after the lock was let go, the flush
+    went first (asyncio.Lock wakes waiters in order), found an empty buffer, and the phone,
+    connected and not quiet, never rang."""
+    mgr = WebSocketManager()
+    unread = FakeSocket()
+    await logged_in(mgr, "bob", unread)
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    new_socket = FakeSocket()
+    await mgr.register("bob", new_socket)
+
+    await mgr._lock.acquire()  # someone else holds it: park and the flush queue up, park first
+    park = asyncio.create_task(mgr.park_unconfirmed_offer("bob", "c1"))
+    await asyncio.sleep(0)
+    flush = asyncio.create_task(mgr.flush_pending_signals("bob", new_socket))
+    await asyncio.sleep(0)
+    mgr._lock.release()
+    assert await park == "alice"
+    await flush
+
+    assert [json.loads(p)["type"] for p in new_socket.sent] == ["call_offer"]
+
+
+async def test_a_repeat_of_an_answered_offer_to_a_phone_gone_offline_isnt_kept_or_pushed():
+    """Bob declined, and his app closed its socket since. The caller's app repeats the offer (the
+    relay's reply got lost): it must not wake Bob's phone by push for a call it already has."""
+    mgr = WebSocketManager()
+    await logged_in(mgr, "alice", FakeSocket())
+    bob = FakeSocket()
+    await logged_in(mgr, "bob", bob)
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    await mgr.relay_call_signal("bob", "alice", "call_reject", "c1", "")
+    await mgr.disconnect("bob", bob)
+
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)  # no push
+    assert "bob" not in mgr._pending_call_signals

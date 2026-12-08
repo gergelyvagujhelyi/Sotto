@@ -115,9 +115,9 @@ class SecurityProvidersTest {
     }
 
     @Test
-    fun `a call's signals are encrypted the same way whichever provider does it`() {
-        // CallManager asks for "AES/GCM/NoPadding" without naming a provider: the other phone
-        // may get its answer from Bouncy Castle (an older Sotto) or from the system (this one).
+    fun `AES-GCM and SHA-256 give the same results whichever provider does it`() {
+        // Code that asks for "AES/GCM/NoPadding" or SHA-256 without naming a provider now gets
+        // the system's, where it used to get Bouncy Castle's; the results must not change.
         // Here "the system" is the JDK's provider; against Android's own (AndroidOpenSSL) the
         // same comparison was made on a phone, and it isn't part of this test.
         installBouncyCastle()
