@@ -63,8 +63,8 @@ fun WindowBackgroundFollows(amoledBlack: Boolean, alwaysDark: Boolean = false) {
         val window = (view.context as? Activity)?.window ?: return@SideEffect
         val color = when {
             black -> android.graphics.Color.BLACK
-            // A screen that's dark in light mode too (a call): not the light window behind it.
-            alwaysDark -> view.context.getColor(R.color.dark_window_background)
+            // A screen that's dark in light mode too (a call): its own dark colour, not the light window.
+            alwaysDark -> view.context.getColor(R.color.call_window_background)
             else -> view.context.getColor(R.color.window_background)
         }
         window.setBackgroundDrawable(color.toDrawable())

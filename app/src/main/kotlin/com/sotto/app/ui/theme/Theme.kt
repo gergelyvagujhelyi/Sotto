@@ -112,6 +112,7 @@ private val DarkColors = darkColorScheme(
     scrim = Color.Black,
     surfaceBright = Color(0xFF3A3A3A),
     surfaceDim = Color(0xFF161616),
+    // The call screen's colour; colors.xml's call_window_background matches it.
     surfaceContainerLowest = Color(0xFF101010),
     surfaceContainerLow = Color(0xFF1C1C1C),
     surfaceContainer = Color(0xFF242424),
