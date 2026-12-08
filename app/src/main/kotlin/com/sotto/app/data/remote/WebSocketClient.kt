@@ -460,14 +460,16 @@ class WebSocketClient @Inject constructor(
         // A real try (an account and a relay): counted for Settings > Diagnostics.
         recordAttempt()
         client.webSocket("$baseUrl/v1/ws") {
+            // Connected: from here it is the sign-in. The relay's answer may take up to
+            // SIGN_IN_TIMEOUT_MS, and a push that comes meanwhile must not take the wait for a
+            // stuck connect. Marked before the token goes out, so the relay never has a sign-in
+            // of a socket that still shows as connecting.
+            markState(generation, SocketState.SIGNING_IN)
             // Authenticate with signed token
             send(buildJsonObject {
                 put("type", "auth")
                 put("token", token)
             }.toString())
-            // Connected, waiting for the relay's answer: that may take up to SIGN_IN_TIMEOUT_MS,
-            // and a push that comes meanwhile must not take the wait for a stuck connect.
-            markState(generation, SocketState.SIGNING_IN)
 
             // Without an answer the session would wait for good (nothing pings it before the
             // sign-in): after SIGN_IN_TIMEOUT_MS it's a failed try instead, retried.

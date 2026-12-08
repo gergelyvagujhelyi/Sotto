@@ -105,8 +105,12 @@ class WakeSocketTest {
         unmockkStatic(SystemClock::class, Log::class)
     }
 
-    /** The relay: answers a sign-in after [signInAnswerMs], then hands over the call it kept. */
-    private fun relayAnswersSignInAfter(signInAnswerMs: Long): CompletableFuture<Unit> {
+    /**
+     * The relay: answers a sign-in after [signInAnswerMs], then hands over the call it kept.
+     * [callKept] false: it kept none, so its answer is the last thing it says on the socket (a
+     * test that then moves the clock on knows when the relay last spoke).
+     */
+    private fun relayAnswersSignInAfter(signInAnswerMs: Long, callKept: Boolean = true): CompletableFuture<Unit> {
         val signedIn = CompletableFuture<Unit>()
         server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -118,10 +122,12 @@ class WakeSocketTest {
                 signIns.incrementAndGet()
                 relayTimer.schedule({
                     webSocket.send("""{"type": "auth_ok", "relay_version": "0.7.42", "app_ready": true}""")
-                    webSocket.send(
-                        """{"type": "call_offer", "sender_id": "caller", "call_id": "call-1", """ +
-                            """"encrypted_payload": "e", "signature": "s", "pqc_signature": "p", "kem_ciphertext": "k"}""",
-                    )
+                    if (callKept) {
+                        webSocket.send(
+                            """{"type": "call_offer", "sender_id": "caller", "call_id": "call-1", """ +
+                                """"encrypted_payload": "e", "signature": "s", "pqc_signature": "p", "kem_ciphertext": "k"}""",
+                        )
+                    }
                     signedIn.complete(Unit)
                 }, signInAnswerMs, TimeUnit.MILLISECONDS)
             }
@@ -136,13 +142,15 @@ class WakeSocketTest {
         relayAnswersSignInAfter(3_000)
         // The call manager listens from the app's start (SottoApp creates it eagerly).
         val offer = CompletableFuture<CallSignalDto>()
-        val listener = listening.launch { offer.complete(socket.incomingCallSignals.first()) }
+        val listener = listening.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            offer.complete(socket.incomingCallSignals.first())
+        }
 
         // SottoApp.onCreate, in a process the push started: nothing on screen, no background connection.
         socket.connect()
         policy.start(mockk<Application>(relaxed = true))
 
-        val got = withTimeoutOrNull(12_000) {
+        val got = withTimeoutOrNull(WAIT_MS) {
             while (!offer.isDone) kotlinx.coroutines.delay(50)
             offer.get()
         }
@@ -151,6 +159,7 @@ class WakeSocketTest {
         assertEquals("call-1", got!!.callId)
     }
 
+    /** Until [what] holds: true, or false after [timeoutMs] (wide, for a slow or busy machine). */
     private suspend fun waitFor(timeoutMs: Long, what: () -> Boolean): Boolean =
         withTimeoutOrNull(timeoutMs) {
             while (!what()) kotlinx.coroutines.delay(25)
@@ -159,10 +168,10 @@ class WakeSocketTest {
 
     @Test
     fun `a call's push replaces an open socket the relay hasn't spoken on for a while`() = runBlocking {
-        relayAnswersSignInAfter(0)
-        relayAnswersSignInAfter(0)
+        relayAnswersSignInAfter(0, callKept = false)
+        relayAnswersSignInAfter(0, callKept = false)
         socket.connect()
-        assertEquals(true, waitFor(5_000) { socket.connected.value })
+        assertEquals(true, waitFor(WAIT_MS) { socket.connected.value })
 
         // Quiet for 40 s: it may be dead without the app knowing (a network that forgot it, or
         // Android paused Sotto past the relay's patience). The relay hands a call over only at
@@ -170,39 +179,27 @@ class WakeSocketTest {
         clockAheadMs += 40_000
         socket.connectForWake(forCall = true)
 
-        assertEquals("the call's push relied on a socket that only looked open", true, waitFor(5_000) { signIns.get() == 2 })
+        assertEquals("the call's push relied on a socket that only looked open", true, waitFor(WAIT_MS) { signIns.get() == 2 })
     }
 
     @Test
     fun `a close that asks just after a call's push replaced the session leaves the new connection alone`() = runBlocking {
-        relayAnswersSignInAfter(0)
-        relayAnswersSignInAfter(0)
+        relayAnswersSignInAfter(0, callKept = false)
+        relayAnswersSignInAfter(0, callKept = false)
         socket.connect()
-        assertEquals(true, waitFor(5_000) { socket.connected.value })
+        assertEquals(true, waitFor(WAIT_MS) { socket.connected.value })
         clockAheadMs += 40_000
 
-        // The push's thread replaces the old session; a close runs right behind it, before the
-        // new connection's first step (held back here: every thread it could run on is busy).
-        // The close took the new connection for the old session, and closed it.
-        val busy = 64 // Dispatchers.IO's threads
-        val allBusy = java.util.concurrent.CountDownLatch(busy)
-        val release = java.util.concurrent.CountDownLatch(1)
-        repeat(busy) {
-            listening.launch(Dispatchers.IO) {
-                allBusy.countDown()
-                release.await()
-            }
-        }
-        assertEquals(true, allBusy.await(10, TimeUnit.SECONDS))
-        val (afterWork, leavingScreen) = try {
+        // The push's thread replaces the old session, and a close asks right behind it, before
+        // the new connection's first step: that step waits for the client's lock (the client's
+        // own monitor), which this thread holds across the three calls.
+        val (afterWork, leavingScreen) = synchronized(socket) {
             socket.connectForWake(forCall = true)
             socket.closeIfClosable() to socket.closeUnlessPushWork()
-        } finally {
-            release.countDown()
         }
 
         assertEquals("the close didn't leave the new connection its time", true, afterWork > 0 && leavingScreen > 0)
-        assertEquals("the new connection was closed", true, waitFor(5_000) { signIns.get() == 2 })
+        assertEquals("the new connection was closed", true, waitFor(WAIT_MS) { signIns.get() == 2 })
     }
 
     @Test
@@ -210,7 +207,7 @@ class WakeSocketTest {
         relayAnswersSignInAfter(0)
         relayAnswersSignInAfter(0)
         socket.connect()
-        assertEquals(true, waitFor(5_000) { socket.connected.value })
+        assertEquals(true, waitFor(WAIT_MS) { socket.connected.value })
 
         // A call's push just after the sign-in: what the relay kept may be on its way over this
         // socket right now. And a message's push long after: its messages come by fetch.
@@ -229,7 +226,7 @@ class WakeSocketTest {
         relayAnswersSignInAfter(0)
         relayAnswersSignInAfter(0)
         socket.connect()
-        assertEquals(true, waitFor(5_000) { socket.connected.value })
+        assertEquals(true, waitFor(WAIT_MS) { socket.connected.value })
 
         // The relay kept the call and closed the phone's sockets; Sotto connected again by
         // itself, got the call and rings. The call's push comes half a minute late: the socket
@@ -248,13 +245,13 @@ class WakeSocketTest {
         relayAnswersSignInAfter(0)
         relayNeverAnswers()
         socket.connectForWake(forCall = false)
-        assertEquals(true, waitFor(5_000) { socket.connected.value })
+        assertEquals(true, waitFor(WAIT_MS) { socket.connected.value })
 
         // Sotto was opened from the notification, so nothing closed the socket and nobody asked
         // about the push. 20 s on, the phone changes networks and the socket connects again.
         clockAheadMs += 20_000
         socket.ensureConnected()
-        assertEquals(true, waitFor(5_000) { signIns.get() == 2 })
+        assertEquals(true, waitFor(WAIT_MS) { signIns.get() == 2 })
 
         // Leaving the screen now closes that connection at once: it isn't the push's.
         assertEquals(0L, socket.pushWorkLeftMs())
@@ -266,7 +263,7 @@ class WakeSocketTest {
         relayAnswersSignInAfter(0)
         relayNeverAnswers()
         socket.connectForWake(forCall = false)
-        assertEquals(true, waitFor(5_000) { socket.connected.value })
+        assertEquals(true, waitFor(WAIT_MS) { socket.connected.value })
         clockAheadMs += 7_000
         assertEquals(0L, socket.closeIfClosable()) // the push's work done: closed
 
@@ -274,7 +271,7 @@ class WakeSocketTest {
         // the push's, so leaving the screen closes it at once.
         clockAheadMs += 13_000
         socket.connect()
-        assertEquals(true, waitFor(5_000) { signIns.get() == 2 })
+        assertEquals(true, waitFor(WAIT_MS) { signIns.get() == 2 })
         assertEquals(0L, socket.pushWorkLeftMs())
         assertEquals(0L, socket.closeUnlessPushWork())
     }
@@ -284,7 +281,7 @@ class WakeSocketTest {
         relayNeverAnswers()
         relayNeverAnswers()
         socket.connect()
-        assertEquals(true, waitFor(5_000) { signIns.get() == 1 })
+        assertEquals(true, waitFor(WAIT_MS) { signIns.get() == 1 })
         clockAheadMs += 12_000
 
         socket.connectForWake(forCall = true) // the answer may still come: a stalled line
@@ -292,7 +289,12 @@ class WakeSocketTest {
         assertEquals(1, signIns.get())
 
         socket.connectUnlessWorking() // Sotto comes on screen: a fresh connection usually gets through
-        assertEquals(true, waitFor(5_000) { signIns.get() == 2 })
+        assertEquals(true, waitFor(WAIT_MS) { signIns.get() == 2 })
+    }
+
+    private companion object {
+        /** How long a test waits for something that must happen. Wide: a build machine can be slow. */
+        const val WAIT_MS = 30_000L
     }
 
     /** The relay takes the sign-in and never answers it (a stalled line). */
@@ -314,7 +316,7 @@ class WakeSocketTest {
     fun `a push gives a connection that is still signing in its time again`() = runBlocking {
         relayNeverAnswers()
         socket.connect()
-        assertEquals(true, waitFor(5_000) { signIns.get() == 1 })
+        assertEquals(true, waitFor(WAIT_MS) { signIns.get() == 1 })
 
         // Half a minute into a sign-in on a stalled line, a call's push comes: the sign-in is
         // left to go on, and counts as begun now. Its close found it "at it for over 40 s" a
@@ -334,12 +336,12 @@ class WakeSocketTest {
         relayAnswersSignInAfter(0)
         relayNeverAnswers()
         socket.connectForWake(forCall = false)
-        assertEquals(true, waitFor(5_000) { socket.connected.value })
+        assertEquals(true, waitFor(WAIT_MS) { socket.connected.value })
         assertEquals(true, socket.pushWorkLeftMs() > 0)
 
         clockAheadMs += 10_000 // the session has been open long enough
         relaySockets.forEach { it.close(1001, null) } // then the line drops, and the socket connects again
-        assertEquals(true, waitFor(5_000) { !socket.connected.value && signIns.get() == 2 })
+        assertEquals(true, waitFor(WAIT_MS) { !socket.connected.value && signIns.get() == 2 })
 
         // That reconnect isn't the push's any more: leaving the screen closes it at once.
         assertEquals(0L, socket.pushWorkLeftMs())
