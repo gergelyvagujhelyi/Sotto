@@ -81,8 +81,8 @@ class ConversationRepositoryImpl @Inject constructor(
         // Unread is what they wrote. A request from before "Wants to connect" stopped being
         // counted has one too many: it goes now, as the count first shows now.
         conversationDao.capUnreadToUnseen(conversationId)
-        // Whatever becomes of the notification, the request is accepted, and the caller goes on
-        // to send the user's name: no failure here is passed on, a cancellation included.
+        // Whatever becomes of the notification, the request is accepted: no failure here is
+        // passed on to the caller, which has the user's name still to send.
         runCatching { settleRequestNotification(chat) }
     }
 
