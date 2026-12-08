@@ -36,6 +36,37 @@ object PhotoShrinker {
     private val QUALITIES = intArrayOf(82, 72, 62, 52, 42)
 
     /**
+     * Copies picked photos into this app's cache at once: an album is read one photo at a time
+     * over many seconds, and the picker's permission to read them may end with the screen
+     * that asked (on older phones). A photo that can't be copied keeps its own address (it
+     * fails to open later, and the user hears it). [releasePicked] deletes the copies.
+     */
+    suspend fun holdPicked(context: Context, uris: List<Uri>): List<Uri> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val dir = java.io.File(context.cacheDir, "picked").apply { mkdirs() }
+            // Left behind by a send the process didn't live to finish.
+            dir.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 3_600_000L }?.forEach { it.delete() }
+            uris.map { uri ->
+                runCatching {
+                    val file = java.io.File.createTempFile("photo", ".img", dir)
+                    try {
+                        val input = context.contentResolver.openInputStream(uri) ?: error("unreadable")
+                        input.use { i -> file.outputStream().use { i.copyTo(it) } }
+                    } catch (e: Exception) {
+                        file.delete()
+                        throw e
+                    }
+                    Uri.fromFile(file)
+                }.getOrDefault(uri)
+            }
+        }
+
+    /** Deletes the copies [holdPicked] made. */
+    fun releasePicked(uris: List<Uri>) {
+        uris.filter { it.scheme == "file" }.forEach { uri -> uri.path?.let { java.io.File(it).delete() } }
+    }
+
+    /**
      * The photo at [uri] shrunk to send, off the main thread, and with [hd] its full-size copy
      * too. Null when it isn't a picture this phone can decode.
      */

@@ -388,6 +388,7 @@ fun ChatScreen(
         onCancelReply = viewModel::cancelReply,
         onReact = viewModel::react,
         onUnsend = viewModel::unsend,
+        onUnsendAlbum = viewModel::unsendAll,
         onSendVoice = { recording -> gated(onCancel = { recording.file.delete() }) { viewModel.sendVoice(recording) } },
         onSendPhotos = { uris, hd, caption -> gated { viewModel.sendPhotos(uris, hd, caption) } },
         loadHd = viewModel::loadHd,
@@ -752,9 +753,13 @@ fun ChatContent(
                 .map { ReactionEntry(it.reactorName, it.reactorId, it.emoji, it.isMine) }
             else -> listOfNotNull(
                 members.firstNotNullOfOrNull { it.theirReaction }?.let { ReactionEntry(quoteName, avatarSeed, it, isMine = false) },
-                message.myReaction?.let { ReactionEntry(myself?.second ?: youName, myself?.first ?: "", it, isMine = true) },
+                members.firstNotNullOfOrNull { it.myReaction }?.let { ReactionEntry(myself?.second ?: youName, myself?.first ?: "", it, isMine = true) },
             )
         }
+        // Our reaction is taken back from the photo that has it.
+        val mineOn = members.firstOrNull { m ->
+            if (group != null) group.reactions[m.id].orEmpty().any { it.isMine } else m.myReaction != null
+        } ?: message
         // Closes when all were taken back while it showed, or the message is gone. Kept across a
         // rotation or a restart; then the reactions come a moment after the messages, and if
         // none come within 3 s (taken back meanwhile) it closes rather than wait unseen.
@@ -776,7 +781,7 @@ fun ChatContent(
             val mine = entries.firstOrNull { it.isMine }?.emoji
             ReactionsSheet(
                 entries = entries,
-                onRemoveMine = if (message.canReact && mine != null) ({ onReact(message, mine) }) else null,
+                onRemoveMine = if (mineOn != null && mineOn.canReact && mine != null) ({ onReact(mineOn, mine) }) else null,
                 onChange = if (message.canReact) ({ scrollToPick = rid }) else null,
                 onDismiss = { reactionsFor = null },
             )
@@ -1572,22 +1577,25 @@ private fun ChatRowItem(
                 val haptics = LocalHapticFeedback.current
                 val clipboard = LocalClipboardManager.current
                 val context = LocalContext.current
+                // An album's bubble: replying and copying act on its first photo (the one with the
+                // caption), reacting on the photo that has our reaction (an older app reacts photo
+                // by photo) or else the first; it shows the reactions to any of its photos, and the
+                // ticks and the retry follow the photo furthest behind.
+                val photos = row.album
+                val members = photos.ifEmpty { listOf(message) }
+                val reactOn = members.firstOrNull { m ->
+                    if (group != null) group.reactions[m.id].orEmpty().any { it.isMine } else m.myReaction != null
+                } ?: message
                 val react = { emoji: String ->
                     picking = false
                     pickingMore = false
-                    onReact(message, emoji)
+                    onReact(reactOn, emoji)
                 }
                 // The picker never takes focus (so the keyboard stays): Back closes it here.
                 BackHandler(enabled = picking) {
                     picking = false
                     pickingMore = false
                 }
-                // An album's bubble: reacting, replying and copying act on its first photo (the
-                // one with the caption); it shows the reactions to any of its photos (an older
-                // app shows them one by one), and the ticks and the retry follow the photo
-                // furthest behind.
-                val photos = row.album
-                val members = photos.ifEmpty { listOf(message) }
                 val status = if (photos.isEmpty()) message else behindmost(photos, group)
                 val groupReactions = if (group == null) emptyList() else members.flatMap { group.reactions[it.id].orEmpty() }.distinctBy { it.reactorId to it.emoji }
                 // Failed, but it goes again by itself once there's a connection: shown as waiting, by
@@ -1605,7 +1613,7 @@ private fun ChatRowItem(
                 }
                 // A group message partway delivered or read shows how far ("1/2").
                 val ticks = if (group != null && status.isOutgoing) groupTicks(status.shownState, group.progress[status.id]) else status.shownState to null
-                val myReaction = if (group != null) groupReactions.firstOrNull { it.isMine }?.emoji else message.myReaction
+                val myReaction = if (group != null) groupReactions.firstOrNull { it.isMine }?.emoji else reactOn.myReaction
                 SwipeToReply(
                     enabled = message.canReply,
                     onReply = { onReply(message) },
@@ -1704,7 +1712,7 @@ private fun ChatRowItem(
                             if (group != null) {
                                 BubbleReactions(null, myReaction, others = groupReactions.filter { !it.isMine }.map { it.reactorName to it.emoji })
                             } else {
-                                BubbleReactions(members.firstNotNullOfOrNull { it.theirReaction }, message.myReaction, contactName)
+                                BubbleReactions(members.firstNotNullOfOrNull { it.theirReaction }, reactOn.myReaction, contactName)
                             }
                             ).takeUnless { it.isEmpty },
                         onReactionsClick = onReactionsClick,
@@ -1749,10 +1757,11 @@ private fun ChatRowItem(
                     )
                     // Who read up to here (Messenger's little circles), under our group message.
                     if (group != null && message.isOutgoing && !message.state.isUnsent) {
-                        // An album: whoever read up to any of its photos.
-                        photos.ifEmpty { listOf(message) }.flatMap { group.readUpTo[it.id].orEmpty() }.distinct()
-                            .takeIf { it.isNotEmpty() }
-                            ?.let { ids -> ReadCircles(ids.map { group.nameOf(it) to it }, Modifier.align(Alignment.End)) }
+                        // An album: whoever read up to its latest photo, where the row is (one who read
+                        // only an earlier photo hasn't read the messages between).
+                        group.readUpTo[members.maxBy { it.timestamp }.id]?.let { ids ->
+                            ReadCircles(ids.map { group.nameOf(it) to it }, Modifier.align(Alignment.End))
+                        }
                     }
                     }
                 }

@@ -407,6 +407,7 @@ class ChatViewModel @Inject constructor(
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
         viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
+            var held = emptyList<android.net.Uri>()
             try {
                 // Each photo's place in the album, counting those in the chat: the caption and the
                 // reply go with the one at 0. A failed photo that was stored stays as failed (and
@@ -414,7 +415,8 @@ class ChatViewModel @Inject constructor(
                 var index = 0
                 // Said once all are handed over: each send clears the last error.
                 var problem: UiText? = null
-                for (uri in picked) {
+                held = com.sotto.app.media.PhotoShrinker.holdPicked(appContext, picked)
+                for (uri in held) {
                     // One at a time: a photo is read, shrunk and handed over before the next is read.
                     val photo = com.sotto.app.media.PhotoShrinker.prepare(appContext, uri, hd)
                     if (photo == null) {
@@ -445,6 +447,31 @@ class ChatViewModel @Inject constructor(
                     if (first && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
                 }
                 if (problem != null && _sendError.value == null) _sendError.value = problem
+            } finally {
+                com.sotto.app.media.PhotoShrinker.releasePicked(held)
+                album?.let(AlbumSends::end)
+            }
+        }
+    }
+
+    /**
+     * Unsends an album's [messages], all of them even if the user leaves the chat; meanwhile
+     * the album counts as in flight, so it isn't offered for unsending a second time.
+     */
+    fun unsendAll(messages: List<Message>) {
+        val unsendable = messages.filter { it.canUnsend }
+        if (unsendable.isEmpty()) return
+        val album = unsendable.first().media?.album
+        album?.let(AlbumSends::start)
+        viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
+            try {
+                for (message in unsendable) {
+                    try {
+                        messageRepository.unsend(message.id)
+                    } catch (e: Exception) {
+                        _sendError.value = UiText.res(R.string.chat_error_unsend)
+                    }
+                }
             } finally {
                 album?.let(AlbumSends::end)
             }
