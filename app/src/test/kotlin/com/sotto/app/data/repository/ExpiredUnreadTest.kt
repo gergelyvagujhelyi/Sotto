@@ -22,8 +22,12 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -148,6 +152,34 @@ class ExpiredUnreadTest {
         coVerify(exactly = 0) { conversationDao.capUnreadToUnseen(any()) }
         coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
         coVerify(exactly = 0) { groupRepo.unreadMessagesGone(any()) }
+    }
+
+    @Test
+    fun `a sweep that fails after the messages are gone still puts their chats right`() = runTest {
+        expiredUnreadIn("conv")
+        // The chat list's lines can't be cleared just now: the messages are deleted all the same.
+        coEvery { conversationDao.clearPreviewsWithoutMessage() } throws IllegalStateException("database is busy")
+
+        runCatching { repo.deleteExpiredMessages() }
+
+        coVerify { conversationDao.capUnreadToUnseen("conv") }
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+    }
+
+    @Test
+    fun `a sweep that is stopped once the messages are gone still puts their chats right`() = runTest {
+        expiredUnreadIn("conv")
+        // What stops a background job (no connection any more) lands in the middle of the sweep.
+        val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
+            coEvery { messageDao.deleteExpired(any()) } coAnswers { this@launch.cancel(); 1 }
+            // The database's next call is where a stopped job would notice and leave.
+            coEvery { conversationDao.clearPreviewsWithoutMessage() } coAnswers { yield() }
+            repo.deleteExpiredMessages()
+        }
+        sweep.join()
+
+        coVerify { conversationDao.capUnreadToUnseen("conv") }
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
     }
 
     @Test

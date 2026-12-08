@@ -133,28 +133,37 @@ class MessageRepositoryImpl @Inject constructor(
     }
 
     override suspend fun deleteExpiredMessages() {
-        val now = System.currentTimeMillis()
         // The chats that lose a message nobody read: looked up before it goes, put right after.
-        val unreadGoing = LinkedHashSet(messageDao.chatsWithUnseenExpired(now))
-        var deleted = messageDao.deleteExpired(now)
-        // Message-history retention (Settings → Message history).
-        val retentionDays = try {
-            settingsRepository.get().getPrivacySettings().first().localDataRetentionDays
-        } catch (e: Exception) {
-            0 // settings unreadable: skip retention, but still clear expired previews below
-        }
-        if (retentionDays > 0) {
-            val before = now - retentionDays * DAY_MS
-            unreadGoing += messageDao.chatsWithUnseenOlderThan(before)
-            deleted += messageDao.deleteAllOlderThan(before)
-        }
-        if (deleted > 0) {
-            // Don't keep the plaintext of a deleted message in the conversation list.
-            conversationDao.clearPreviewsWithoutMessage()
+        val unreadGoing = LinkedHashSet<String>()
+        // Not to be stopped between the two (a background job is, when the connection goes): which
+        // chats lost what is only known here, and the next sweep wouldn't find them again.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            try {
+                val now = System.currentTimeMillis()
+                unreadGoing += messageDao.chatsWithUnseenExpired(now)
+                var deleted = messageDao.deleteExpired(now)
+                // Message-history retention (Settings → Message history).
+                val retentionDays = try {
+                    settingsRepository.get().getPrivacySettings().first().localDataRetentionDays
+                } catch (e: Exception) {
+                    0 // settings unreadable: skip retention, but still clear expired previews below
+                }
+                if (retentionDays > 0) {
+                    val before = now - retentionDays * DAY_MS
+                    unreadGoing += messageDao.chatsWithUnseenOlderThan(before)
+                    deleted += messageDao.deleteAllOlderThan(before)
+                }
+                if (deleted > 0) {
+                    // Don't keep the plaintext of a deleted message in the conversation list.
+                    conversationDao.clearPreviewsWithoutMessage()
+                }
+            } finally {
+                // Nor count it as unread, nor keep it in a notification, whatever failed above
+                // once it was gone. One chat failing doesn't stop the rest.
+                unreadGoing.forEach { chat -> runCatching { unreadMessagesGone(chat) } }
+            }
         }
         runCatching { groups.get().prune() }
-        // Nor count it as unread, nor keep it in a notification. One chat failing doesn't stop the rest.
-        unreadGoing.forEach { chat -> runCatching { unreadMessagesGone(chat) } }
         sweepMedia()
     }
 
