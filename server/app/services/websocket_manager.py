@@ -86,6 +86,8 @@ _SENDER_ACCOUNTING_HIGH_WATER = 2000
 _ICE_SIGNAL = "call_ice_candidate"
 # A peer that stops reading must not block senders (or the manager) forever.
 _SEND_TIMEOUT = 5.0  # seconds
+# How many answered calls are remembered at most (each for _PENDING_SIGNAL_TTL).
+_MAX_ANSWERED_CALLS = 10_000
 
 
 class WebSocketManager:
@@ -106,6 +108,9 @@ class WebSocketManager:
         self._buffered_by_sender: Dict[str, list[tuple[float, int]]] = {}
         # (callee_id, call_id) → an offer delivered to sockets whose app hasn't answered.
         self._unconfirmed: Dict[tuple[str, str], _UnconfirmedOffer] = {}
+        # (callee_id, caller_id, call_id) → when the callee's app answered that call (ringing,
+        # busy, reject, hangup), for _PENDING_SIGNAL_TTL: its offer, sent again, isn't watched.
+        self._answered: Dict[tuple[str, str, str], float] = {}
         self._tasks: set[asyncio.Task] = set()
 
     def spawn(self, job: Awaitable[None]) -> None:
@@ -127,16 +132,58 @@ class WebSocketManager:
         took it. Close them, keep the call's signals for the app's next connection, and
         return the caller, so the app can be woken by push. None when the app answered,
         or the call ended, meanwhile."""
-        entry = self._unconfirmed.pop((callee_id, call_id), None)
-        if entry is None:
-            return None
+        # In one step (nothing in here waits): the offer stops being watched and the phone's
+        # sockets stop taking signals. A candidate of the caller's that comes from now on is
+        # kept, where it would have gone into a socket nobody reads.
+        async with self._lock:
+            entry = self._unconfirmed.pop((callee_id, call_id), None)
+            if entry is None:
+                return None
+            dropped = self._drop_ready_sockets(callee_id)
+        dropped += [ws for ws in entry.sockets if ws not in dropped]
+        metrics.active_ws_connections = self.connection_count()
         logger.info("Call offer to %s unanswered: closing its unread socket, keeping the call", callee_id[:8])
-        for ws in entry.sockets:
-            await self.disconnect(callee_id, ws)
-            await self._close(ws, code=4011, reason="Not reading")
+        # Kept before the sockets are closed (that can take seconds when a peer stopped
+        # reading): the caller, for the push, goes back at once, and an app that connects again
+        # meanwhile finds the call. It used to find an empty buffer, filled just after its
+        # delivery, and never rang.
         for signal_type, payload in entry.signals:
             await self._store_pending_signal(callee_id, payload, signal_type, entry.caller_id)
+        self.spawn(self._close_all(dropped, code=4011, reason="Not reading"))
         return entry.caller_id
+
+    def _drop_ready_sockets(self, user_id: str) -> list:
+        """Take every socket of the user that is ready (it had its delivery of what was kept) out
+        of use and return them, to be closed. Caller holds the lock.
+
+        For a call that is kept from now on: a socket that didn't get its offer (one that signed
+        in after the offer went to the phone's old, dead socket) would leave the call waiting
+        beside a connected phone, and the push would wake an app that sees no reason to connect
+        again. Closed by the relay, the app connects again by itself, and that sign-in hands it
+        the call. A socket still signing in stays: its own delivery will bring the call."""
+        conns = self._connections.get(user_id)
+        if conns is None:
+            return []
+        ready = [ws for ws, is_ready in conns.items() if is_ready]
+        for ws in ready:
+            del conns[ws]
+        if not conns:
+            del self._connections[user_id]
+        return ready
+
+    async def _close_all(self, sockets: list, code: int, reason: str) -> None:
+        await asyncio.gather(*(self._close(ws, code=code, reason=reason) for ws in sockets))
+
+    def _note_answered(self, callee_id: str, caller_id: str, call_id: str) -> None:
+        key = (callee_id, caller_id, call_id)
+        self._answered.pop(key, None)  # noted again: it moves to the end, the newest
+        while len(self._answered) >= _MAX_ANSWERED_CALLS:
+            del self._answered[next(iter(self._answered))]  # the oldest goes
+        self._answered[key] = time.monotonic()
+
+    def _answered_lately(self, callee_id: str, caller_id: str, call_id: str) -> bool:
+        at = self._answered.get((callee_id, caller_id, call_id))
+        return at is not None and time.monotonic() - at <= _PENDING_SIGNAL_TTL
 
     async def connect(self, user_id: str, websocket: WebSocket) -> None:
         await websocket.accept()
@@ -350,10 +397,15 @@ class WebSocketManager:
 
     async def _store_pending_signal(
         self, recipient_id: str, payload: str, signal_type: str = "", sender_id: str = "",
-        ttl: float = _PENDING_SIGNAL_TTL,
-    ) -> None:
+        ttl: float = _PENDING_SIGNAL_TTL, unless_online: bool = False,
+    ) -> list:
         """Buffer a call signal for a user who is currently offline, for ``ttl`` seconds (at
         most _PENDING_SIGNAL_TTL).
+
+        ``unless_online``: if the user has a socket that got its delivery of what was kept, the
+        signal isn't kept and those sockets are returned, for the caller to send it to. Checked
+        under the same lock as the buffer: a phone can't sign in between the check and the store.
+        Otherwise an empty list.
 
         A hangup frees its call's ICE candidates: they're no use any more. When the per-user
         buffer is full, ICE candidates give way to control signals (a dropped hangup would leave
@@ -367,9 +419,11 @@ class WebSocketManager:
         # Stored as if older, so the one expiry check (_PENDING_SIGNAL_TTL) ends it after ttl.
         stored_at = now - (_PENDING_SIGNAL_TTL - min(ttl, _PENDING_SIGNAL_TTL))
         async with self._lock:
+            if unless_online and (online := self._ready_sockets(recipient_id)):
+                return online
             if sender_id and not self._charge_sender(sender_id, len(payload), now, stored_at):
                 logger.warning("Signal buffer share used up by %s; dropping %s", sender_id[:8], signal_type)
-                return
+                return []
             over_users = (
                 recipient_id not in self._pending_call_signals
                 and len(self._pending_call_signals) >= _MAX_PENDING_SIGNAL_USERS
@@ -381,7 +435,7 @@ class WebSocketManager:
                     recipient_id not in self._pending_call_signals
                     and len(self._pending_call_signals) >= _MAX_PENDING_SIGNAL_USERS
                 ) or self._pending_signal_bytes + len(payload) > _MAX_PENDING_SIGNAL_BYTES:
-                    return  # Still full after pruning — drop the signal
+                    return []  # Still full after pruning — drop the signal
 
             pending = self._pending_call_signals.setdefault(recipient_id, [])
             # Evict expired entries
@@ -410,6 +464,7 @@ class WebSocketManager:
             if len(pending) < _MAX_PENDING_SIGNALS_PER_USER:
                 pending.append((stored_at, payload))
                 self._pending_signal_bytes += len(payload)
+        return []
 
     def _drop_pending(self, pending: list[tuple[float, str]], drop: Callable[[dict], bool]) -> None:
         """Remove the buffered signals ``drop`` picks (by their fields). Caller holds the lock."""
@@ -443,7 +498,12 @@ class WebSocketManager:
         """
         # The callee's app answered (it reads its socket), or the call is over.
         if signal_type in _CONFIRMING_SIGNALS:
-            self._unconfirmed.pop((sender_id, call_id), None)
+            answered = self._unconfirmed.pop((sender_id, call_id), None)
+            # Remembered only when it is the callee's answer: ringing, busy and reject are, and
+            # a hangup is when it ends an offer that waited for an answer. (A caller's own
+            # hangup comes this way too, and names no call of the other phone's.)
+            if signal_type != "call_hangup" or (answered is not None and answered.caller_id == recipient_id):
+                self._note_answered(callee_id=sender_id, caller_id=recipient_id, call_id=call_id)
         if signal_type == "call_hangup":
             self._unconfirmed.pop((recipient_id, call_id), None)
 
@@ -467,27 +527,139 @@ class WebSocketManager:
             # Recipient offline — buffer the signal for delivery when they connect
             if recipient_exists is not None and not await recipient_exists():
                 return False
-            await self._store_pending_signal(recipient_id, payload, signal_type, sender_id)
-            return False
+            # Kept, in one step with looking for a socket once more: the account check took a
+            # moment (a database query), and a phone that signed in during it has had its
+            # delivery of what was kept. Kept now, the signal would wait beside a connected
+            # phone (a candidate was lost for the call): it's sent instead.
+            sockets = await self._store_pending_signal(
+                recipient_id, payload, signal_type, sender_id, unless_online=True,
+            )
+            if not sockets:
+                return False
 
-        results = await asyncio.gather(*(self._send(recipient_id, ws, payload) for ws in sockets))
-        delivered = any(results)
-        if signal_type in _CALL_ENDING_SIGNALS:
-            # Also for the phone's next socket, in case this one was already dead.
-            await self._store_pending_signal(recipient_id, payload, signal_type, sender_id, ttl=_DELIVERED_COPY_TTL)
         key = (recipient_id, call_id)
-        if delivered and expect_answer and signal_type == "call_offer":
+        watched: Optional[_UnconfirmedOffer] = None
+        # An offer is watched until the callee's app answers it. Not one it answered already:
+        # the caller's app sends its offer again when the relay's reply to the first got lost,
+        # the callee's app drops the repeat without a word, and watching it ended with the
+        # relay closing the socket of a phone that was ringing.
+        is_offer = expect_answer and signal_type == "call_offer"
+        answered = is_offer and self._answered_lately(recipient_id, sender_id, call_id)
+        if is_offer and not answered:
             now = time.monotonic()
             for stale in [k for k, e in self._unconfirmed.items() if now - e.created > _UNCONFIRMED_MAX_AGE]:
                 del self._unconfirmed[stale]
-            self._unconfirmed[key] = _UnconfirmedOffer(
-                caller_id=sender_id,
-                sockets=[ws for ws, ok in zip(sockets, results) if ok],
-                signals=[(signal_type, payload)],
-            )
-        elif (entry := self._unconfirmed.get(key)) is not None and entry.caller_id == sender_id:
-            entry.signals.append((signal_type, payload))  # e.g. the caller's ICE candidates
-        return delivered
+            watched = self._unconfirmed.get(key)
+            if watched is not None and watched.caller_id == sender_id:
+                # The same offer again, before any answer: still one call, with the candidates
+                # gathered so far, watched on these sockets as well.
+                watched.sockets.extend(ws for ws in sockets if ws not in watched.sockets)
+            else:
+                # Watched from before it goes out: the caller's first candidates follow at once,
+                # and one relayed while this send is under way must count as part of the call.
+                watched = self._unconfirmed[key] = _UnconfirmedOffer(
+                    caller_id=sender_id, sockets=list(sockets), signals=[(signal_type, payload)],
+                )
+
+        results = await asyncio.gather(*(self._send(recipient_id, ws, payload) for ws in sockets))
+        took = [ws for ws, ok in zip(sockets, results) if ok]
+        # Whether this offer is still the one waited on: not if the callee's app answered, the
+        # caller hung up, or the relay gave up on it (park_unconfirmed_offer), during the send.
+        still_watched = watched is not None and self._unconfirmed.get(key) is watched
+        orphaned = False
+        if still_watched:
+            # Watched on the sockets that took it and are still the phone's; with none left
+            # there's nothing to wait for.
+            async with self._lock:
+                open_sockets = self._connections.get(recipient_id, {})
+                watched.sockets = [
+                    ws for ws in watched.sockets
+                    if ws in open_sockets and (ws in took or ws not in sockets)
+                ]
+            if not watched.sockets:
+                del self._unconfirmed[key]
+                orphaned = True
+
+        if orphaned:
+            # An offer nobody is left to answer: every socket failed (each had closed a moment
+            # before, and the relay hadn't noticed yet), or was dropped while the send was under
+            # way. Kept with what was relayed with it, as for a phone that isn't connected, and
+            # its push follows (routers/calling.py). The offer used to be dropped here, and the
+            # phone its push woke found no call. A socket that signed in while the failed ones
+            # were being dropped had its delivery before this: it is closed, so its app
+            # connects again and gets the call (_drop_ready_sockets).
+            async with self._lock:
+                late = self._drop_ready_sockets(recipient_id)
+            for kept_type, kept in watched.signals:
+                await self._store_pending_signal(recipient_id, kept, kept_type, sender_id)
+            if late:
+                metrics.active_ws_connections = self.connection_count()
+                self.spawn(self._close_all(late, code=4011, reason="Not reading"))
+            return False
+
+        if not took:
+            if still_watched:
+                # The same offer again, and this send failed, but the first is still waited on
+                # over other sockets: that wait keeps the call and pushes if nobody answers.
+                return True
+            if is_offer and (answered or self._offer_kept(recipient_id, sender_id, call_id)):
+                # The same offer again, failed, for a call the phone has answered, or one the
+                # relay keeps already (given up on during this send, and pushed for): nothing
+                # to add, and no second push.
+                return True
+            # Not an offer, or an offer no longer waited on (the caller hung up during the
+            # send), and every socket failed: kept as for a phone that isn't connected (a
+            # candidate used to be dropped here), or sent to a socket that signed in meanwhile.
+            took = await self._keep_unless_a_socket_takes_it(recipient_id, payload, signal_type, sender_id)
+            if not took:
+                return False
+
+        waiting = self._unconfirmed.get(key)
+        with_offer = waiting is not None and waiting.caller_id == sender_id
+        if with_offer and watched is None:
+            # E.g. the caller's ICE candidates: kept with the offer if nobody answers it.
+            waiting.signals.append((signal_type, payload))
+        kept = False
+        if not with_offer:
+            # Sockets the relay dropped while the send was under way (an unanswered offer's,
+            # given up on just then; one its phone had just closed) took it for nobody.
+            async with self._lock:
+                open_sockets = self._connections.get(recipient_id, {})
+                reached = any(ws in open_sockets for ws in took)
+            if not reached and not (is_offer and (answered or self._offer_kept(recipient_id, sender_id, call_id))):
+                # Kept for the phone's next connection, or sent to a socket that signed in
+                # meanwhile. (An offer the relay gave up on during this send is kept already.)
+                kept = not await self._keep_unless_a_socket_takes_it(recipient_id, payload, signal_type, sender_id)
+        if signal_type in _CALL_ENDING_SIGNALS and not kept:
+            # Also for the phone's next socket, in case this one was already dead.
+            await self._store_pending_signal(recipient_id, payload, signal_type, sender_id, ttl=_DELIVERED_COPY_TTL)
+        return True
+
+    async def _keep_unless_a_socket_takes_it(
+        self, recipient_id: str, payload: str, signal_type: str, sender_id: str,
+    ) -> list:
+        """Keep a signal that no socket took for the phone's next connection; but if a socket of
+        the phone signed in meanwhile (looked for in one step with keeping it), send it there
+        instead: kept, it would wait beside a connected phone, and nothing follows a candidate
+        or a hangup to wake that phone. Returns the sockets that took it; empty when it is kept."""
+        sockets = await self._store_pending_signal(
+            recipient_id, payload, signal_type, sender_id, unless_online=True,
+        )
+        if not sockets:
+            return []
+        results = await asyncio.gather(*(self._send(recipient_id, ws, payload) for ws in sockets))
+        took = [ws for ws, ok in zip(sockets, results) if ok]
+        if not took:
+            await self._store_pending_signal(recipient_id, payload, signal_type, sender_id)
+        return took
+
+    def _offer_kept(self, recipient_id: str, caller_id: str, call_id: str) -> bool:
+        """Whether the offer of this call waits in the recipient's buffer."""
+        key = (caller_id, call_id)
+        return any(
+            f.get("type") == "call_offer" and _call_key(f) == key
+            for f in (_signal_fields(p) for _, p in self._pending_call_signals.get(recipient_id, []))
+        )
 
 
 def _signal_type_of(payload: str) -> str:
