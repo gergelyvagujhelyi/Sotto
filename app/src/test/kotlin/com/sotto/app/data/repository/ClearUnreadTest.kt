@@ -12,6 +12,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ClearUnreadTest {
@@ -42,8 +43,15 @@ class ClearUnreadTest {
         verify { notifications.cancelNotification("conv-1", "peer-1") }
     }
 
+    /** A message request as the chat list holds it: not accepted yet. */
+    private fun request() = ConversationEntity(
+        id = "conv-1", contactId = "peer-1", contactDisplayName = "Cecilia", lastMessagePreview = "Wants to connect",
+        lastMessageTimestamp = 1_000L, unreadCount = 1, isEncrypted = true, isApproved = false,
+    )
+
     @Test
     fun `accepting a request with nothing to read clears its Wants to connect notification`() = runTest {
+        coEvery { conversationDao.getByIdOnce("conv-1") } returns request()
         coEvery { messageDao.countUnseenIncoming("conv-1") } returns 0
 
         repository.approveConversation("conv-1")
@@ -51,15 +59,52 @@ class ClearUnreadTest {
         coVerify { conversationDao.approve("conv-1") }
         // Only the message notification: a missed call is still to be seen in the chat.
         verify { notifications.cancelNotification("conv-1", null) }
+        coVerify(exactly = 0) { notifications.showMessageNotification(any(), any(), any(), any(), any(), any()) }
     }
 
     @Test
     fun `accepting a request with unread messages keeps the notification that lists them`() = runTest {
+        coEvery { conversationDao.getByIdOnce("conv-1") } returns request()
         coEvery { messageDao.countUnseenIncoming("conv-1") } returns 2
 
         repository.approveConversation("conv-1")
 
         coVerify { conversationDao.approve("conv-1") }
         verify(exactly = 0) { notifications.cancelNotification(any(), any()) }
+    }
+
+    @Test
+    fun `accepting a request leaves only their messages counted as unread`() = runTest {
+        // A request from before "Wants to connect" stopped being counted has one too many.
+        coEvery { conversationDao.getByIdOnce("conv-1") } returns request()
+
+        repository.approveConversation("conv-1")
+
+        coVerify { conversationDao.capUnreadToUnseen("conv-1") }
+    }
+
+    @Test
+    fun `a message that comes while the request is accepted keeps its notification`() = runTest {
+        coEvery { conversationDao.getByIdOnce("conv-1") } returns request()
+        // Nothing to read when Accept looks; the message is there once its notification was taken away.
+        coEvery { messageDao.countUnseenIncoming("conv-1") } returnsMany listOf(0, 1)
+
+        repository.approveConversation("conv-1")
+
+        verify { notifications.cancelNotification("conv-1", null) }
+        coVerify { notifications.showMessageNotification("peer-1", "Cecilia", "", "conv-1", silent = true) }
+    }
+
+    @Test
+    fun `adding someone whose request waits accepts it the same way`() = runTest {
+        coEvery { conversationDao.getByContactId("peer-1") } returns request()
+        coEvery { conversationDao.getByIdOnce("conv-1") } returns request()
+        coEvery { messageDao.countUnseenIncoming("conv-1") } returns 0
+
+        assertEquals("conv-1", repository.getOrCreateConversation("peer-1"))
+
+        coVerify { conversationDao.approve("conv-1") }
+        coVerify { conversationDao.capUnreadToUnseen("conv-1") }
+        verify { notifications.cancelNotification("conv-1", null) }
     }
 }

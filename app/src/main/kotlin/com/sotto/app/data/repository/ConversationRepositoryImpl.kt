@@ -43,9 +43,7 @@ class ConversationRepositoryImpl @Inject constructor(
         val existing = conversationDao.getByContactId(contactId)
         if (existing != null) {
             // Auto-approve if user explicitly adds this contact
-            if (!existing.isApproved) {
-                conversationDao.approve(existing.id)
-            }
+            if (!existing.isApproved) accept(existing.id)
             return existing.id
         }
 
@@ -65,18 +63,29 @@ class ConversationRepositoryImpl @Inject constructor(
         )
         // Another path (an incoming message request) created it first: the user
         // added this contact, so approve it as above.
-        if (actualId != id) conversationDao.approve(actualId)
+        if (actualId != id) accept(actualId)
         return actualId
     }
 
-    override suspend fun approveConversation(conversationId: String) {
+    override suspend fun approveConversation(conversationId: String) = accept(conversationId)
+
+    /** The user accepted this request: with Accept, or by adding the person themselves. */
+    private suspend fun accept(conversationId: String) {
         conversationDao.approve(conversationId)
+        val chat = conversationDao.getByIdOnce(conversationId) ?: return
         // Accepting their request makes a group member known only through a group a contact.
-        conversationDao.getByIdOnce(conversationId)?.contactId?.let { contactDao.clearGroupOnly(it) }
+        contactDao.clearGroupOnly(chat.contactId)
+        // Unread is what they wrote. A request from before "Wants to connect" stopped being
+        // counted has one too many: it goes now, as the count first shows now.
+        conversationDao.capUnreadToUnseen(conversationId)
         // Nothing of theirs to read: the notification only said that they want to connect, and
         // accepting answers that. With unread messages it stays, as it lists them.
-        if (messageDao.countUnseenIncoming(conversationId) == 0) {
-            notificationManager.get().cancelNotification(conversationId)
+        if (messageDao.countUnseenIncoming(conversationId) > 0) return
+        val notifications = notificationManager.get()
+        notifications.cancelNotification(conversationId)
+        // A message that came just now posted its notification under the same id: it comes back.
+        if (messageDao.countUnseenIncoming(conversationId) > 0) {
+            notifications.showMessageNotification(chat.contactId, chat.contactDisplayName, "", conversationId, silent = true)
         }
     }
 
