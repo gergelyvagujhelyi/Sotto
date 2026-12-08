@@ -54,6 +54,13 @@ data class MessageMedia(
     val hd: Boolean = false,
     /** A file's small JPEG preview (a video frame, a picture), when it came with one. */
     val thumbnail: ByteArray? = null,
+    /**
+     * Photos sent together share this id ([MediaPayload.newAlbumId]); the chat shows each run
+     * of them as one album. Null for a photo sent on its own and for other media.
+     */
+    val album: String? = null,
+    /** Its place in the album, from 0 (the one with the caption): how the album orders its photos. */
+    val albumIndex: Int = 0,
 )
 
 /** Where a file (MediaKind.FILE) is: on its way up, waiting to be fetched, here, or gone. */
@@ -193,6 +200,11 @@ object MediaPayload {
                 put("quote", ReplyPayload.quoteOf(reply.quote))
                 put("mine", reply.mine)
             }
+            // Older apps ignore it and show the album's photos one by one.
+            if (media.kind == MediaKind.PHOTO && media.album != null) {
+                put("album", media.album)
+                put("album_i", media.albumIndex)
+            }
             if (hd != null) {
                 put("hd", buildJsonObject {
                     put("id", hd.id)
@@ -233,9 +245,11 @@ object MediaPayload {
                 val size = (h["size"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it in 1..HD_MAX_BYTES } ?: return@let null
                 Hd(id, key, size)
             }
+            val album = string("album")?.takeIf { kind == MediaKind.PHOTO && ALBUM_ID.matches(it) }
+            val albumIndex = if (album == null) 0 else (number("album_i")?.intOrNull ?: 0).coerceIn(0, MAX_ALBUM - 1)
             Decoded(
                 hd = hd,
-                media = MessageMedia(kind, mime, durationMs, width, height, size = hd?.size ?: 0, hd = hd != null),
+                media = MessageMedia(kind, mime, durationMs, width, height, size = hd?.size ?: 0, hd = hd != null, album = album, albumIndex = albumIndex),
                 bytes = bytes,
                 caption = string("caption").orEmpty().take(CAPTION_MAX),
                 reply = to?.let {
@@ -250,6 +264,16 @@ object MediaPayload {
     }
 
     private val HD_ID = Regex("^[0-9a-f]{32}$")
+    private val ALBUM_ID = Regex("^[0-9a-f]{32}$")
+
+    /** The most photos sent at once, as one album. */
+    const val MAX_ALBUM = 10
+
+    /** A new album's id: 16 random bytes, in hex. */
+    fun newAlbumId(): String {
+        val bytes = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
     /** The largest HD photo: a 4096 px JPEG is a few MB. */
     const val HD_MAX_BYTES = 30L * 1024 * 1024
 

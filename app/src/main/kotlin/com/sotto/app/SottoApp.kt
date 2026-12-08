@@ -76,6 +76,8 @@ class SottoApp : Application(), Configuration.Provider {
         val promotedRotation = kotlinx.coroutines.runBlocking {
             identityRepository.recoverFromInterruptedKeyRotation()
         }
+        // Copies of picked photos a send left behind when the process ended (unencrypted).
+        appScope.launch(Dispatchers.IO) { runCatching { com.sotto.app.media.PhotoShrinker.clearPicked(this@SottoApp) } }
         appScope.launch {
             try {
                 // Contacts still use sessions bound to our old keys: tell them.
