@@ -14,11 +14,15 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -53,6 +57,13 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.mutableIntStateOf
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.transformLatest
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +72,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -250,7 +266,7 @@ fun AddContactScreen(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun AddContactContent(
     shareCodeInput: String,
@@ -306,6 +322,16 @@ fun AddContactContent(
         hadCode = hasCode
     }
     val canSubmit = shareCodeInput.isNotBlank() && state !is AddContactState.Loading
+    // The list ends at the keyboard's top, and of what is in it only the focused field is kept
+    // above the keyboard by itself: the Add contact button under the share code field stayed
+    // behind the keyboard, out of sight (the keyboard's own key was the only way to go on).
+    // So the field is asked into view together with what stands under it (KeepAboveKeyboard),
+    // where both fit above the keyboard; where they don't (a phone on its side), the field alone.
+    val codeEntry = remember { BringIntoViewRequester() }
+    val codeField = remember { BringIntoViewRequester() }
+    var codeFieldFocused by remember { mutableStateOf(false) }
+    var codeEntrySize by remember { mutableStateOf(IntSize.Zero) }
+    var listHeight by remember { mutableIntStateOf(0) }
     // Gives the bar its solid colour once content scrolls under it.
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val layoutDirection = LocalLayoutDirection.current
@@ -331,6 +357,23 @@ fun AddContactContent(
                 )
             },
         ) { padding ->
+            val listTop = with(LocalDensity.current) { (padding.calculateTopPadding() + 8.dp).roundToPx() }
+            // A little room between what is asked into view and the keyboard.
+            val room = with(LocalDensity.current) { 12.dp.roundToPx() }
+            KeepAboveKeyboard(
+                active = entering && codeFieldFocused,
+                // An error under the button, or another one in its place.
+                again = state as? AddContactState.Error,
+                listHeight = { listHeight },
+                target = {
+                    val size = codeEntrySize
+                    if (wholeEntryFits(size.height + room, listHeight, listTop)) {
+                        codeEntry to Rect(0f, 0f, size.width.toFloat(), (size.height + room).toFloat())
+                    } else {
+                        codeField to null
+                    }
+                },
+            )
             LazyColumn(
                 // Edge to edge, the window no longer shrinks for the keyboard: end the list at
                 // its top so the focused share code field scrolls above it. (The Scaffold's
@@ -338,7 +381,9 @@ fun AddContactContent(
                 // left the list 48 dp, the navigation bar, behind the keyboard.)
                 modifier = Modifier
                     .fillMaxSize()
-                    .imePadding(),
+                    .imePadding()
+                    // What is left above the keyboard, for KeepAboveKeyboard.
+                    .onSizeChanged { listHeight = it.height },
                 contentPadding = PaddingValues(
                     start = padding.calculateStartPadding(layoutDirection) + 16.dp,
                     end = padding.calculateEndPadding(layoutDirection) + 16.dp,
@@ -406,41 +451,55 @@ fun AddContactContent(
                             onClick = { entering = !entering },
                         )
                     }
-                    if (entering) {
-                        Spacer(Modifier.height(12.dp))
-                        ShareCodeField(
-                            value = shareCodeInput,
-                            onValueChange = onShareCodeChange,
-                            errorMessage = (state as? AddContactState.Error)?.message?.asString(),
-                            onSubmit = { if (canSubmit) onSubmit() },
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        PrimaryButton(
-                            text = stringResource(R.string.contacts_add_contact),
-                            icon = Icons.Rounded.PersonAdd,
-                            onClick = onSubmit,
-                            enabled = shareCodeInput.isNotBlank(),
-                            loading = state is AddContactState.Loading,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (state is AddContactState.Error) {
-                        Row(
-                            modifier = Modifier.padding(start = 8.dp, top = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Rounded.ErrorOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(16.dp),
+                    if (entering) Spacer(Modifier.height(12.dp))
+                    // The field with what stands under it, as one piece to keep above the
+                    // keyboard (codeEntry). It begins with the field: where all of it doesn't
+                    // fit (a phone on its side), its top is what stays in view.
+                    Column(
+                        Modifier
+                            .bringIntoViewRequester(codeEntry)
+                            .onSizeChanged { codeEntrySize = it },
+                    ) {
+                        if (entering) {
+                            ShareCodeField(
+                                value = shareCodeInput,
+                                onValueChange = onShareCodeChange,
+                                errorMessage = (state as? AddContactState.Error)?.message?.asString(),
+                                onSubmit = { if (canSubmit) onSubmit() },
+                                modifier = Modifier
+                                    .bringIntoViewRequester(codeField)
+                                    .onFocusChanged { codeFieldFocused = it.hasFocus },
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = state.message.asString(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
+                            // Closed while it had the keyboard: no word comes that the focus is gone.
+                            DisposableEffect(Unit) { onDispose { codeFieldFocused = false } }
+                            Spacer(Modifier.height(12.dp))
+                            PrimaryButton(
+                                text = stringResource(R.string.contacts_add_contact),
+                                icon = Icons.Rounded.PersonAdd,
+                                onClick = onSubmit,
+                                enabled = shareCodeInput.isNotBlank(),
+                                loading = state is AddContactState.Loading,
+                                modifier = Modifier.fillMaxWidth(),
                             )
+                        }
+                        if (state is AddContactState.Error) {
+                            Row(
+                                modifier = Modifier.padding(start = 8.dp, top = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = state.message.asString(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                         }
                     }
                 }
@@ -612,19 +671,79 @@ internal fun ShareCodeQrDialog(shareCode: String, onDismiss: () -> Unit, qrConte
     }
 }
 
+/**
+ * Asks [target] into view (all of it, or the part given) each time the keyboard comes up for
+ * the share code field ([active]: the field has the focus), and again when [again] changes
+ * (an error appearing under the button, or another one in its place).
+ *
+ * It follows the keyboard while it rises: asked again whenever the keyboard's height or the
+ * list's ([listHeight], which changes once the list has been laid out for the keyboard's)
+ * changes, a frame later. Asked before that, the list would still have its old size and find
+ * nothing to scroll. Once neither has changed for [KEYBOARD_SETTLE_MS] it lets go until the
+ * keyboard has gone and comes up again: when the keyboard changes height meanwhile (another
+ * panel of it), the list must stay where the user has scrolled it.
+ *
+ * The heights are read in a flow here, not in the screen's composition, which would run again
+ * for every frame of the keyboard's movement.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@Composable
+private fun KeepAboveKeyboard(
+    active: Boolean,
+    again: Any?,
+    listHeight: () -> Int,
+    target: () -> Pair<BringIntoViewRequester, Rect?>,
+) {
+    val keyboard = WindowInsets.ime
+    val density = LocalDensity.current
+    val currentTarget by rememberUpdatedState(target)
+    val currentListHeight by rememberUpdatedState(listHeight)
+    LaunchedEffect(active, again, density) {
+        if (!active) return@LaunchedEffect
+        val keyboardHeight = snapshotFlow { keyboard.getBottom(density) }
+        val heights = snapshotFlow { keyboard.getBottom(density) to currentListHeight() }
+        while (true) {
+            keyboardHeight.first { it > 0 }
+            heights.transformLatest { (height, _) ->
+                if (height > 0) {
+                    withFrameNanos { }
+                    val (requester, part) = currentTarget()
+                    requester.bringIntoView(part)
+                    delay(KEYBOARD_SETTLE_MS)
+                }
+                emit(Unit) // settled, or the keyboard is gone
+            }.first()
+            keyboardHeight.first { it == 0 }
+        }
+    }
+}
+
+/**
+ * Whether the share code field with the button under it ([entryHeight]) fits into what the list
+ * shows above the keyboard: its height [listHeight] less [listTop], which lies under the top bar.
+ * Asked into view when it doesn't fit, the piece would be shown from its end, the button, and
+ * the field being typed into would leave the screen; then the field alone is asked for.
+ */
+internal fun wholeEntryFits(entryHeight: Int, listHeight: Int, listTop: Int): Boolean =
+    entryHeight > 0 && entryHeight <= listHeight - listTop
+
+/** How long the keyboard's and the list's heights must stand still for the keyboard to count as up. */
+private const val KEYBOARD_SETTLE_MS = 300L
+
 @Composable
 private fun ShareCodeField(
     value: String,
     onValueChange: (String) -> Unit,
     errorMessage: String?,
     onSubmit: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val clipboard = LocalClipboardManager.current
     AppTextField(
         value = value,
         onValueChange = onValueChange,
         placeholder = stringResource(R.string.contacts_paste_share_code),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
         keyboardOptions = KeyboardOptions(
