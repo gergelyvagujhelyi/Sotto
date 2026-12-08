@@ -57,11 +57,15 @@ class WakeSocketTest {
     private val relaySockets = java.util.concurrent.CopyOnWriteArrayList<WebSocket>()
     private lateinit var socket: WebSocketClient
     private lateinit var policy: RelayConnectionPolicy
+    /** Added to the phone's uptime clock: a test moves it on to stand for time spent paused. */
+    @Volatile private var clockAheadMs = 0L
+    /** Sign-ins the relay has seen. */
+    private val signIns = java.util.concurrent.atomic.AtomicInteger()
 
     @Before
     fun setUp() {
         mockkStatic(SystemClock::class, Log::class)
-        every { SystemClock.elapsedRealtime() } answers { System.nanoTime() / 1_000_000 }
+        every { SystemClock.elapsedRealtime() } answers { System.nanoTime() / 1_000_000 + clockAheadMs }
         every { Log.d(any(), any()) } returns 0
         every { Log.i(any(), any()) } returns 0
         every { Log.w(any(), any<String>()) } returns 0
@@ -111,6 +115,7 @@ class WakeSocketTest {
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (!text.contains("\"auth\"")) return
+                signIns.incrementAndGet()
                 relayTimer.schedule({
                     webSocket.send("""{"type": "auth_ok", "relay_version": "0.7.42", "app_ready": true}""")
                     webSocket.send(
@@ -145,4 +150,200 @@ class WakeSocketTest {
         assertNotNull("the call offer the relay kept never reached the app: its socket was closed before the sign-in was answered", got)
         assertEquals("call-1", got!!.callId)
     }
+
+    private suspend fun waitFor(timeoutMs: Long, what: () -> Boolean): Boolean =
+        withTimeoutOrNull(timeoutMs) {
+            while (!what()) kotlinx.coroutines.delay(25)
+            true
+        } == true
+
+    @Test
+    fun `a call's push replaces an open socket the relay hasn't spoken on for a while`() = runBlocking {
+        relayAnswersSignInAfter(0)
+        relayAnswersSignInAfter(0)
+        socket.connect()
+        assertEquals(true, waitFor(5_000) { socket.connected.value })
+
+        // Quiet for 40 s: it may be dead without the app knowing (a network that forgot it, or
+        // Android paused Sotto past the relay's patience). The relay hands a call over only at
+        // a sign-in, and the next ping would find out too late.
+        clockAheadMs += 40_000
+        socket.connectForWake(forCall = true)
+
+        assertEquals("the call's push relied on a socket that only looked open", true, waitFor(5_000) { signIns.get() == 2 })
+    }
+
+    @Test
+    fun `a close that asks just after a call's push replaced the session leaves the new connection alone`() = runBlocking {
+        relayAnswersSignInAfter(0)
+        relayAnswersSignInAfter(0)
+        socket.connect()
+        assertEquals(true, waitFor(5_000) { socket.connected.value })
+        clockAheadMs += 40_000
+
+        // The push's thread replaces the old session; a close runs right behind it, before the
+        // new connection's first step (held back here: every thread it could run on is busy).
+        // The close took the new connection for the old session, and closed it.
+        val busy = 64 // Dispatchers.IO's threads
+        val allBusy = java.util.concurrent.CountDownLatch(busy)
+        val release = java.util.concurrent.CountDownLatch(1)
+        repeat(busy) {
+            listening.launch(Dispatchers.IO) {
+                allBusy.countDown()
+                release.await()
+            }
+        }
+        assertEquals(true, allBusy.await(10, TimeUnit.SECONDS))
+        val (afterWork, leavingScreen) = try {
+            socket.connectForWake(forCall = true)
+            socket.closeIfClosable() to socket.closeUnlessPushWork()
+        } finally {
+            release.countDown()
+        }
+
+        assertEquals("the close didn't leave the new connection its time", true, afterWork > 0 && leavingScreen > 0)
+        assertEquals("the new connection was closed", true, waitFor(5_000) { signIns.get() == 2 })
+    }
+
+    @Test
+    fun `a push leaves a socket that works`() = runBlocking {
+        relayAnswersSignInAfter(0)
+        relayAnswersSignInAfter(0)
+        socket.connect()
+        assertEquals(true, waitFor(5_000) { socket.connected.value })
+
+        // A call's push just after the sign-in: what the relay kept may be on its way over this
+        // socket right now. And a message's push long after: its messages come by fetch.
+        clockAheadMs += 2_000
+        socket.connectForWake(forCall = true)
+        clockAheadMs += 60_000
+        socket.connectForWake(forCall = false)
+
+        kotlinx.coroutines.delay(1_000)
+        assertEquals(1, signIns.get())
+        assertEquals(true, socket.connected.value)
+    }
+
+    @Test
+    fun `a call's push leaves a socket that carries a call`() = runBlocking {
+        relayAnswersSignInAfter(0)
+        relayAnswersSignInAfter(0)
+        socket.connect()
+        assertEquals(true, waitFor(5_000) { socket.connected.value })
+
+        // The relay kept the call and closed the phone's sockets; Sotto connected again by
+        // itself, got the call and rings. The call's push comes half a minute late: the socket
+        // has been quiet, but the call is here, and the caller's candidates come over it.
+        socket.callActive = true
+        clockAheadMs += 40_000
+        socket.connectForWake(forCall = true)
+
+        kotlinx.coroutines.delay(1_000)
+        assertEquals(1, signIns.get())
+        assertEquals(true, socket.connected.value)
+    }
+
+    @Test
+    fun `a push whose session did its work doesn't pass for the reason of a later connection`() = runBlocking {
+        relayAnswersSignInAfter(0)
+        relayNeverAnswers()
+        socket.connectForWake(forCall = false)
+        assertEquals(true, waitFor(5_000) { socket.connected.value })
+
+        // Sotto was opened from the notification, so nothing closed the socket and nobody asked
+        // about the push. 20 s on, the phone changes networks and the socket connects again.
+        clockAheadMs += 20_000
+        socket.ensureConnected()
+        assertEquals(true, waitFor(5_000) { signIns.get() == 2 })
+
+        // Leaving the screen now closes that connection at once: it isn't the push's.
+        assertEquals(0L, socket.pushWorkLeftMs())
+        assertEquals(0L, socket.closeUnlessPushWork())
+    }
+
+    @Test
+    fun `closing the socket forgets the push it was open for`() = runBlocking {
+        relayAnswersSignInAfter(0)
+        relayNeverAnswers()
+        socket.connectForWake(forCall = false)
+        assertEquals(true, waitFor(5_000) { socket.connected.value })
+        clockAheadMs += 7_000
+        assertEquals(0L, socket.closeIfClosable()) // the push's work done: closed
+
+        // Sotto is opened 13 s later on a slow network and left again: that connection isn't
+        // the push's, so leaving the screen closes it at once.
+        clockAheadMs += 13_000
+        socket.connect()
+        assertEquals(true, waitFor(5_000) { signIns.get() == 2 })
+        assertEquals(0L, socket.pushWorkLeftMs())
+        assertEquals(0L, socket.closeUnlessPushWork())
+    }
+
+    @Test
+    fun `a push leaves a sign-in that has waited twelve seconds, coming on screen tries afresh`() = runBlocking {
+        relayNeverAnswers()
+        relayNeverAnswers()
+        socket.connect()
+        assertEquals(true, waitFor(5_000) { signIns.get() == 1 })
+        clockAheadMs += 12_000
+
+        socket.connectForWake(forCall = true) // the answer may still come: a stalled line
+        kotlinx.coroutines.delay(500)
+        assertEquals(1, signIns.get())
+
+        socket.connectUnlessWorking() // Sotto comes on screen: a fresh connection usually gets through
+        assertEquals(true, waitFor(5_000) { signIns.get() == 2 })
+    }
+
+    /** The relay takes the sign-in and never answers it (a stalled line). */
+    private fun relayNeverAnswers() {
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                relaySockets += webSocket
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text.contains("\"auth\"")) signIns.incrementAndGet()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = Unit
+        }))
+    }
+
+    @Test
+    fun `a push gives a connection that is still signing in its time again`() = runBlocking {
+        relayNeverAnswers()
+        socket.connect()
+        assertEquals(true, waitFor(5_000) { signIns.get() == 1 })
+
+        // Half a minute into a sign-in on a stalled line, a call's push comes: the sign-in is
+        // left to go on, and counts as begun now. Its close found it "at it for over 40 s" a
+        // quarter of a minute later and cut it off.
+        clockAheadMs += 30_000
+        socket.connectForWake(forCall = false)
+        clockAheadMs += 15_000
+
+        assertEquals(true, socket.pushWorkLeftMs() > 0)
+        assertEquals(true, socket.closeUnlessPushWork() > 0) // Sotto leaving the screen, a transfer ending
+        assertEquals(true, socket.closeIfClosable() > 0) // the push's own close
+        assertEquals(1, signIns.get())
+    }
+
+    @Test
+    fun `a push's work is over once its session was open for six seconds, also after that session drops`() = runBlocking {
+        relayAnswersSignInAfter(0)
+        relayNeverAnswers()
+        socket.connectForWake(forCall = false)
+        assertEquals(true, waitFor(5_000) { socket.connected.value })
+        assertEquals(true, socket.pushWorkLeftMs() > 0)
+
+        clockAheadMs += 10_000 // the session has been open long enough
+        relaySockets.forEach { it.close(1001, null) } // then the line drops, and the socket connects again
+        assertEquals(true, waitFor(5_000) { !socket.connected.value && signIns.get() == 2 })
+
+        // That reconnect isn't the push's any more: leaving the screen closes it at once.
+        assertEquals(0L, socket.pushWorkLeftMs())
+        assertEquals(0L, socket.closeUnlessPushWork())
+    }
+
 }
