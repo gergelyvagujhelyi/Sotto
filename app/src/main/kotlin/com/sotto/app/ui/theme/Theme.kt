@@ -80,6 +80,12 @@ object SottoTheme {
 // for #3E91FF) is only the accent: buttons, switches, links, the sent bubble. Secondary and
 // tertiary are greys too, so nothing else picks up a tint. surfaceTint is clear: raised surfaces
 // (dialogs, menus) don't turn bluish either.
+/**
+ * The call screen's colour (DarkColors' surfaceContainerLowest). colors.xml's
+ * call_window_background, the call's launch window, must match it (CallWindowColorTest).
+ */
+internal val CallScreenColor = Color(0xFF101010)
+
 private val DarkColors = darkColorScheme(
     primary = Color(0xFFA9C7FF),
     onPrimary = Color(0xFF002F65),
@@ -112,8 +118,7 @@ private val DarkColors = darkColorScheme(
     scrim = Color.Black,
     surfaceBright = Color(0xFF3A3A3A),
     surfaceDim = Color(0xFF161616),
-    // The call screen's colour; colors.xml's call_window_background matches it.
-    surfaceContainerLowest = Color(0xFF101010),
+    surfaceContainerLowest = CallScreenColor,
     surfaceContainerLow = Color(0xFF1C1C1C),
     surfaceContainer = Color(0xFF242424),
     surfaceContainerHigh = Color(0xFF2D2D2D),

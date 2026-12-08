@@ -52,8 +52,10 @@ fun rememberAmoledBlack(settings: SettingsRepository, initial: Boolean): Boolean
 
 /**
  * The window behind Compose (seen during transitions) in the screen's background: black with
- * Pure black in dark mode, otherwise colors.xml's. The system's starting window, drawn before the
- * app runs, can't read the setting and stays colors.xml's grey.
+ * Pure black in dark mode, otherwise colors.xml's window_background, or call_window_background
+ * for an [alwaysDark] screen (the call). The system's starting window, drawn before the app runs,
+ * can't read the setting: it shows the manifest theme's colour (Theme.Sotto's grey, or
+ * Theme.SottoCall's dark one for the call) until then.
  */
 @Composable
 fun WindowBackgroundFollows(amoledBlack: Boolean, alwaysDark: Boolean = false) {
