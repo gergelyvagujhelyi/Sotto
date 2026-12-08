@@ -354,6 +354,9 @@ class ChatNotificationManager @Inject constructor(
         )
     }
 
+    /** Whether [conversationId]'s message notification is in the shade now. */
+    fun isShowing(conversationId: String): Boolean = isShowing(conversationId.hashCode() and Int.MAX_VALUE)
+
     private fun isShowing(id: Int): Boolean =
         context.getSystemService(NotificationManager::class.java)?.activeNotifications?.any { it.id == id } == true
 
