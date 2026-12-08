@@ -194,6 +194,9 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
         gone.forEach { rows.remove(it.id) }
         return gone.size
     }
+    override suspend fun chatsWithUnseenExpired(now: Long) =
+        rows.values.filter { it.expiresAt != null && it.expiresAt!! < now && !it.isOutgoing && it.state == "DELIVERED" }
+            .map { it.conversationId }.distinct()
 
     override suspend fun getAlbumRows(conversationId: String, albumId: String, senderId: String) =
         rows.values.filter { it.conversationId == conversationId && it.albumId == albumId && it.senderId == senderId }

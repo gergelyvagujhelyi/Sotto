@@ -250,6 +250,20 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE expiresAt IS NOT NULL AND expiresAt < :now")
     suspend fun deleteExpired(now: Long): Int
 
+    /**
+     * The chats and groups that have a received message not seen yet among those [deleteExpired]
+     * takes at [now]: asked before it, as their unread counts and notifications still name it.
+     */
+    @Query(
+        "SELECT DISTINCT conversationId FROM messages WHERE expiresAt IS NOT NULL AND expiresAt < :now " +
+            "AND isOutgoing = 0 AND state = 'DELIVERED'"
+    )
+    suspend fun chatsWithUnseenExpired(now: Long): List<String>
+
+    /** As [chatsWithUnseenExpired], for what [deleteAllOlderThan] takes. */
+    @Query("SELECT DISTINCT conversationId FROM messages WHERE timestamp < :beforeTimestamp AND isOutgoing = 0 AND state = 'DELIVERED'")
+    suspend fun chatsWithUnseenOlderThan(beforeTimestamp: Long): List<String>
+
     /** Every message that has media on disk, for sweeping the files of deleted ones. */
     @Query("SELECT id FROM messages WHERE mediaKind IS NOT NULL")
     suspend fun getMediaMessageIds(): List<String>

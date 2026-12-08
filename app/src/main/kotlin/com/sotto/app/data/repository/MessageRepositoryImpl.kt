@@ -134,6 +134,8 @@ class MessageRepositoryImpl @Inject constructor(
 
     override suspend fun deleteExpiredMessages() {
         val now = System.currentTimeMillis()
+        // The chats that lose a message nobody read: looked up before it goes, put right after.
+        val unreadGoing = LinkedHashSet(messageDao.chatsWithUnseenExpired(now))
         var deleted = messageDao.deleteExpired(now)
         // Message-history retention (Settings → Message history).
         val retentionDays = try {
@@ -142,14 +144,35 @@ class MessageRepositoryImpl @Inject constructor(
             0 // settings unreadable: skip retention, but still clear expired previews below
         }
         if (retentionDays > 0) {
-            deleted += messageDao.deleteAllOlderThan(now - retentionDays * DAY_MS)
+            val before = now - retentionDays * DAY_MS
+            unreadGoing += messageDao.chatsWithUnseenOlderThan(before)
+            deleted += messageDao.deleteAllOlderThan(before)
         }
         if (deleted > 0) {
             // Don't keep the plaintext of a deleted message in the conversation list.
             conversationDao.clearPreviewsWithoutMessage()
         }
         runCatching { groups.get().prune() }
+        // Nor count it as unread, nor keep it in a notification. One chat failing doesn't stop the rest.
+        unreadGoing.forEach { chat -> runCatching { unreadMessagesGone(chat) } }
         sweepMedia()
+    }
+
+    /**
+     * Messages of the chat or group [id] were deleted without having been read: a disappearing
+     * message whose time ran out, or one the history limit took. It no longer counts them as
+     * unread, and its notification, if it shows, no longer lists them and goes when nothing
+     * unread is left. Until this, the text of a message that had disappeared stayed in the
+     * notification shade for as long as the chat wasn't opened.
+     */
+    private suspend fun unreadMessagesGone(id: String) {
+        val chat = conversationDao.getByIdOnce(id) ?: return groups.get().unreadMessagesGone(id)
+        conversationDao.capUnreadToUnseen(id)
+        // The open chat shows no notification.
+        if (id == activeConversationId) return
+        notificationManager.refreshAfterUnsend(
+            id, chat.contactId, contactDao.getByUserId(chat.contactId)?.displayName ?: chat.contactId.take(8),
+        )
     }
 
     /**

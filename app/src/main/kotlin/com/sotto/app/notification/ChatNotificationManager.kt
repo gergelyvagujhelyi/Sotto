@@ -334,9 +334,9 @@ class ChatNotificationManager @Inject constructor(
     }
 
     /**
-     * A message of [conversationId] was unsent (ADR-36): its notification, if it shows, lists only
-     * what's still unread, without a sound, and goes when nothing is left. (A reaction or "wants to
-     * connect" in it isn't stored, so it goes too.)
+     * A message of [conversationId] was unsent (ADR-36), or deleted unread when its time ran out:
+     * its notification, if it shows, lists only what's still unread, without a sound, and goes
+     * when nothing is left. (A reaction or "wants to connect" in it isn't stored, so it goes too.)
      */
     suspend fun refreshAfterUnsend(conversationId: String, senderId: String, senderName: String) {
         if (!isShowing(conversationId.hashCode() and Int.MAX_VALUE)) return

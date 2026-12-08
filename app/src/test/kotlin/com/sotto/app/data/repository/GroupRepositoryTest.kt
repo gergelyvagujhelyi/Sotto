@@ -1127,6 +1127,28 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `an unread message that disappears no longer counts as unread, and the notification is brought up to date`() = runTest {
+        val id = fika()
+        astrid.repo.setTimer(id, 3_600_000)
+        fetchAll()
+        bjorn.repo.markRead(id)
+        cecilia.repo.sendText(id, "Snart borta")
+        fetchAll()
+        assertEquals(1, bjorn.group(id)!!.unreadCount)
+        assertEquals(listOf("Fika" to "Cecilia: Snart borta"), bjorn.notified)
+
+        // The sweep (MessageRepositoryImpl.deleteExpiredMessages): who loses unread messages, the delete, each put right.
+        relay.clock += 3_600_001
+        val losing = bjorn.messageDao.chatsWithUnseenExpired(relay.clock)
+        bjorn.messageDao.deleteExpired(relay.clock)
+        assertEquals(listOf(id), losing)
+        losing.forEach { bjorn.repo.unreadMessagesGone(it) }
+
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
+        assertTrue("Fika" in bjorn.refreshed)
+    }
+
+    @Test
     fun `a message notifies with the group and its sender, and counts as unread unless the chat is open`() = runTest {
         val id = fika()
         astrid.repo.sendText(id, "Ett")

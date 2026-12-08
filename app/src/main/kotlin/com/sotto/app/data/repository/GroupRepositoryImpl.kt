@@ -1584,6 +1584,16 @@ class GroupRepositoryImpl @Inject constructor(
         touched.forEach { refreshState(it) }
     }
 
+    /**
+     * Unread messages of [groupId] were deleted: their time ran out, or the history limit took
+     * them. They no longer count as unread, and the group's notification no longer lists them.
+     */
+    suspend fun unreadMessagesGone(groupId: String) {
+        val group = groupDao.get(groupId) ?: return
+        groupDao.capUnreadToUnseen(groupId)
+        if (activeGroupId != groupId) runCatching { env.refreshAfterUnsend(group, memberNames(groupId)) }
+    }
+
     /** Drops what belongs to messages that are gone, and held packets nobody came for. */
     suspend fun prune() {
         groupDao.clearPreviewsWithoutMessage()

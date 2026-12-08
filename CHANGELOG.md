@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **A disappearing message that nobody read takes its notification with it** — A disappearing message is deleted when its time is up, read or not. Its notification wasn't: on the test phone the text of a "5 minutes" message was still in the notification shade after the message had gone, for as long as the chat wasn't opened, and the chat list still counted it as unread, for a chat with nothing in it. Now, when a message is deleted unread (its time ran out, or the message history limit took it), the chat's unread count is put right and its notification lists only what is still unread, or goes when nothing is. The same in groups. It happens when Sotto deletes the message: at once where Sotto is kept connected, and at its next background check (about every 15 minutes) where it isn't.
+
 ## 0.7.48 — 2026-12-08
 
 - **Swipe through an album's photos** — Tapping a photo of an album used to open that one photo on its own; the others meant closing it and tapping the next. The viewer now holds the whole album in its order, a swipe sideways away, with "2 / 5" at the top. Zoom stays with each photo: two fingers zoom, one finger moves a zoomed photo, and a swipe moves on only while the shown photo isn't zoomed. Each photo keeps its own HD button. A photo on its own opens as before.
