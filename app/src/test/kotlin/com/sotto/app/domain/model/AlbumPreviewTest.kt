@@ -8,9 +8,9 @@ import org.junit.Test
 /** An album as one line of a chat list or notification. */
 class AlbumPreviewTest {
 
-    private data class Row(val id: String, val album: String? = null)
+    private data class Row(val id: String, val album: String? = null, val index: Int = 0)
 
-    private fun merged(vararg rows: Row) = mergeAlbums(rows.toList()) { it.album }.map { line -> line.map { it.id } }
+    private fun merged(vararg rows: Row) = mergeAlbums(rows.toList(), indexOf = { it.index }) { it.album }.map { line -> line.map { it.id } }
 
     @Test
     fun `an album's photos are one line, where the last of them came`() {
@@ -36,9 +36,10 @@ class AlbumPreviewTest {
 
     @Test
     fun `an album's line holds at most MAX_ALBUM photos, and more are lines of their own`() {
-        val rows = (0 until MediaPayload.MAX_ALBUM + 2).map { Row("a$it", "A") }.toTypedArray()
+        // Picked by their place in the album, as the chat picks them, whichever came first.
+        val rows = (listOf(11, 10) + (0 until MediaPayload.MAX_ALBUM)).map { Row("a$it", "A", it) }.toTypedArray()
         assertEquals(
-            listOf((0 until MediaPayload.MAX_ALBUM).map { "a$it" }, listOf("a10"), listOf("a11")),
+            listOf(listOf("a11"), listOf("a10"), (0 until MediaPayload.MAX_ALBUM).map { "a$it" }),
             merged(*rows),
         )
     }

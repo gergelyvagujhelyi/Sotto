@@ -121,7 +121,7 @@ class GroupRepositoryTest {
             override fun albumAfterUnsend(album: AlbumNow, ours: Boolean) = when {
                 album.shown.size > 1 -> albumPreview(album.shown.size, album.caption)
                 album.shown.size == 1 -> preview(album.shown.single())
-                else -> if (ours) "You unsent ${album.size} photos" else "Unsent ${album.size} photos"
+                else -> if (ours) "You unsent ${album.unsent} photos" else "Unsent ${album.unsent} photos"
             }
             override fun scheduleOutbox() { outboxScheduled++ }
             override fun noteSent(createdAt: Long) { notedSent += createdAt }
@@ -355,6 +355,20 @@ class GroupRepositoryTest {
         fetchAll()
         assertTrue(astrid.group(id)!!.lastMessagePreview!!.endsWith("You unsent 3 photos"))
         assertTrue(bjorn.group(id)!!.lastMessagePreview!!.endsWith(": Unsent 3 photos"))
+    }
+
+    @Test
+    fun `an unsent album's line is replaced whichever of its photos wrote it last`() = runTest {
+        val id = fika()
+        val album = com.sotto.app.domain.model.MediaPayload.newAlbumId()
+        val photo = com.sotto.app.domain.model.MessageMedia(com.sotto.app.domain.model.MediaKind.PHOTO, "image/jpeg", width = 4, height = 3, album = album)
+        astrid.repo.sendMedia(id, photo, ByteArray(2_000) { 1 }, "Midsommar", null, null)
+        astrid.repo.sendMedia(id, photo.copy(albumIndex = 1), ByteArray(2_000) { 1 }, "", null, null)
+        val photos = astrid.messageDao.messagesIn(id)
+        // The line came from the first photo (the second kept a later time: its clock, say).
+        astrid.groupDao.updatePreview(id, "[album 2] Midsommar", photos[0].timestamp, 0)
+        for (row in photos) astrid.repo.unsend(row.id)
+        assertEquals("You unsent 2 photos", astrid.group(id)!!.lastMessagePreview)
     }
 
     @Test

@@ -611,8 +611,9 @@ fun ChatContent(
     }
     viewingPhoto?.let { id ->
         val shown = messages.firstOrNull { it.id == id }
-        if (shown != null && shown.state.isUnsent) {
-            // Its sender took it back while it was shown: nothing is left to show.
+        if (shown?.state?.isUnsent == true || (shown == null && messages.isNotEmpty())) {
+            // Its sender took it back, or it went (a disappearing photo's time ran out), while it
+            // was shown: nothing is left to show. (No messages yet: the chat is still loading.)
             LaunchedEffect(id) { viewingPhoto = null }
         } else {
             // An album's photos a swipe apart, in the order its bubble shows them: those still

@@ -1444,10 +1444,10 @@ class GroupRepositoryImpl @Inject constructor(
     /** The group list shows the note when [row] (or for an album's photo, the album) was the group's latest message. */
     private suspend fun notePreviewUnsent(groupId: String, row: MessageEntity, senderName: String) {
         val group = groupDao.get(groupId) ?: return
-        // An album's line is its latest photo's, whichever of its photos was unsent.
+        // An album's line is that of whichever of its photos came last, whichever was unsent.
         val album = messageDao.albumNow(row)
-        val shownAt = album?.latest ?: row.timestamp
-        if (group.lastMessageTimestamp != shownAt) return
+        val shownAt = group.lastMessageTimestamp ?: return
+        if (shownAt !in (album?.timestamps ?: setOf(row.timestamp))) return
         val text = album?.let { env.albumAfterUnsend(it, row.isOutgoing) } ?: env.unsentNote(row.isOutgoing)
         groupDao.updatePreview(groupId, (if (senderName.isEmpty()) text else "$senderName: $text").take(100), shownAt, 0)
     }

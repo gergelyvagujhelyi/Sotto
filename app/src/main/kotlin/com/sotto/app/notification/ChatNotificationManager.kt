@@ -184,6 +184,7 @@ class ChatNotificationManager @Inject constructor(
             // An album's photos are one line, where the last of them came.
             com.sotto.app.domain.model.mergeAlbums(
                 messageDao.getUnseenIncomingTexts(id, NotificationCompat.MessagingStyle.MAXIMUM_RETAINED_MESSAGES),
+                indexOf = { it.albumIndex },
             ) { it.albumId }.map { parts ->
                 NotifiedMessage(notifiedText(parts, { it.mediaKind }, { it.text }, { it.mediaName }), parts.maxOf { it.timestamp })
             }
@@ -276,7 +277,7 @@ class ChatNotificationManager @Inject constructor(
         val settings = settingsRepository.getPrivacySettings().firstOrNull() ?: PrivacySettings()
         val unread = messageDao.getUnseenGroupTexts(groupId, NotificationCompat.MessagingStyle.MAXIMUM_RETAINED_MESSAGES)
         // An album's photos are one line, where the last of them came; one album per sender.
-        val lines = com.sotto.app.domain.model.mergeAlbums(unread) { row -> row.albumId?.let { "$it|${row.senderId}" } }.map { parts ->
+        val lines = com.sotto.app.domain.model.mergeAlbums(unread, indexOf = { it.albumIndex }) { row -> row.albumId?.let { "$it|${row.senderId}" } }.map { parts ->
             parts.first().senderId to
                 NotifiedMessage(notifiedText(parts, { it.mediaKind }, { it.text }, { it.mediaName }), parts.maxOf { it.timestamp })
         }
