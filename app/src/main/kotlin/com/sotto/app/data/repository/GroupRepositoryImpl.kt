@@ -1397,8 +1397,9 @@ class GroupRepositoryImpl @Inject constructor(
         messageDao.insert(entity)
         val senderName = nameOf(group.id, packet.sender)
         val active = activeGroupId == group.id
-        groupDao.updatePreview(group.id, previewWithSender(entity, senderName), inbound.timestamp, if (active) 0 else 1)
-        if (!active) env.notifyMessage(group, packet.sender, senderName, env.preview(entity), isReaction = false, names = memberNames(group.id))
+        val shown = shownText(entity)
+        groupDao.updatePreview(group.id, withSender(shown, senderName), inbound.timestamp, if (active) 0 else 1)
+        if (!active) env.notifyMessage(group, packet.sender, senderName, shown, isReaction = false, names = memberNames(group.id))
     }
 
     private suspend fun applyReaction(group: GroupEntity, packet: GroupPacket, inbound: Inbound) {
@@ -1440,12 +1441,15 @@ class GroupRepositoryImpl @Inject constructor(
         if (activeGroupId != group.id) runCatching { env.refreshAfterUnsend(group, memberNames(group.id)) }
     }
 
-    /** The group list shows the note when [row] was the group's latest message. */
+    /** The group list shows the note when [row] (or for an album's photo, the album) was the group's latest message. */
     private suspend fun notePreviewUnsent(groupId: String, row: MessageEntity, senderName: String) {
         val group = groupDao.get(groupId) ?: return
-        if (group.lastMessageTimestamp != row.timestamp) return
-        val text = env.unsentNote(row.isOutgoing)
-        groupDao.updatePreview(groupId, (if (senderName.isEmpty()) text else "$senderName: $text").take(100), row.timestamp, 0)
+        // An album's line is that of whichever of its photos came last, whichever was unsent.
+        val album = messageDao.albumNow(row)
+        val shownAt = group.lastMessageTimestamp ?: return
+        if (shownAt !in (album?.timestamps ?: setOf(row.timestamp))) return
+        val text = album?.let { env.albumAfterUnsend(it, row.isOutgoing) } ?: env.unsentNote(row.isOutgoing)
+        groupDao.updatePreview(groupId, (if (senderName.isEmpty()) text else "$senderName: $text").take(100), shownAt, 0)
     }
 
     // ── Held packets ──────────────────────────────────────────────────────
@@ -1598,10 +1602,15 @@ class GroupRepositoryImpl @Inject constructor(
 
     private fun parseRoster(text: String): GroupRoster = json.decodeFromString(GroupRoster.serializer(), text)
 
-    private fun previewWithSender(row: MessageEntity, senderName: String): String {
-        val text = env.preview(row)
-        return (if (senderName.isEmpty()) text else "$senderName: $text").take(100)
-    }
+    private suspend fun previewWithSender(row: MessageEntity, senderName: String): String =
+        withSender(shownText(row), senderName)
+
+    private fun withSender(text: String, senderName: String): String =
+        (if (senderName.isEmpty()) text else "$senderName: $text").take(100)
+
+    /** The message as the chat list and a notification say it: a photo of an album as the whole album. */
+    private suspend fun shownText(row: MessageEntity): String =
+        messageDao.albumLine(row)?.let { (count, caption) -> env.albumPreview(count, caption) } ?: env.preview(row)
 
     private fun MessageEntity.toGroupDomain(): Message = Message(
         id = id,

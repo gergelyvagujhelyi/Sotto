@@ -24,6 +24,8 @@ interface GroupEnvironment {
     fun now(): Long
     /** What a chat list or notification says for [entity]. */
     fun preview(entity: MessageEntity): String
+    /** What the chat list and a notification say for an album's [count] photos ("📷 5 photos: caption"). */
+    fun albumPreview(count: Int, caption: String): String
     fun reactionText(emoji: String, original: String): String
     /** What stands for a payload from a newer Sotto ("needs a newer Sotto"). */
     fun unknownPayloadNote(): String
@@ -34,6 +36,8 @@ interface GroupEnvironment {
     suspend fun refreshAfterUnsend(group: GroupEntity, names: Map<String, String>)
     /** What the chat list says for an unsent message: ours ("You unsent a message") or a member's. */
     fun unsentNote(ours: Boolean): String
+    /** The chat list's line for an album after one of its photos was unsent (AlbumNow.lineAfterUnsend). */
+    fun albumAfterUnsend(album: AlbumNow, ours: Boolean): String
     /** Sends what waits in the outbox in the background, when there's a network. */
     fun scheduleOutbox()
     /** The relay took a copy whose post began at [createdAt] (this phone's clock): Diagnostics notes a slow one. */
@@ -68,6 +72,9 @@ class AndroidGroupEnvironment @Inject constructor(
 
     override fun preview(entity: MessageEntity): String = entity.preview(context)
 
+    override fun albumPreview(count: Int, caption: String): String =
+        com.sotto.app.domain.model.albumPreviewUiText(count, caption).resolve(context)
+
     override fun reactionText(emoji: String, original: String): String = reactionNotificationText(emoji, original).resolve(context)
 
     override fun unknownPayloadNote(): String = context.getString(com.sotto.app.domain.model.UnknownPayload.NOTE)
@@ -97,6 +104,8 @@ class AndroidGroupEnvironment @Inject constructor(
 
     override fun unsentNote(ours: Boolean): String =
         context.getString(if (ours) R.string.chat_unsent_by_you else R.string.chat_unsent_preview)
+
+    override fun albumAfterUnsend(album: AlbumNow, ours: Boolean): String = album.lineAfterUnsend(context, ours)
 
     override fun scheduleOutbox() = outbox.schedule()
 

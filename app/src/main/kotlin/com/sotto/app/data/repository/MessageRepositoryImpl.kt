@@ -369,7 +369,7 @@ class MessageRepositoryImpl @Inject constructor(
                 )
             )
             messageDao.updateStateAndTimestamp(messageId, MessageState.SENT.name, response.timestamp)
-            updateConversationPreview(ready.conversationId, ready.recipientId, ready.preview(context), response.timestamp)
+            updateConversationPreview(ready.conversationId, ready.recipientId, messageDao.previewOf(ready, context), response.timestamp)
         }
     }
 
@@ -801,7 +801,7 @@ class MessageRepositoryImpl @Inject constructor(
             // A voice message or photo takes its upload's time: only the rest says the line was slow.
             if (entity.mediaKind == null) deliveryLog.sent(entity.timestamp)
 
-            updateConversationPreview(conversationId, recipientId, entity.preview(context), response.timestamp)
+            updateConversationPreview(conversationId, recipientId, messageDao.previewOf(entity, context), response.timestamp)
 
             return entity.toDomain().copy(
                 state = MessageState.SENT,
@@ -912,12 +912,19 @@ class MessageRepositoryImpl @Inject constructor(
         return waiting
     }
 
-    /** The chat list shows "You unsent a message" when [row] was its latest message. */
+    /**
+     * The chat list shows "You unsent a message" when [row] was its latest message. For a photo
+     * of an album, when the album was: the photos left, or the album unsent ("You unsent 3 photos").
+     */
     private suspend fun notePreviewUnsent(row: MessageEntity) {
         val conversation = conversationDao.getByIdOnce(row.conversationId) ?: return
-        if (conversation.lastMessageTimestamp != row.timestamp) return
-        val text = context.getString(if (row.isOutgoing) R.string.chat_unsent_by_you else R.string.chat_unsent_preview)
-        conversationDao.updatePreview(row.conversationId, text, row.timestamp, 0)
+        // An album's line is that of whichever of its photos came last, whichever was unsent.
+        val album = messageDao.albumNow(row)
+        val shownAt = conversation.lastMessageTimestamp ?: return
+        if (shownAt !in (album?.timestamps ?: setOf(row.timestamp))) return
+        val text = album?.lineAfterUnsend(context, row.isOutgoing)
+            ?: context.getString(if (row.isOutgoing) R.string.chat_unsent_by_you else R.string.chat_unsent_preview)
+        conversationDao.updatePreview(row.conversationId, text, shownAt, 0)
     }
 
     /**
@@ -1060,7 +1067,7 @@ class MessageRepositoryImpl @Inject constructor(
             // From when the user first sent it: a message that failed and went again was that late.
             if (entity.mediaKind == null) deliveryLog.sent(entity.timestamp)
             // The message now sorts as the newest one (relay timestamp): show it in the list.
-            updateConversationPreview(entity.conversationId, entity.recipientId, entity.preview(context), response.timestamp)
+            updateConversationPreview(entity.conversationId, entity.recipientId, messageDao.previewOf(entity, context), response.timestamp)
         } catch (e: Exception) {
             messageDao.updateState(messageId, MessageState.FAILED.name)
             resend.schedule()
@@ -1607,7 +1614,7 @@ class MessageRepositoryImpl @Inject constructor(
                 }
             }
         }
-        val shownText = entity.preview(context)
+        val shownText = messageDao.previewOf(entity, context)
 
         val isActive = conversationId == activeConversationId
         updateConversationPreview(
@@ -2129,3 +2136,69 @@ internal fun MessageEntity.media(): MessageMedia? {
 /** What the chat list or a notification says for this row. */
 internal fun MessageEntity.preview(context: Context): String =
     previewUiText(MediaKind.fromWire(mediaKind), plaintext, mediaName.orEmpty()).resolve(context)
+
+/**
+ * For a photo sent in an album: how many of the album's photos are here (not unsent) and its
+ * caption, which travels on its first photo. Null for anything else, and for an album only one
+ * of whose photos is here so far (it reads as that photo).
+ */
+internal suspend fun com.sotto.app.data.local.dao.MessageDao.albumLine(entity: MessageEntity): Pair<Int, String>? {
+    if (entity.mediaKind != MediaKind.PHOTO.wire) return null
+    val album = albumNow(entity) ?: return null
+    if (album.shown.size < 2) return null
+    return album.shown.size to album.caption
+}
+
+/**
+ * The album of a message as it is now, as the chat shows it: its photos still shown and those
+ * unsent (at most MAX_ALBUM of each, in the album's order: each is one row), and when each of
+ * its photos came ([timestamps]: the chat list's line is that of whichever came last there).
+ */
+class AlbumNow(val timestamps: Set<Long>, val shown: List<MessageEntity>, val unsent: Int) {
+    /** The album's caption: on its first photo, unless that one was unsent. */
+    val caption get() = shown.firstOrNull { it.plaintext.isNotBlank() }?.plaintext.orEmpty()
+}
+
+/**
+ * The album of [row] (AlbumNow); null for a message in no album, an album only one photo of
+ * which is here, or when the album can't be read: these lines are only text, and a failed read
+ * must never stop a send, a receive or an unsend.
+ */
+internal suspend fun com.sotto.app.data.local.dao.MessageDao.albumNow(row: MessageEntity): AlbumNow? {
+    val album = row.albumId ?: return null
+    val rows = try {
+        getAlbumRows(row.conversationId, album, row.senderId)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        return null
+    }
+    if (rows.size < 2) return null
+    val (gone, kept) = rows.partition { it.state == "UNSENDING" || it.state == "UNSENT" }
+    return AlbumNow(
+        timestamps = rows.mapTo(HashSet()) { it.timestamp },
+        shown = kept.filter { it.mediaKind == MediaKind.PHOTO.wire }.take(MediaPayload.MAX_ALBUM),
+        unsent = gone.size.coerceAtMost(MediaPayload.MAX_ALBUM),
+    )
+}
+
+/**
+ * The chat list's line after one of an album's photos was unsent: the photos still shown
+ * ("📷 4 photos"), the one left as that photo, or, once all are gone, the album unsent
+ * ("You unsent 5 photos"; one message reads as the chat_unsent_* note).
+ */
+internal fun AlbumNow.lineAfterUnsend(context: Context, ours: Boolean): String = when {
+    shown.size > 1 -> com.sotto.app.domain.model.albumPreviewUiText(shown.size, caption).resolve(context)
+    shown.size == 1 -> shown.single().preview(context)
+    else -> UiText.plural(if (ours) R.plurals.chat_unsent_photos_by_you else R.plurals.chat_unsent_photos_preview, unsent).resolve(context)
+}
+
+/**
+ * What the chat list and a notification say for [entity]: its [preview], or for a photo of an
+ * album the whole album ("📷 5 photos: caption"). Each of an album's photos writes the chat
+ * list's line as it goes out or comes in; the last of them, without the caption, used to leave
+ * it at "📷 Photo".
+ */
+internal suspend fun com.sotto.app.data.local.dao.MessageDao.previewOf(entity: MessageEntity, context: Context): String =
+    albumLine(entity)?.let { (count, caption) -> com.sotto.app.domain.model.albumPreviewUiText(count, caption).resolve(context) }
+        ?: entity.preview(context)

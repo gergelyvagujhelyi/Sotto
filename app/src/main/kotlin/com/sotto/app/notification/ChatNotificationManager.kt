@@ -181,11 +181,13 @@ class ChatNotificationManager @Inject constructor(
 
         // Every message since the user last opened the chat, not only this one.
         val unread = conversationId?.let { id ->
-            messageDao.getUnseenIncomingTexts(id, NotificationCompat.MessagingStyle.MAXIMUM_RETAINED_MESSAGES)
-                .map {
-                    val kind = com.sotto.app.domain.model.MediaKind.fromWire(it.mediaKind)
-                    NotifiedMessage(com.sotto.app.domain.model.previewUiText(kind, it.text, it.mediaName.orEmpty()).resolve(context), it.timestamp)
-                }
+            // An album's photos are one line, where the last of them came.
+            com.sotto.app.domain.model.mergeAlbums(
+                messageDao.getUnseenIncomingTexts(id, NotificationCompat.MessagingStyle.MAXIMUM_RETAINED_MESSAGES),
+                indexOf = { it.albumIndex },
+            ) { it.albumId }.map { parts ->
+                NotifiedMessage(notifiedText(parts, { it.mediaKind }, { it.text }, { it.mediaName }), parts.maxOf { it.timestamp })
+            }
         }.orEmpty()
         val content = messageNotificationContent(
             mode = settings.lockScreenPreview,
@@ -243,6 +245,17 @@ class ChatNotificationManager @Inject constructor(
         postGroupSummary(visibility)
     }
 
+    /** A notification's line for one message, or for an album's photos (two or more) together. */
+    private fun <T> notifiedText(parts: List<T>, kind: (T) -> String?, text: (T) -> String, name: (T) -> String?): String {
+        if (parts.size > 1) {
+            val caption = parts.map(text).firstOrNull { it.isNotBlank() }.orEmpty()
+            return com.sotto.app.domain.model.albumPreviewUiText(parts.size, caption).resolve(context)
+        }
+        val one = parts.single()
+        val media = com.sotto.app.domain.model.MediaKind.fromWire(kind(one))
+        return com.sotto.app.domain.model.previewUiText(media, text(one), name(one).orEmpty()).resolve(context)
+    }
+
     /**
      * A group message (or a reaction to the user's message in a group, or an invitation): the
      * group's notification, titled with the group, each line with its sender. Lock screen
@@ -263,9 +276,10 @@ class ChatNotificationManager @Inject constructor(
         if (!hasNotificationPermission()) return
         val settings = settingsRepository.getPrivacySettings().firstOrNull() ?: PrivacySettings()
         val unread = messageDao.getUnseenGroupTexts(groupId, NotificationCompat.MessagingStyle.MAXIMUM_RETAINED_MESSAGES)
-        val lines = unread.map {
-            val kind = com.sotto.app.domain.model.MediaKind.fromWire(it.mediaKind)
-            it.senderId to NotifiedMessage(com.sotto.app.domain.model.previewUiText(kind, it.text, it.mediaName.orEmpty()).resolve(context), it.timestamp)
+        // An album's photos are one line, where the last of them came; one album per sender.
+        val lines = com.sotto.app.domain.model.mergeAlbums(unread, indexOf = { it.albumIndex }) { row -> row.albumId?.let { "$it|${row.senderId}" } }.map { parts ->
+            parts.first().senderId to
+                NotifiedMessage(notifiedText(parts, { it.mediaKind }, { it.text }, { it.mediaName }), parts.maxOf { it.timestamp })
         }
         val content = messageNotificationContent(
             mode = settings.lockScreenPreview,

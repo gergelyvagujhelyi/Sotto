@@ -106,6 +106,41 @@ fun previewUiText(media: MediaKind?, caption: String, fileName: String = ""): Ui
 }
 
 /**
+ * What a chat list or notification says for an album's [count] photos, as one line: "📷 5 photos",
+ * with the album's [caption] (it travels on its first photo) as for a single photo.
+ */
+fun albumPreviewUiText(count: Int, caption: String): UiText {
+    val label = UiText.plural(R.plurals.chat_media_photos, count)
+    return if (caption.isBlank()) label else UiText.res(R.string.chat_media_with_caption, label, caption.trim())
+}
+
+/**
+ * [items] with each album's photos together, in the place of the latest of them (an HD album's
+ * photos can arrive in any order, with other messages between): one list per line of a
+ * notification. [albumOf] names an item's album (with its sender), null for anything else.
+ * At most [MediaPayload.MAX_ALBUM] photos to an album, the first by [indexOf] (their place in
+ * it), as the chat picks them; more under one id (a faulty or hostile sender) are lines of
+ * their own, as the chat shows them as rows of their own.
+ */
+fun <T> mergeAlbums(items: List<T>, indexOf: (T) -> Int = { 0 }, albumOf: (T) -> String?): List<List<T>> {
+    val named = items.map(albumOf)
+    val inAlbum = items.indices.filter { named[it] != null }.groupBy { named[it]!! }.values
+        .flatMap { at -> at.sortedWith(compareBy({ indexOf(items[it]) }, { it })).take(MediaPayload.MAX_ALBUM) }
+        .toSet()
+    val keys = items.indices.map { if (it in inAlbum) named[it] else null }
+    val lastAt = keys.withIndex().filter { it.value != null }.associate { it.value!! to it.index }
+    val photos = items.indices.filter { keys[it] != null }.groupBy({ keys[it]!! }, { items[it] })
+    return items.indices.mapNotNull { i ->
+        val key = keys[i]
+        when {
+            key == null -> listOf(items[i])
+            lastAt[key] == i -> photos.getValue(key)
+            else -> null
+        }
+    }
+}
+
+/**
  * The start of a message as a reply quote for the other phone: like [previewUiText], but a
  * media label is [MediaKind.quoteLabel], the same in every language.
  */

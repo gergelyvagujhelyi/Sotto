@@ -4,6 +4,11 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.7.48 — 2026-12-08
+
+- **Swipe through an album's photos** — Tapping a photo of an album used to open that one photo on its own; the others meant closing it and tapping the next. The viewer now holds the whole album in its order, a swipe sideways away, with "2 / 5" at the top. Zoom stays with each photo: two fingers zoom, one finger moves a zoomed photo, and a swipe moves on only while the shown photo isn't zoomed. Each photo keeps its own HD button. A photo on its own opens as before.
+- **An album is one line in the chat list and in notifications** — An album's caption travels on its first photo, and each photo wrote the chat list's line as it went out or came in, so the last of them, without the caption, left the chat at "📷 Photo". The line now says "📷 5 photos: caption" (or "📷 5 photos" with no caption), in 1:1 chats and groups, on both phones. A notification lists the album as one line too, where it used to list each photo. Unread counts still count each photo. And an unsent album is one line in the chat list as it is in the chat ("You unsent 3 photos", or "3 photos unsent" for the other phone), where it said "You unsent a message"; unsending some of an album's photos leaves the line counting the rest. If the album is unsent while one of its photos is open, the viewer closes.
+
 ## 0.7.47 — 2026-12-08
 
 - **Call times count hours** — A call that went on for more than an hour showed only minutes and seconds: 180:45 on the call screen and 180m 45s in the chat. After the first hour they now show hours too: 3:00:45 on the call screen and 3h 0m 45s in the chat (3 ó 0 p 45 mp in Hungarian). The bar at the top of the app during a call already counted hours. The call screen's timer now also ticks on the whole second, as that bar does: before, it could skip a second now and then and be a second off from the bar.
