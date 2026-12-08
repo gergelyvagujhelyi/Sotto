@@ -63,9 +63,6 @@ import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.crypto.Cipher
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
@@ -2334,12 +2331,8 @@ class CallManager @Inject constructor(
      */
     private suspend fun encryptPayload(peerId: String, callId: String, plaintext: String): String {
         val sessionKeys = ensureSessionKeys(peerId)
-        val callKey = deriveCallKey(sessionKeys.sendKey, callId)
-        val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(callKey, "AES"), GCMParameterSpec(128, nonce))
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-        callKey.fill(0)
+        // The call's key is wiped by the sealing (CallSignalCrypto.kt).
+        val (nonce, ciphertext) = sealCallSignal(deriveCallKey(sessionKeys.sendKey, callId), plaintext)
         val nonceB64 = Base64.encodeToString(nonce, Base64.NO_WRAP)
         val ctB64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
         return "$nonceB64.$ctB64"
@@ -2355,20 +2348,13 @@ class CallManager @Inject constructor(
             val nonce = Base64.decode(parts[0], Base64.NO_WRAP)
             val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
             try {
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(callKey, "AES"), GCMParameterSpec(128, nonce))
-                val plaintext = cipher.doFinal(ciphertext)
-                try {
-                    return String(plaintext, Charsets.UTF_8)
-                } finally {
-                    plaintext.fill(0)
-                }
+                return openCallSignal(callKey, nonce, ciphertext)
             } finally {
                 nonce.fill(0)
                 ciphertext.fill(0)
             }
         } finally {
-            callKey.fill(0)
+            callKey.fill(0) // also when the payload couldn't be read at all
         }
     }
 
