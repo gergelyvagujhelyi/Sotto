@@ -332,6 +332,22 @@ class RelayConnectionPolicyCloseTest {
     }
 
     @Test
+    fun `a push's connection that never signs in is given up, also long after the app's start`() = scope.runTest {
+        policy.start(mockk<Application>(relaxed = true))
+        settings.tryEmit(PrivacySettings(backgroundConnection = false))
+        advanceTimeBy(60_000) // long in the background, the socket closed
+        clearMocks(socket, answers = false, recordedCalls = true)
+
+        // No sign-in ever comes (the relay is down): nothing else would close this connection,
+        // and it would go on trying for as long as Android lets Sotto run.
+        policy.wake(forCall = false)
+        advanceTimeBy(WAKE_SIGN_IN_MS - 1)
+        verify(exactly = 0) { socket.disconnect() }
+        advanceTimeBy(2)
+        verify(exactly = 1) { socket.disconnect() }
+    }
+
+    @Test
     fun `a push while Sotto is on screen leaves the socket to work`() = scope.runTest {
         appStarts()
         policy.onActivityStarted(mockk<Activity>())

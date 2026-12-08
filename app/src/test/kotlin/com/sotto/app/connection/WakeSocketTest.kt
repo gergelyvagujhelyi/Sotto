@@ -297,9 +297,12 @@ class WakeSocketTest {
         const val WAIT_MS = 30_000L
     }
 
-    /** The relay takes the sign-in and never answers it (a stalled line). */
-    private fun relayNeverAnswers() {
-        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+    /**
+     * The relay takes the sign-in and never answers it (a stalled line). [openAfterMs]: how long
+     * the WebSocket itself takes to open (a slow network).
+     */
+    private fun relayNeverAnswers(openAfterMs: Long = 0) {
+        server.enqueue(MockResponse().setHeadersDelay(openAfterMs, TimeUnit.MILLISECONDS).withWebSocketUpgrade(object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 relaySockets += webSocket
             }
@@ -310,6 +313,56 @@ class WakeSocketTest {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = Unit
         }))
+    }
+
+    @Test
+    fun `coming on screen tries afresh once the whole try has taken ten seconds, however short its sign-in part`() = runBlocking {
+        relayNeverAnswers(openAfterMs = 1_000)
+        relayNeverAnswers()
+        socket.connect()
+        // A weak network: the WebSocket takes 8 s to open. The clock moves on while it does:
+        // once the relay has the request (the try has begun), and before it answers it.
+        assertEquals(true, waitFor(WAIT_MS) { server.requestCount == 1 })
+        clockAheadMs += 8_000
+        assertEquals(true, waitFor(WAIT_MS) { signIns.get() == 1 })
+        // …and the sign-in has had no answer for 4 s when Sotto comes on screen: the try is 12 s
+        // old, and a fresh connection usually gets through where this one hangs.
+        clockAheadMs += 4_000
+        socket.connectUnlessWorking()
+        assertEquals(true, waitFor(WAIT_MS) { signIns.get() == 2 })
+    }
+
+    @Test
+    fun `a push that finds a session open gives it its six seconds from the push`() = runBlocking {
+        relayAnswersSignInAfter(0, callKept = false)
+        socket.connect()
+        assertEquals(true, waitFor(WAIT_MS) { socket.connected.value })
+        clockAheadMs += 2_000
+
+        // A message's push, two seconds into a session that works: nothing is connected anew,
+        // and what the relay says on this session next must still find it.
+        socket.connectForWake(forCall = false)
+        clockAheadMs += 5_000 // the session is 7 s old, the push 5 s
+        assertEquals(true, socket.closeIfClosable() > 0)
+        clockAheadMs += 1_001
+        assertEquals(0L, socket.closeIfClosable())
+        assertEquals(1, signIns.get())
+    }
+
+    @Test
+    fun `a push's work goes on when its connection moves to another network`() = runBlocking {
+        relayNeverAnswers()
+        relayNeverAnswers()
+        socket.connectForWake(forCall = true)
+        assertEquals(true, waitFor(WAIT_MS) { signIns.get() == 1 })
+        clockAheadMs += 3_000
+
+        // The phone changes networks while the push's socket is signing in: the connection is
+        // made again on the new one (RelayConnectionPolicy), and it is still the push's.
+        socket.ensureConnected()
+        assertEquals(true, waitFor(WAIT_MS) { signIns.get() == 2 })
+        assertEquals(true, socket.pushWorkLeftMs() > 0)
+        assertEquals(true, socket.closeUnlessPushWork() > 0)
     }
 
     @Test
