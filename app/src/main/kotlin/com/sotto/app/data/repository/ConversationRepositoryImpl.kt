@@ -81,7 +81,8 @@ class ConversationRepositoryImpl @Inject constructor(
         // Unread is what they wrote. A request from before "Wants to connect" stopped being
         // counted has one too many: it goes now, as the count first shows now.
         conversationDao.capUnreadToUnseen(conversationId)
-        // Whatever becomes of the notification, the request is accepted.
+        // Whatever becomes of the notification, the request is accepted, and the caller goes on
+        // to send the user's name: no failure here is passed on, a cancellation included.
         runCatching { settleRequestNotification(chat) }
     }
 
@@ -91,15 +92,16 @@ class ConversationRepositoryImpl @Inject constructor(
      * lists them.
      */
     private suspend fun settleRequestNotification(chat: ConversationEntity) {
-        if (messageDao.countUnseenIncoming(chat.id) > 0) return
         val notifications = notificationManager.get()
         // None in the shade (accepted in the open chat, or swiped away): nothing to take away,
         // and nothing to put back below.
         if (!notifications.isShowing(chat.id)) return
+        if (messageDao.countUnseenIncoming(chat.id) > 0) return
         notifications.cancelNotification(chat.id)
-        // A message that came just now posted its notification under the same id: it comes back.
+        // A message that came just now posted its notification under the same id, and it went
+        // too: it comes back, with its sound, which may have been cut off.
         if (messageDao.countUnseenIncoming(chat.id) > 0) {
-            notifications.showMessageNotification(chat.contactId, chat.contactDisplayName, "", chat.id, silent = true)
+            notifications.showMessageNotification(chat.contactId, chat.contactDisplayName, "", chat.id)
         }
     }
 

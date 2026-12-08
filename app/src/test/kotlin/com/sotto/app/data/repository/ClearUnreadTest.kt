@@ -101,7 +101,8 @@ class ClearUnreadTest {
         repository.approveConversation("conv-1")
 
         verify { notifications.cancelNotification("conv-1", null) }
-        coVerify { notifications.showMessageNotification("peer-1", "Cecilia", "", "conv-1", silent = true) }
+        // With its sound: the message's own notification may have been cut off mid-alert.
+        coVerify { notifications.showMessageNotification("peer-1", "Cecilia", "", "conv-1", isReaction = false, silent = false) }
     }
 
     @Test

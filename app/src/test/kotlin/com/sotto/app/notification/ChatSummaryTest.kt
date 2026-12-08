@@ -5,28 +5,35 @@ import org.junit.Test
 
 /** When the "New messages" summary over the chats' notifications goes ([summaryStandsAlone]). */
 class ChatSummaryTest {
-    private val summary = 0x5C11
-    private val chats = "chats"
-    private fun alone(shown: List<Pair<Int, String?>>, gone: Set<Int> = emptySet()) =
-        summaryStandsAlone(shown, gone, summary, chats)
+    private val summary = ShownNotification(0x5C11, "chats", postedAt = 1_000)
+    private fun chat(id: Int, postedAt: Long = 1_000) = ShownNotification(id, "chats", postedAt)
+    private fun alone(shown: List<ShownNotification>, gone: List<ShownNotification> = emptyList()) =
+        summaryStandsAlone(shown, gone, summary.id, "chats")
 
     @Test
     fun `a notification cancelled a moment ago doesn't keep the summary, though Android still lists it`() {
         // Seen on the test phone: a request accepted from its card, its notification gone, and
         // "New messages" left in the shade with nothing under it.
-        assertEquals(true, alone(listOf(summary to chats, 7 to chats), gone = setOf(7)))
+        assertEquals(true, alone(listOf(summary, chat(7)), gone = listOf(chat(7))))
+    }
+
+    @Test
+    fun `one posted anew under a cancelled one's id keeps the summary`() {
+        // A message that came between the cancel and the look at the list: the same chat, the
+        // same id, posted later.
+        assertEquals(false, alone(listOf(summary, chat(7, postedAt = 2_000)), gone = listOf(chat(7))))
     }
 
     @Test
     fun `another chat's notification keeps the summary`() {
-        assertEquals(false, alone(listOf(summary to chats, 7 to chats, 8 to chats), gone = setOf(7)))
-        assertEquals(false, alone(listOf(summary to chats, 8 to chats)))
+        assertEquals(false, alone(listOf(summary, chat(7), chat(8)), gone = listOf(chat(7))))
+        assertEquals(false, alone(listOf(summary, chat(8))))
     }
 
     @Test
     fun `what isn't a chat's notification doesn't keep it`() {
         // The connection's own notification has no group.
-        assertEquals(true, alone(listOf(summary to chats, 99 to null, 98 to "calls")))
-        assertEquals(true, alone(listOf(summary to chats)))
+        assertEquals(true, alone(listOf(summary, ShownNotification(99, null, 1_000), ShownNotification(98, "calls", 1_000))))
+        assertEquals(true, alone(listOf(summary)))
     }
 }
