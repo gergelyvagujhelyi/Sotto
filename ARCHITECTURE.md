@@ -28,6 +28,10 @@
 
 **Tradeoff**: ~2MB APK size increase. Minor performance overhead on queries (negligible for chat workloads).
 
+**The key**: 32 random bytes made on the phone, kept in EncryptedSharedPreferences (whose own key is in the Android Keystore) and handed to SQLCipher as a passphrase of 64 hex characters. SQLCipher turns a passphrase into the real key with 256,000 rounds of PBKDF2-HMAC-SHA512, salted with the file's first 16 bytes, and it does so for every connection it opens: 1.05 s each on a Galaxy Note 9 when the app starts in the background, two to five of them per start, half of the start's time. That stretching protects passwords people choose; it adds nothing to 32 random bytes. So Sotto derives that key itself once (`DatabaseKey.learn`: ten seconds into a start that used the passphrase, or in the hourly job), keeps it beside the passphrase, and from then on hands SQLCipher the key and salt as they are (`x'<key><salt>'`), which SQLCipher takes without deriving anything. The file and its key stay what they were: nothing is converted, and a build from before this opens the same file with the passphrase.
+
+Three rules keep that safe. The remembered key is used only after the file's first page has confirmed it (each page ends with an HMAC made from the database's key and salt; `DatabaseKey.isKeyOf`), so a key left over from a database that was since started over never reaches SQLCipher. If SQLCipher refuses the remembered key all the same, the passphrase is tried, as before: only a file the passphrase doesn't open either is started over (`DatabaseModule.openDatabase`). And nothing about the remembered key can keep the app from starting or cost it time without end: one that can't be read counts as none, and after three tries in which the key was refused, or the file didn't confirm it, that version of the app leaves that file to the passphrase, since every try costs seconds.
+
 ---
 
 ## ADR-4: Hybrid classical + post-quantum key establishment

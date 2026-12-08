@@ -28,6 +28,21 @@ fun testLine(label: Int, outcome: com.sotto.app.connection.ConnectionTest.Outcom
         },
     )
 
+/**
+ * How the database opened at this start of Sotto: quickly with its known key, or in seconds
+ * because SQLCipher had to derive the key from the passphrase (Sotto hasn't learnt the key yet:
+ * that happens some seconds into a start, or in the hourly job; or the key it kept didn't fit).
+ */
+fun databaseLine(opening: com.sotto.app.data.local.DatabaseOpening?): DiagnosticsLine =
+    DiagnosticsLine(
+        UiText.res(com.sotto.app.R.string.diag_database),
+        when {
+            opening == null -> UiText.res(com.sotto.app.R.string.diag_none)
+            opening.withKnownKey -> UiText.res(com.sotto.app.R.string.diag_test_ms, opening.millis)
+            else -> UiText.res(com.sotto.app.R.string.diag_database_derived, opening.millis)
+        },
+    )
+
 /** Plain text for Share: a title, then "label: value" per line. */
 fun List<DiagnosticsLine>.shareText(context: Context, title: String): String =
     buildString {
