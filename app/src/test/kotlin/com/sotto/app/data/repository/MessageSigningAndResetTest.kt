@@ -738,11 +738,11 @@ class MessageSigningAndResetTest {
         lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true, isApproved = approved,
     )
 
-    private suspend fun receivePhoto(approved: Boolean) {
+    private suspend fun receivePhoto(approved: Boolean, album: String? = null) {
         coEvery { mediaStore.save(any(), any()) } returns ByteArray(32)
         coEvery { contactDao.getByUserId("peer") } returns pqcContact
         coEvery { conversationDao.getByContactId("peer") } returns conversation(approved)
-        val photo = com.sotto.app.domain.model.MessageMedia(com.sotto.app.domain.model.MediaKind.PHOTO, "image/jpeg", width = 4, height = 3)
+        val photo = com.sotto.app.domain.model.MessageMedia(com.sotto.app.domain.model.MediaKind.PHOTO, "image/jpeg", width = 4, height = 3, album = album)
         coEvery { cryptoEngine.decrypt(any(), any()) } returns
             com.sotto.app.domain.model.MediaPayload.encode(photo, byteArrayOf(9, 9, 9), "Titta").toByteArray()
         coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("p1"))
@@ -766,5 +766,12 @@ class MessageSigningAndResetTest {
         receivePhoto(approved = true)
         coVerify { mediaStore.save("p1", byteArrayOf(9, 9, 9)) }
         coVerify { messageDao.insert(match<MessageEntity> { it.id == "p1" && it.mediaKind == "photo" && it.plaintext == "Titta" }) }
+    }
+
+    @Test
+    fun `a photo of an album keeps its album`() = runTest {
+        val album = com.sotto.app.domain.model.MediaPayload.newAlbumId()
+        receivePhoto(approved = true, album = album)
+        coVerify { messageDao.insert(match<MessageEntity> { it.id == "p1" && it.albumId == album }) }
     }
 }
