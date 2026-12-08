@@ -21,8 +21,8 @@ import java.security.Security
  * In the system's place one parse is left (0.3 s: a request for the Android Keystore passes
  * Bouncy Castle on its way), and the app is up 0.4 s sooner.
  *
- * What Sotto asks for without a name now comes from AndroidOpenSSL: SHA-256, with the same
- * results, and every `SecureRandom()`, so the random bytes for
+ * What Sotto asks for without a name now comes from AndroidOpenSSL: SHA-256 and AES-GCM (the
+ * stored secrets' SecretStore), with the same results, and every `SecureRandom()`, so the random bytes for
  * new keys and for nonces are Android's own generator's instead of Bouncy Castle's. The
  * arithmetic of Sotto's keys, signatures and messages is Bouncy Castle's as before: asked for
  * by name, or called directly.

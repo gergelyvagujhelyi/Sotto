@@ -972,17 +972,3 @@ async def test_a_sign_in_queued_behind_the_giving_up_still_finds_the_call():
 
     assert [json.loads(p)["type"] for p in new_socket.sent] == ["call_offer"]
 
-
-async def test_a_repeat_of_an_answered_offer_to_a_phone_gone_offline_isnt_kept_or_pushed():
-    """Bob declined, and his app closed its socket since. The caller's app repeats the offer (the
-    relay's reply got lost): it must not wake Bob's phone by push for a call it already has."""
-    mgr = WebSocketManager()
-    await logged_in(mgr, "alice", FakeSocket())
-    bob = FakeSocket()
-    await logged_in(mgr, "bob", bob)
-    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
-    await mgr.relay_call_signal("bob", "alice", "call_reject", "c1", "")
-    await mgr.disconnect("bob", bob)
-
-    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)  # no push
-    assert "bob" not in mgr._pending_call_signals

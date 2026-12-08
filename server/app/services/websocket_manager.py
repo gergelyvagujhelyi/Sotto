@@ -535,14 +535,6 @@ class WebSocketManager:
         payload = json.dumps(msg)
 
         if not sockets:
-            if (
-                expect_answer and signal_type == "call_offer"
-                and self._answered_lately(recipient_id, sender_id, call_id)
-            ):
-                # The same offer again, for a call the phone has answered (ringing, busy,
-                # rejected) and whose socket has closed since: nothing to keep, and no push to
-                # wake a phone for a call it already has.
-                return True
             # Recipient offline — buffer the signal for delivery when they connect
             if recipient_exists is not None and not await recipient_exists():
                 return False
@@ -586,6 +578,7 @@ class WebSocketManager:
         # caller hung up, or the relay gave up on it (park_unconfirmed_offer), during the send.
         still_watched = watched is not None and self._unconfirmed.get(key) is watched
         orphaned = False
+        late: list = []
         if still_watched:
             # Watched on the sockets that took it and are still the phone's; with none left
             # there's nothing to wait for.
@@ -595,23 +588,26 @@ class WebSocketManager:
                     ws for ws in watched.sockets
                     if ws in open_sockets and (ws in took or ws not in sockets)
                 ]
-            if not watched.sockets:
-                del self._unconfirmed[key]
-                orphaned = True
+                # Still the one waited on: the relay may have given up on it (and kept it)
+                # while this waited for the lock.
+                if not watched.sockets and self._unconfirmed.get(key) is watched:
+                    # An offer nobody is left to answer: every socket failed (each had closed a
+                    # moment before, and the relay hadn't noticed yet), or was dropped while the
+                    # send was under way. Kept with what was relayed with it, as for a phone
+                    # that isn't connected, and its push follows (routers/calling.py). The offer
+                    # used to be dropped here, and the phone its push woke found no call. A
+                    # socket that signed in while the failed ones were being dropped had its
+                    # delivery before this: it is closed, so its app connects again and gets the
+                    # call (_drop_ready_sockets). All in one step, as in park_unconfirmed_offer:
+                    # a candidate of the caller's that comes meanwhile joins the offer, and a
+                    # sign-in waiting for the lock finds the call.
+                    del self._unconfirmed[key]
+                    late = self._drop_ready_sockets(recipient_id)
+                    for kept_type, kept in watched.signals:
+                        self._store_pending_signal_locked(recipient_id, kept, kept_type, sender_id)
+                    orphaned = True
 
         if orphaned:
-            # An offer nobody is left to answer: every socket failed (each had closed a moment
-            # before, and the relay hadn't noticed yet), or was dropped while the send was under
-            # way. Kept with what was relayed with it, as for a phone that isn't connected, and
-            # its push follows (routers/calling.py). The offer used to be dropped here, and the
-            # phone its push woke found no call. A socket that signed in while the failed ones
-            # were being dropped had its delivery before this: it is closed, so its app
-            # connects again and gets the call (_drop_ready_sockets).
-            # Dropped and kept in one step, as in park_unconfirmed_offer.
-            async with self._lock:
-                late = self._drop_ready_sockets(recipient_id)
-                for kept_type, kept in watched.signals:
-                    self._store_pending_signal_locked(recipient_id, kept, kept_type, sender_id)
             if late:
                 metrics.active_ws_connections = self.connection_count()
                 self.spawn(self._close_all(late, code=4011, reason="Not reading"))
