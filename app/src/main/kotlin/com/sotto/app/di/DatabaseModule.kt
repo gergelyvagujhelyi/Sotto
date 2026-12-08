@@ -8,6 +8,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.sotto.app.crypto.KeyManager
 import com.sotto.app.data.local.AppDatabase
+import com.sotto.app.data.local.DatabaseKey
+import com.sotto.app.data.local.DatabaseOpening
 import com.sotto.app.data.local.dao.ContactDao
 import com.sotto.app.data.local.dao.ConversationDao
 import com.sotto.app.data.local.dao.MessageDao
@@ -35,59 +37,191 @@ object DatabaseModule {
         val passphrase = dbKey.joinToString("") { "%02x".format(it) }.toByteArray()
         dbKey.fill(0)
 
-        val factory = SupportOpenHelperFactory(passphrase)
-
-        // NOTE: do NOT zeroize `passphrase` — SupportOpenHelperFactory stores a
-        // reference (not a copy) and reuses it every time Room opens a new
-        // SQLite connection (e.g. for concurrent queries on different threads).
+        // NOTE: do NOT zeroize `passphrase` (or the key handed over in its place) —
+        // SupportOpenHelperFactory stores a reference (not a copy) and reuses it every time
+        // Room opens a new SQLite connection (e.g. for concurrent queries on different threads).
         // Zeroizing it causes "file is not a database" crashes on later queries.
         // The raw key material (`dbKey`) is already zeroized above.
-        return openDatabase(
-            known = null,
+        fun open(key: ByteArray): AppDatabase = buildDatabase(context, SupportOpenHelperFactory(key)).also {
+            // Force open to detect SQLCipher errors early
+            it.openHelper.writableDatabase
+        }
+
+        // The database's key itself, once Sotto has learnt it and the file's first page
+        // confirms it: SQLCipher then derives nothing, where from the passphrase it derives the
+        // key again for every connection (a second each on a Note 9: see DatabaseKey).
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val page = DatabaseKey.firstPage(context.getDatabasePath(DB_NAME))
+        val learnt = keyManager.getDatabaseDerivedKey()
+        val known = DatabaseKey.forOpening(page, learnt)
+        learnt?.fill(0)
+        var withKnownKey = known != null
+        val database = openDatabase(
+            known = known,
             passphrase = passphrase,
-            open = {
-                buildDatabase(context, factory).also {
-                    // Force open to detect SQLCipher errors early
-                    it.openHelper.writableDatabase
+            open = ::open,
+            forget = {
+                // Whatever this does, the passphrase opens the database: never in its way.
+                runCatching {
+                    if (withKnownKey && page != null) {
+                        // Refused although the file's first page confirmed it: learning it
+                        // again would give the same key. Counted, so that it stops.
+                        noteFailedTry(keyManager, page)
+                    } else {
+                        keyManager.forgetDatabaseDerivedKey()
+                    }
                 }
+                withKnownKey = false
             },
-            forget = {},
             startOver = {
                 context.deleteDatabase(DB_NAME)
                 databaseWasReset = true
-                buildDatabase(context, factory)
+                buildDatabase(context, SupportOpenHelperFactory(passphrase))
             },
         )
+        opening = DatabaseOpening(android.os.SystemClock.elapsedRealtime() - startedAt, withKnownKey)
+        // Opened with the passphrase: learn the key for the next start.
+        if (known == null) learnKeyInBackground(context, keyManager)
+        return database
     }
 
+    /** How the database opened at this start, for Settings > Diagnostics; null until it has. */
+    @Volatile
+    var opening: DatabaseOpening? = null
+        private set
+
     /**
-     * Open the database with the [passphrase], and if that doesn't open the file,
+     * Open the database with its [known] key if there is one, otherwise (or if that is refused)
+     * with the [passphrase], and only when the passphrase doesn't open the file either,
      * [startOver] with an empty one.
      *
-     * Any other failure keeps every chat on disk and stops here: a migration that failed or is
-     * missing (an update with the fix can still open the file), a full or locked disk (it will
-     * be readable again), or an error we don't recognise. Deleting the database would lose all
-     * chats for good.
-     *
-     * [known], the database's key itself, isn't used yet (DatabaseModuleTest says what is wanted).
+     * - A known key that is refused as "not this file's" is never a reason to start over: the
+     *   file's first page had confirmed it, so the passphrase decides, as it always has.
+     *   [forget] drops the key Sotto had learnt.
+     * - Any other failure keeps every chat on disk and stops here, with the known key as with
+     *   the passphrase: a migration that failed or is missing (an update with the fix can still
+     *   open the file), a full or locked disk (it will be readable again), or an error we don't
+     *   recognise. Deleting the database would lose all chats for good.
      */
-    @Suppress("UNUSED_PARAMETER")
     internal fun <T> openDatabase(
         known: ByteArray?,
         passphrase: ByteArray,
         open: (key: ByteArray) -> T,
         forget: () -> Unit,
         startOver: () -> T,
-    ): T = try {
-        open(passphrase)
-    } catch (e: Exception) {
-        if (!isUnreadableDatabase(e)) {
-            Log.e("DatabaseModule", "Database couldn't be opened; keeping it", e)
-            throw e
+    ): T {
+        if (known != null) {
+            try {
+                return open(known)
+            } catch (e: Exception) {
+                if (!isUnreadableDatabase(e)) {
+                    Log.e(TAG, "Database couldn't be opened; keeping it", e)
+                    throw e
+                }
+                Log.e(TAG, "Database didn't open with its known key; trying the passphrase", e)
+                forget()
+            }
         }
-        Log.e("DatabaseModule", "Database unreadable (key mismatch or corruption), deleting and recreating", e)
-        startOver()
+        return try {
+            open(passphrase)
+        } catch (e: Exception) {
+            if (!isUnreadableDatabase(e)) {
+                Log.e(TAG, "Database couldn't be opened; keeping it", e)
+                throw e
+            }
+            Log.e(TAG, "Database unreadable (key mismatch or corruption), deleting and recreating", e)
+            forget()
+            startOver()
+        }
     }
+
+    /**
+     * Learn the database's key some seconds after a start that opened it with the passphrase
+     * ([learnKeyIfUnknown]). On a thread of its own, and only [LEARN_DELAY_MS] after the start,
+     * whose own work comes first (a push's call, the first screen): it takes seconds, and
+     * nothing waits for it. A start that ends before it is done leaves it to the next one, or to
+     * the hourly job (SyncWorker), which has the time.
+     */
+    private fun learnKeyInBackground(context: Context, keyManager: KeyManager) {
+        Thread({
+            try {
+                Thread.sleep(LEARN_DELAY_MS)
+                learnKeyIfUnknown(context, keyManager)
+            } catch (_: InterruptedException) {
+                // Nobody interrupts it; if something does, a later start learns the key.
+            } catch (e: Exception) {
+                Log.w(TAG, "Couldn't learn the database's key; the passphrase stays in use", e)
+            }
+        }, "database-key").apply { isDaemon = true }.start()
+    }
+
+    /**
+     * Derive the key of the database from its passphrase, as SQLCipher does, and remember it for
+     * the next start (DatabaseKey.learn), unless it is known already or has failed for this file
+     * [LEARN_TRIES] times. Takes seconds and returns when done; one at a time.
+     *
+     * A key the file's first page doesn't confirm (looked at twice: the database is in use
+     * meanwhile) counts as a failed try, like a key SQLCipher refused. After [LEARN_TRIES] of
+     * them this version of Sotto leaves the file to the passphrase: every try costs those
+     * seconds, and the passphrase works as it always has.
+     */
+    fun learnKeyIfUnknown(context: Context, keyManager: KeyManager) = synchronized(learning) {
+        val dbFile = context.getDatabasePath(DB_NAME)
+        val page = DatabaseKey.firstPage(dbFile) ?: return@synchronized
+        val learnt = keyManager.getDatabaseDerivedKey()
+        val known = learnt != null && DatabaseKey.isKeyOf(page, learnt)
+        learnt?.fill(0)
+        if (known || DatabaseKey.failedTries(keyManager.getDatabaseKeyFailures(), fileName(page)) >= LEARN_TRIES) return@synchronized
+        // Not made here if there is none: the account was wiped a moment ago.
+        val dbKey = keyManager.peekDatabaseKey() ?: return@synchronized
+        val passphrase = dbKey.joinToString("") { "%02x".format(it) }
+        dbKey.fill(0)
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        // At background priority whoever asks (the hourly job runs on a shared thread):
+        // nothing waits for this.
+        val thread = android.os.Process.myTid()
+        val priority = android.os.Process.getThreadPriority(thread)
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+        val key = try {
+            DatabaseKey.learn(page, passphrase.toByteArray()) { DatabaseKey.firstPage(dbFile) }
+        } finally {
+            android.os.Process.setThreadPriority(thread, priority)
+        }
+        if (key == null) {
+            Log.w(TAG, "The database's first page doesn't confirm the derived key; the passphrase stays in use")
+            noteFailedTry(keyManager, page)
+            return@synchronized
+        }
+        val kept = keyManager.rememberDatabaseDerivedKey(passphrase, key)
+        key.fill(0)
+        if (!kept) {
+            Log.w(TAG, "The database's key couldn't be kept; the passphrase stays in use")
+        } else if (BuildConfig.DEBUG) {
+            Log.i(TAG, "Learnt the database's key in ${android.os.SystemClock.elapsedRealtime() - startedAt} ms")
+        }
+    }
+
+    private val learning = Any()
+
+    /**
+     * Names a database file as this version of Sotto found it (its salt: one that is started
+     * over gets another), for the count of failed tries. A later version starts counting anew.
+     */
+    private fun fileName(page: ByteArray): String = "${BuildConfig.VERSION_CODE}:${DatabaseKey.saltOf(page)}"
+
+    private fun noteFailedTry(keyManager: KeyManager, page: ByteArray) {
+        val file = fileName(page)
+        val tries = DatabaseKey.failedTries(keyManager.getDatabaseKeyFailures(), file)
+        keyManager.setDatabaseKeyFailures(DatabaseKey.failureNote(file, tries + 1))
+    }
+
+    private const val TAG = "DatabaseModule"
+
+    /** How long after the app's start the database's key is learnt: the start is over by then. */
+    const val LEARN_DELAY_MS = 10_000L
+
+    /** How many failed tries to learn or use a file's key this version of Sotto makes. */
+    private const val LEARN_TRIES = 3
 
     /**
      * Whether [error] means the database file itself can't be read, so starting over is the

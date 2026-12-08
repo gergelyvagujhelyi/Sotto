@@ -73,6 +73,10 @@
     <string name="diag_notifications">Notifications</string>
     <string name="diag_allowed">Allowed</string>
     <string name="diag_not_allowed">Not allowed</string>
+    <!-- How long opening the encrypted database took when Sotto last started; its value is "12 ms" or diag_database_derived -->
+    <string name="diag_database">Database opened (this start of Sotto)</string>
+    <!-- %1$d milliseconds; the database's key had to be worked out from Sotto's stored secret, which is slow -->
+    <string name="diag_database_derived">%1$d ms, working its key out</string>
     <string name="diag_unsent">Messages waiting to be sent (last day)</string>
     <string name="diag_late">Last late message (past week)</string>
     <!-- %1$d minutes late, noticed at %2$s (date and time) -->

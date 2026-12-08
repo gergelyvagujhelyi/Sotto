@@ -78,6 +78,39 @@ class DatabaseKeyTest {
     }
 
     @Test
+    fun `a first page read while it was being rewritten is looked at again before the key is given up`() {
+        // Half old, half new: what a read can get while SQLCipher writes the page.
+        val torn = androidPage.copyOf().also { it[2000] = (it[2000] + 1).toByte() }
+        assertNull(DatabaseKey.learn(torn, passphrase))
+        assertArrayEquals(androidKey, DatabaseKey.learn(torn, passphrase) { androidPage })
+        // The second look must be at the same file, whole.
+        assertNull(DatabaseKey.learn(torn, passphrase) { desktopPage })
+        assertNull(DatabaseKey.learn(torn, passphrase) { torn })
+        assertNull(DatabaseKey.learn(torn, passphrase) { androidPage.copyOf(100) })
+    }
+
+    @Test
+    fun `failed tries are counted for the file they were made on`() {
+        val file = "85:" + DatabaseKey.saltOf(androidPage)
+        assertEquals(0, DatabaseKey.failedTries(null, file))
+        val once = DatabaseKey.failureNote(file, 1)
+        assertEquals(1, DatabaseKey.failedTries(once, file))
+        assertEquals(3, DatabaseKey.failedTries(DatabaseKey.failureNote(file, 3), file))
+        // Another database (it was started over), or another version of Sotto: counted anew.
+        assertEquals(0, DatabaseKey.failedTries(once, "85:" + DatabaseKey.saltOf(desktopPage)))
+        assertEquals(0, DatabaseKey.failedTries(once, "86:" + DatabaseKey.saltOf(androidPage)))
+        // A note nobody can read counts for nothing.
+        assertEquals(0, DatabaseKey.failedTries("$file|many", file))
+        assertEquals(0, DatabaseKey.failedTries("", file))
+    }
+
+    @Test
+    fun `a file is named by its salt`() {
+        assertEquals(fixture.getProperty("android.page").take(32), DatabaseKey.saltOf(androidPage))
+        assertEquals(fixture.getProperty("desktop.page").take(32), DatabaseKey.saltOf(desktopPage))
+    }
+
+    @Test
     fun `a page tells its own database's key from any other`() {
         assertTrue(DatabaseKey.isKeyOf(androidPage, androidKey))
         assertTrue(DatabaseKey.isKeyOf(desktopPage, desktopKey))

@@ -48,6 +48,7 @@ messages from the losing session are still decrypted.
 
 ### Database Encryption
 - SQLCipher AES-256, keyed from Android Keystore.
+- The database's secret is 32 random bytes in EncryptedSharedPreferences. The key SQLCipher derives from it is kept there too once Sotto has worked it out, so SQLCipher doesn't derive it again for every connection (ADR-3). It opens what the secret opens, and is wiped with it.
 
 ## Threat Model
 

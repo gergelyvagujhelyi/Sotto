@@ -4,10 +4,14 @@ import android.content.Context
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.sotto.app.crypto.KeyManager
 import com.sotto.app.data.local.dao.MessageDao
+import com.sotto.app.di.DatabaseModule
 import com.sotto.app.domain.repository.MessageRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @HiltWorker
 class SyncWorker @AssistedInject constructor(
@@ -15,10 +19,11 @@ class SyncWorker @AssistedInject constructor(
     @Assisted params: WorkerParameters,
     private val messageRepository: MessageRepository,
     private val messageDao: MessageDao,
+    private val keyManager: KeyManager,
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        return try {
+        val result = try {
             // Fetch any pending messages from the server
             messageRepository.fetchPendingFromServer()
 
@@ -32,6 +37,29 @@ class SyncWorker @AssistedInject constructor(
             } else {
                 Result.failure()
             }
+        }
+        learnDatabaseKey()
+        return result
+    }
+
+    /**
+     * The database's key, if no start of Sotto has lasted long enough to learn it yet
+     * (DatabaseModule.learnKeyIfUnknown: it starts 10 s in and takes seconds). On a phone that
+     * mostly runs Sotto for a push and ends it soon after, that could be never; this job is
+     * given the time. Once the key is known this is one small read. The sync's result waits
+     * for it: nothing reads that result but WorkManager's own bookkeeping.
+     */
+    private suspend fun learnDatabaseKey() {
+        try {
+            // Not in the first seconds of the app's life: a push may have started it for a
+            // call, and this job can run right at a start (a sync that was due).
+            val age = android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()
+            if (age < DatabaseModule.LEARN_DELAY_MS) kotlinx.coroutines.delay(DatabaseModule.LEARN_DELAY_MS - age)
+            withContext(Dispatchers.Default) { DatabaseModule.learnKeyIfUnknown(applicationContext, keyManager) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The passphrase stays in use; the next run tries again.
         }
     }
 
