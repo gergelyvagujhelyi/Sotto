@@ -195,6 +195,10 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
         return gone.size
     }
 
+    override suspend fun getAlbumRows(conversationId: String, albumId: String, senderId: String) =
+        rows.values.filter { it.conversationId == conversationId && it.albumId == albumId && it.senderId == senderId }
+            .sortedWith(compareBy({ it.albumIndex }, { it.timestamp })).take(100)
+
     fun inGroup(groupId: String) = rows.values.filter { it.conversationId == groupId }.sortedBy { it.timestamp }
     fun messagesIn(groupId: String) = inGroup(groupId).filter { it.state != "GROUP_EVENT" }
 }

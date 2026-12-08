@@ -115,6 +115,10 @@
         <item quantity="one">%1$s visszavont egy fényképet</item>
         <item quantity="other">%1$s visszavont %2$d fényképet</item>
     </plurals>
+    <plurals name="chat_unsent_photos_preview">
+        <item quantity="one">Visszavont fénykép</item>
+        <item quantity="other">%1$d visszavont fénykép</item>
+    </plurals>
     <string name="chat_unsent_preview">Visszavont üzenet</string>
     <string name="chat_unsending">Visszavonás…</string>
     <string name="chat_quote_unsent">Visszavont üzenet</string>
@@ -149,12 +153,17 @@
     <string name="chat_call_voice">Hanghívás</string>
     <string name="chat_call_outgoing">Kimenő hívás</string>
     <string name="chat_call_incoming">Bejövő hívás</string>
+    <string name="chat_call_duration_hours">%1$d ó %2$d p %3$d mp</string>
     <string name="chat_call_duration_minutes">%1$d p %2$d mp</string>
     <string name="chat_call_duration_seconds">%1$d mp</string>
 
     <!-- Media: previews (chat list, notifications, quotes) and bubbles -->
     <string name="chat_media_voice">🎤 Hangüzenet</string>
     <string name="chat_media_photo">📷 Fénykép</string>
+    <plurals name="chat_media_photos">
+        <item quantity="one">📷 %1$d fénykép</item>
+        <item quantity="other">📷 %1$d fénykép</item>
+    </plurals>
     <string name="chat_media_file">📎 Fájl</string>
     <string name="chat_preview_wants_to_connect">Kapcsolatba lépne veled</string>
     <string name="chat_request_media_voice">Hangüzenetet küldött, mielőtt elfogadtad a kérést, ezért nem érkezett meg. Kérd meg, hogy küldje újra.</string>

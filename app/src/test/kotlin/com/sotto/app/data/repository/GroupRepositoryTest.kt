@@ -108,6 +108,7 @@ class GroupRepositoryTest {
             override suspend fun myName() = me.replaceFirstChar { it.uppercase() }
             override fun now() = relay.clock
             override fun preview(entity: MessageEntity) = if (entity.mediaKind != null) "[${entity.mediaKind}] ${entity.plaintext}".trim() else entity.plaintext
+            override fun albumPreview(count: Int, caption: String) = "[album $count] $caption".trim()
             override fun reactionText(emoji: String, original: String) = "Reacted $emoji to \"$original\""
             override fun unknownPayloadNote() = "Needs a newer Sotto"
             override suspend fun notifyMessage(group: GroupEntity, senderId: String, senderName: String, text: String, isReaction: Boolean, names: Map<String, String>) {
@@ -117,6 +118,11 @@ class GroupRepositoryTest {
             override fun cancelNotification(groupId: String) = Unit
             override suspend fun refreshAfterUnsend(group: GroupEntity, names: Map<String, String>) { refreshed += group.title }
             override fun unsentNote(ours: Boolean) = if (ours) "You unsent a message" else "Unsent a message"
+            override fun albumAfterUnsend(album: AlbumNow, ours: Boolean) = when {
+                album.shown.size > 1 -> albumPreview(album.shown.size, album.caption)
+                album.shown.size == 1 -> preview(album.shown.single())
+                else -> if (ours) "You unsent ${album.unsent} photos" else "Unsent ${album.unsent} photos"
+            }
             override fun scheduleOutbox() { outboxScheduled++ }
             override fun noteSent(createdAt: Long) { notedSent += createdAt }
         }
@@ -324,6 +330,45 @@ class GroupRepositoryTest {
         assertEquals(listOf(album, album, null), got.map { it.albumId })
         assertEquals(listOf("Midsommar", "", ""), got.map { it.plaintext })
         assertEquals(listOf(0, 1, 0), got.map { it.albumIndex })
+    }
+
+    @Test
+    fun `an album is one line in the chat list, with its caption, for the sender and the members`() = runTest {
+        val id = fika()
+        val album = com.sotto.app.domain.model.MediaPayload.newAlbumId()
+        val photo = com.sotto.app.domain.model.MessageMedia(com.sotto.app.domain.model.MediaKind.PHOTO, "image/jpeg", width = 4, height = 3, album = album)
+        astrid.repo.sendMedia(id, photo, ByteArray(2_000) { 1 }, "Midsommar", null, null)
+        astrid.repo.sendMedia(id, photo.copy(albumIndex = 1), ByteArray(2_000) { 1 }, "", null, null)
+        astrid.repo.sendMedia(id, photo.copy(albumIndex = 2), ByteArray(2_000) { 1 }, "", null, null)
+        fetchAll()
+        assertEquals("[album 3] Midsommar", astrid.group(id)!!.lastMessagePreview)
+        assertTrue(bjorn.group(id)!!.lastMessagePreview!!.endsWith(": [album 3] Midsommar"))
+
+        // A photo unsent leaves the rest as the album: the line counts them, whichever photo it was.
+        val photos = astrid.messageDao.messagesIn(id)
+        astrid.repo.unsend(photos[1].id)
+        fetchAll()
+        assertEquals("[album 2] Midsommar", astrid.group(id)!!.lastMessagePreview)
+        assertTrue(bjorn.group(id)!!.lastMessagePreview!!.endsWith(": [album 2] Midsommar"))
+        // Unsent, it's one line too: as the chat shows it.
+        for (row in photos) if (row.id != photos[1].id) astrid.repo.unsend(row.id)
+        fetchAll()
+        assertTrue(astrid.group(id)!!.lastMessagePreview!!.endsWith("You unsent 3 photos"))
+        assertTrue(bjorn.group(id)!!.lastMessagePreview!!.endsWith(": Unsent 3 photos"))
+    }
+
+    @Test
+    fun `an unsent album's line is replaced whichever of its photos wrote it last`() = runTest {
+        val id = fika()
+        val album = com.sotto.app.domain.model.MediaPayload.newAlbumId()
+        val photo = com.sotto.app.domain.model.MessageMedia(com.sotto.app.domain.model.MediaKind.PHOTO, "image/jpeg", width = 4, height = 3, album = album)
+        astrid.repo.sendMedia(id, photo, ByteArray(2_000) { 1 }, "Midsommar", null, null)
+        astrid.repo.sendMedia(id, photo.copy(albumIndex = 1), ByteArray(2_000) { 1 }, "", null, null)
+        val photos = astrid.messageDao.messagesIn(id)
+        // The line came from the first photo (the second kept a later time: its clock, say).
+        astrid.groupDao.updatePreview(id, "[album 2] Midsommar", photos[0].timestamp, 0)
+        for (row in photos) astrid.repo.unsend(row.id)
+        assertEquals("You unsent 2 photos", astrid.group(id)!!.lastMessagePreview)
     }
 
     @Test

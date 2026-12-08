@@ -119,6 +119,10 @@
         <item quantity="one">%1$s unsent a photo</item>
         <item quantity="other">%1$s unsent %2$d photos</item>
     </plurals>
+    <plurals name="chat_unsent_photos_preview">
+        <item quantity="one">Photo unsent</item>
+        <item quantity="other">%1$d photos unsent</item>
+    </plurals>
     <string name="chat_unsent_preview">Message unsent</string>
     <string name="chat_unsending">Unsending…</string>
     <string name="chat_quote_unsent">Unsent message</string>
@@ -154,12 +158,17 @@
     <string name="chat_call_voice">Voice call</string>
     <string name="chat_call_outgoing">Outgoing call</string>
     <string name="chat_call_incoming">Incoming call</string>
+    <string name="chat_call_duration_hours">%1$dh %2$dm %3$ds</string>
     <string name="chat_call_duration_minutes">%1$dm %2$ds</string>
     <string name="chat_call_duration_seconds">%1$ds</string>
 
     <!-- Media: previews (chat list, notifications, quotes) and bubbles -->
     <string name="chat_media_voice">🎤 Voice message</string>
     <string name="chat_media_photo">📷 Photo</string>
+    <plurals name="chat_media_photos">
+        <item quantity="one">📷 %1$d photo</item>
+        <item quantity="other">📷 %1$d photos</item>
+    </plurals>
     <string name="chat_media_file">📎 File</string>
     <string name="chat_media_file_named" translatable="false">📎 %1$s</string>
     <string name="chat_media_with_caption" translatable="false">%1$s: %2$s</string>
@@ -187,6 +196,7 @@
     <string name="chat_photo_dont_send">Don\'t send</string>
     <string name="chat_photo_remove">Take this photo out</string>
     <string name="chat_photo_number">Photo %1$d of %2$d</string>
+    <string name="chat_photo_position" translatable="false">%1$d / %2$d</string>
     <string name="chat_photo_send_hd">Send in HD</string>
     <string name="chat_photo_send_standard">Send in standard quality</string>
     <string name="chat_photo_hd_on">HD on</string>
