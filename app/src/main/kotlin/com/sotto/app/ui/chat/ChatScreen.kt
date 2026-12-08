@@ -1392,9 +1392,11 @@ internal sealed interface ChatRow {
         val time: LocalTime,
         val groupedWithPrevious: Boolean,
         val album: List<Message> = emptyList(),
+        /** The album this row shows (MAX_ALBUM photos at most), even while only one has come. */
+        val albumKey: String? = null,
     ) : ChatRow {
         // An album's row keeps one key while its photos arrive (its first may come last).
-        override val key get() = message.albumKey?.let { "a:$it" } ?: "m:${message.id}"
+        override val key get() = albumKey?.let { "a:$it" } ?: "m:${message.id}"
 
         /** Whether this row shows the message [id]: its own, or one of its album's photos. */
         fun holds(id: String?): Boolean = id != null && (message.id == id || album.any { it.id == id })
@@ -1423,11 +1425,18 @@ internal fun buildChatRows(messages: List<Message>, showEncryptionNotice: Boolea
     // latest of them arrived, so a photo coming late brings the album down to the newest
     // messages. Not by neighbouring rows: an HD album's photos go out as their uploads finish,
     // so they can arrive in any order, with other messages between.
-    val byAlbum = messages.filter { it.albumKey != null }.groupBy { it.albumKey!! }.filterValues { it.size > 1 }
-    val albums = byAlbum.mapValues { (_, photos) -> photos.sortedWith(compareBy<Message>({ it.media?.albumIndex ?: 0 }, { it.timestamp })) }
-    val albumLast = byAlbum.mapValues { (_, photos) -> photos.last().id }
+    // At most MAX_ALBUM photos to an album, as many as an album is sent with: more under one
+    // id (a faulty or hostile sender) are rows of their own.
+    val position = messages.withIndex().associate { (i, m) -> m.id to i }
+    val albums = messages.filter { it.albumKey != null }.groupBy { it.albumKey!! }
+        .mapValues { (_, photos) ->
+            photos.sortedWith(compareBy<Message>({ it.media?.albumIndex ?: 0 }, { it.timestamp }))
+                .take(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM)
+        }
+    val albumOf = albums.flatMap { (key, photos) -> photos.map { it.id to key } }.toMap()
+    val albumLast = albums.mapValues { (_, photos) -> photos.maxBy { position.getValue(it.id) }.id }
     for (message in messages) {
-        val key = message.albumKey
+        val key = albumOf[message.id]
         val album = key?.let { albums[it] }
         // The album's row comes with its latest photo.
         if (album != null && albumLast[key] != message.id) continue
@@ -1447,7 +1456,8 @@ internal fun buildChatRows(messages: List<Message>, showEncryptionNotice: Boolea
             message = album?.first() ?: message,
             time = local.time,
             groupedWithPrevious = grouped,
-            album = album.orEmpty(),
+            album = album?.takeIf { it.size > 1 }.orEmpty(),
+            albumKey = key,
         )
         previous = message
         previousDate = local.date
@@ -1662,6 +1672,9 @@ private fun ChatRowItem(
                         // group, a tap on our message shows who has it (and retries from there).
                         onClick = if (message.state.isUnsent) {
                             null
+                        } else if (group != null && message.isOutgoing && photos.count { it.state == MessageState.FAILED } > 1) {
+                            // Several of an album's photos failed: all go again, as in a chat with one person.
+                            { photos.filter { it.state == MessageState.FAILED }.forEach { onRetry(it.id) } }
                         } else if (group != null && message.isOutgoing) {
                             { group.onMessageInfo(status) }
                         } else if (status.isOutgoing && status.shownState == MessageState.FAILED) {

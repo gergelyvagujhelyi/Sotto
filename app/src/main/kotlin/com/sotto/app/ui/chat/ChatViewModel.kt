@@ -408,9 +408,9 @@ class ChatViewModel @Inject constructor(
         album?.let(AlbumSends::start)
         viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
             try {
-                // Each photo's place in the album, counting those that could be read: the caption and
-                // the reply go with the one at 0. A send that failed still counts: its photo stays in
-                // the chat as failed (and goes again by itself), caption and all.
+                // Each photo's place in the album, counting those in the chat: the caption and the
+                // reply go with the one at 0. A failed photo that was stored stays as failed (and
+                // goes again by itself), caption and all; one that wasn't leaves its place to the next.
                 var index = 0
                 // Said once all are handed over: each send clears the last error.
                 var problem: UiText? = null
@@ -434,7 +434,7 @@ class ChatViewModel @Inject constructor(
                         replyTo = if (first) replyTo else null,
                         hdBytes = photo.full?.bytes,
                     )
-                    index++
+                    if (sent || album == null || isStored(album, index)) index++
                     if (!sent) {
                         problem = _sendError.value ?: problem
                         // Blocked, keys changed...: the rest wouldn't go either (sendMediaNow said why).
@@ -450,6 +450,11 @@ class ChatViewModel @Inject constructor(
             }
         }
     }
+
+    /** Whether our photo [index] of [album] is in the chat (stored, even if its send failed). */
+    private suspend fun isStored(album: String, index: Int): Boolean =
+        messageRepository.getMessages(conversationId).first()
+            .any { it.isOutgoing && it.media?.album == album && it.media.albumIndex == index }
 
     private suspend fun sendMediaNow(
         media: com.sotto.app.domain.model.MessageMedia,

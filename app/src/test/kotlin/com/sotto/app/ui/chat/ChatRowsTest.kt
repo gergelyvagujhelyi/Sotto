@@ -99,4 +99,14 @@ class ChatRowsTest {
         // One unsent photo alone is an ordinary "unsent a message" row.
         assertEquals(emptyList<Message>(), rows[0].album)
     }
+
+    @Test
+    fun `an album shows at most ten photos, the rest on their own`() {
+        val photos = (0 until 12).map { msg("p$it", it, album = album, index = it.coerceAtMost(9)) }
+        val rows = entries(photos)
+        val albumRow = rows.single { it.album.isNotEmpty() }
+        assertEquals(10, albumRow.album.size)
+        assertEquals(3, rows.size)
+        assertEquals(rows.size, rows.map { it.key }.toSet().size)
+    }
 }

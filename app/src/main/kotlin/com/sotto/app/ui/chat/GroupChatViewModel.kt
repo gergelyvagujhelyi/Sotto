@@ -16,12 +16,14 @@ import com.sotto.app.domain.model.Message
 import com.sotto.app.domain.model.MessageMedia
 import com.sotto.app.domain.repository.GroupRepository
 import com.sotto.app.domain.repository.MessageRepository
+import com.sotto.app.data.repository.CopyPacer
 import com.sotto.app.domain.usecase.SendMessageUseCase
 import com.sotto.app.ui.text.UiText
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -227,7 +229,10 @@ class GroupChatViewModel @Inject constructor(
                         continue
                     }
                     if (photo.hdFailed) _error.value = UiText.res(R.string.chat_error_hd_failed)
-                    // A big group's album is paced under the relay's limit where its copies go (fanOut).
+                    // One copy per member: a big group's album is paced under the relay's limit, so
+                    // it isn't refused halfway. (An HD photo's copies go once its upload is done,
+                    // so they can still bunch up; the outbox resends any the relay refuses.)
+                    if (album != null) CopyPacer.relay.take(memberCopies())
                     val first = index == 0
                     val sent = sendMediaNow(
                         MessageMedia(MediaKind.PHOTO, "image/jpeg", width = photo.normal.width, height = photo.normal.height, album = album, albumIndex = index),
@@ -236,8 +241,9 @@ class GroupChatViewModel @Inject constructor(
                         if (first) replyTo else null,
                         photo.full?.bytes,
                     )
-                    // A failed send still counts: its photo stays as failed (and goes again), caption and all.
-                    index++
+                    // A failed photo that was stored stays as failed (and goes again), caption and
+                    // all; one that wasn't leaves its place, and the caption, to the next.
+                    if (sent || album == null || isStored(album, index)) index++
                     if (first && sent && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
                     // Left the group meanwhile, say: the rest wouldn't go either.
                     if (group.value?.status?.canSend != true) break
@@ -251,21 +257,32 @@ class GroupChatViewModel @Inject constructor(
     /** How many copies a message to this group makes: one per member besides the user. */
     private fun memberCopies(): Int = ((group.value?.memberCount ?: 2) - 1).coerceAtLeast(1)
 
+    /** Whether our photo [index] of [album] is in the chat (stored, even if its send failed). */
+    private suspend fun isStored(album: String, index: Int): Boolean =
+        groups.observeMessages(groupId).first().any { it.isOutgoing && it.media?.album == album && it.media.albumIndex == index }
+
     /**
      * Unsends an album's [messages]: each is a copy to every member, so in a big group they're
-     * paced like the album's sending was. Not stopped by leaving the chat.
+     * paced like the album's sending was. Not stopped by leaving the chat; while it goes, the
+     * album counts as in flight, so it isn't offered for unsending a second time.
      */
     fun unsendAll(messages: List<Message>) {
         val unsendable = messages.filter { it.canUnsend }
         if (unsendable.isEmpty() || !canSend()) return
+        val album = unsendable.first().media?.album
+        album?.let(AlbumSends::start)
         viewModelScope.launch(NonCancellable) {
-            for (message in unsendable) {
-                if (unsendable.size > 1) com.sotto.app.data.repository.CopyPacer.relay.take(memberCopies())
-                try {
-                    groups.unsend(message.id)
-                } catch (e: Exception) {
-                    _error.value = UiText.res(R.string.chat_error_unsend)
+            try {
+                for (message in unsendable) {
+                    if (unsendable.size > 1) CopyPacer.relay.take(memberCopies())
+                    try {
+                        groups.unsend(message.id)
+                    } catch (e: Exception) {
+                        _error.value = UiText.res(R.string.chat_error_unsend)
+                    }
                 }
+            } finally {
+                album?.let(AlbumSends::end)
             }
         }
     }
