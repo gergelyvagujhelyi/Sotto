@@ -227,9 +227,7 @@ class GroupChatViewModel @Inject constructor(
                         continue
                     }
                     if (photo.hdFailed) _error.value = UiText.res(R.string.chat_error_hd_failed)
-                    // One copy per member: a big group's album is paced under the relay's limit, so it
-                    // isn't refused halfway and resent in pieces.
-                    if (album != null) CopyPacer.relay.take(memberCopies())
+                    // A big group's album is paced under the relay's limit where its copies go (fanOut).
                     val first = index == 0
                     val sent = sendMediaNow(
                         MessageMedia(MediaKind.PHOTO, "image/jpeg", width = photo.normal.width, height = photo.normal.height, album = album, albumIndex = index),
@@ -262,7 +260,7 @@ class GroupChatViewModel @Inject constructor(
         if (unsendable.isEmpty() || !canSend()) return
         viewModelScope.launch(NonCancellable) {
             for (message in unsendable) {
-                if (unsendable.size > 1) CopyPacer.relay.take(memberCopies())
+                if (unsendable.size > 1) com.sotto.app.data.repository.CopyPacer.relay.take(memberCopies())
                 try {
                     groups.unsend(message.id)
                 } catch (e: Exception) {

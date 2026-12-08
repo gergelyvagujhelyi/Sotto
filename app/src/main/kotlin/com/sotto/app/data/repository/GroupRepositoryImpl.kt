@@ -457,8 +457,13 @@ class GroupRepositoryImpl @Inject constructor(
         val body = bodyOf(row)
         val ref = replyRef(row)
         val logicalId = row.groupMessageId ?: return
+        val recipients = recipientsFor(groupId)
+        // An album's photo: its copies go when the account's share of the relay's limit
+        // allows, so a big group's album isn't refused halfway (an HD photo's go once its
+        // upload is done, so it's paced here, not when it's handed over).
+        if (row.albumId != null) CopyPacer.relay.take(recipients.size)
         val now = env.now()
-        val copies = recipientsFor(groupId).map { member ->
+        val copies = recipients.map { member ->
             val packet = GroupPacket(
                 kind = GroupPacket.KIND_MSG, groupId = groupId, id = logicalId, sender = me, to = member.userId,
                 epoch = epoch, timestamp = row.timestamp, body = body,

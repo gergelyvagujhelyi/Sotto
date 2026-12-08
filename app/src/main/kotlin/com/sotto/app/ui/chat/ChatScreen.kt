@@ -685,7 +685,7 @@ fun ChatContent(
         ActivityResultContracts.PickMultipleVisualMedia(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM),
     ) { uris ->
         // Older phones' pickers don't enforce the limit: the first ones are kept, and the user hears it.
-        if (uris.size > com.sotto.app.domain.model.MediaPayload.MAX_ALBUM) {
+        if (uris.distinct().size > com.sotto.app.domain.model.MediaPayload.MAX_ALBUM) {
             Toast.makeText(
                 context,
                 context.resources.getQuantityString(
@@ -696,7 +696,8 @@ fun ChatContent(
                 Toast.LENGTH_LONG,
             ).show()
         }
-        if (uris.isNotEmpty()) pickedPhotos = uris.take(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM)
+        // A picker may name a photo twice; it goes once.
+        if (uris.isNotEmpty()) pickedPhotos = uris.distinct().take(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM)
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onSendFile(uri)
@@ -1297,7 +1298,12 @@ internal fun UnsendDialog(name: String?, onConfirm: () -> Unit, onDismiss: () ->
         },
         text = {
             Text(
-                if (name != null) stringResource(R.string.chat_unsend_body, name) else stringResource(R.string.chat_unsend_body_group),
+                when {
+                    photos > 1 && name != null -> stringResource(R.string.chat_unsend_album_body, name)
+                    photos > 1 -> stringResource(R.string.chat_unsend_album_body_group)
+                    name != null -> stringResource(R.string.chat_unsend_body, name)
+                    else -> stringResource(R.string.chat_unsend_body_group)
+                },
             )
         },
         confirmButton = {
@@ -1414,17 +1420,17 @@ internal fun buildChatRows(messages: List<Message>, showEncryptionNotice: Boolea
     var previous: Message? = null
     var previousDate: LocalDate? = null
     // An album's photos (two or more), in their order in the album: shown as one row where the
-    // first of them to arrive is. Not by neighbouring rows: an HD album's photos go out as
-    // their uploads finish, so they can arrive in any order, with other messages between.
-    val albums = messages.filter { it.albumKey != null }.groupBy { it.albumKey!! }
-        .filterValues { it.size > 1 }
-        .mapValues { (_, photos) -> photos.sortedWith(compareBy<Message>({ it.media?.albumIndex ?: 0 }, { it.timestamp })) }
-    val albumsShown = HashSet<String>()
+    // latest of them arrived, so a photo coming late brings the album down to the newest
+    // messages. Not by neighbouring rows: an HD album's photos go out as their uploads finish,
+    // so they can arrive in any order, with other messages between.
+    val byAlbum = messages.filter { it.albumKey != null }.groupBy { it.albumKey!! }.filterValues { it.size > 1 }
+    val albums = byAlbum.mapValues { (_, photos) -> photos.sortedWith(compareBy<Message>({ it.media?.albumIndex ?: 0 }, { it.timestamp })) }
+    val albumLast = byAlbum.mapValues { (_, photos) -> photos.last().id }
     for (message in messages) {
         val key = message.albumKey
         val album = key?.let { albums[it] }
-        // Already in its album's row.
-        if (album != null && !albumsShown.add(key)) continue
+        // The album's row comes with its latest photo.
+        if (album != null && albumLast[key] != message.id) continue
         val local = message.timestamp.toLocalDateTime(tz)
         val sameDay = local.date == previousDate
         if (!sameDay) {

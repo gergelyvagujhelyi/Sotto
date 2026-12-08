@@ -45,7 +45,7 @@ class ChatRowsTest {
             .filterIsInstance<ChatRow.Entry>()
 
     @Test
-    fun `an album's photos are one row in album order, wherever they arrived`() {
+    fun `an album's photos are one row in album order, where the latest arrived`() {
         // An HD album: photo 2's upload finished first, and a message came between the photos.
         val rows = entries(
             listOf(
@@ -55,10 +55,13 @@ class ChatRowsTest {
                 msg("p1", 4, album = album, index = 1),
             ),
         )
-        assertEquals(listOf("p0", "t"), rows.map { it.message.id })
-        assertEquals(listOf("p0", "p1", "p2"), rows[0].album.map { it.id })
-        assertEquals("Midsommar", rows[0].message.plaintext)
-        assertTrue(rows[0].holds("p2") && rows[0].holds("p0") && !rows[0].holds("t"))
+        // The album's row comes after the message, with its last photo.
+        assertEquals(listOf("t", "p0"), rows.map { it.message.id })
+        assertEquals(listOf("p0", "p1", "p2"), rows[1].album.map { it.id })
+        assertEquals("Midsommar", rows[1].message.plaintext)
+        assertTrue(rows[1].holds("p2") && rows[1].holds("p0") && !rows[1].holds("t"))
+        // One key while its photos arrive, whichever came first.
+        assertEquals(rows[1].key, entries(listOf(msg("p2", 1, album = album, index = 2), msg("p0", 3, album = album, index = 0)))[0].key)
     }
 
     @Test
@@ -91,9 +94,9 @@ class ChatRowsTest {
                 msg("a2", 3, album = album, index = 2),
             ),
         )
-        assertEquals(listOf("a0", "a1"), rows.map { it.message.id })
-        assertEquals(listOf("a0", "a2"), rows[0].album.map { it.id })
+        assertEquals(listOf("a1", "a0"), rows.map { it.message.id })
+        assertEquals(listOf("a0", "a2"), rows[1].album.map { it.id })
         // One unsent photo alone is an ordinary "unsent a message" row.
-        assertEquals(emptyList<Message>(), rows[1].album)
+        assertEquals(emptyList<Message>(), rows[0].album)
     }
 }

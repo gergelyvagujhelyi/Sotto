@@ -1,4 +1,4 @@
-package com.sotto.app.ui.chat
+package com.sotto.app.data.repository
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.currentTime
@@ -36,5 +36,15 @@ class CopyPacerTest {
         // More than the burst at once waits only for the burst.
         pacer.take(500)
         assertEquals(10 * 60_000L + 7_500L + 30_000L, currentTime)
+    }
+
+    @Test
+    fun `a clock that goes back takes nothing away`() = runTest {
+        var clock = 1_000_000L
+        val pacer = CopyPacer(capacity = 120, perMinute = 240, now = { clock })
+        pacer.take(60)
+        clock -= 3_600_000L
+        pacer.take(60)
+        assertEquals(0L, currentTime)
     }
 }
