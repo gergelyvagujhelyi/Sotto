@@ -1,13 +1,11 @@
 package com.sotto.app.crypto
 
-import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import java.security.KeyFactory
-import java.security.Security
 import java.security.Signature
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
@@ -22,7 +20,7 @@ class RawKeyCryptoTest {
 
     @Before
     fun setup() {
-        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) Security.addProvider(BouncyCastleProvider())
+        installBouncyCastle()
     }
 
     private fun jcaAgree(privateKey: ByteArray, remotePublicKey: ByteArray): ByteArray {

@@ -123,8 +123,9 @@ object MediaCrypto {
     }
 
     /**
-     * Android's own OpenSSL-backed AES-GCM when there is one: Bouncy Castle is registered
-     * first (for the post-quantum keys) and its AES-GCM is pure Java, many times slower.
+     * Android's own OpenSSL-backed AES-GCM, asked for by name: Bouncy Castle's is pure Java,
+     * many times slower. Bouncy Castle used to stand first among the providers and answer when
+     * no name was given; it no longer does (SecurityProviders.kt), so the name is a safeguard.
      */
     internal fun cipher(): Cipher =
         runCatching { Cipher.getInstance("AES/GCM/NoPadding", "AndroidOpenSSL") }.getOrNull()

@@ -327,6 +327,64 @@ class KeyManager @Inject constructor(
     }
 
     /**
+     * The database key if there is one, never making one: for work that runs beside the app
+     * (learning the derived key) and must not put a new key into a store that was just wiped.
+     */
+    @Synchronized
+    fun peekDatabaseKey(): ByteArray? = encryptedPrefs.getString(KEY_DB_PASSPHRASE, null)?.hexToBytes()
+
+    /**
+     * The key SQLCipher derives from the database passphrase for the database file as it is
+     * now, once Sotto has learnt it (DatabaseKey); null until then. Opening the database with it
+     * saves SQLCipher the derivation, a second for every connection. It opens what the
+     * passphrase opens: kept beside it, wiped with it.
+     */
+    @Synchronized
+    fun getDatabaseDerivedKey(): ByteArray? = try {
+        encryptedPrefs.getString(KEY_DB_DERIVED_KEY, null)?.hexToBytes()?.takeIf { it.size == 32 }
+    } catch (_: Exception) {
+        // Unreadable (a damaged entry, not hex): as good as none. It only saves time, so it
+        // must never keep the database from opening; it is learnt again and written over.
+        null
+    }
+
+    /**
+     * Remember [key] as the one derived from [passphraseHex]. Not if that is no longer the
+     * database's passphrase: learning takes seconds, and the account may have been wiped
+     * meanwhile ([wipeAll]); the key of a database that is gone must not outlive it.
+     */
+    @Synchronized
+    fun rememberDatabaseDerivedKey(passphraseHex: String, key: ByteArray): Boolean {
+        if (!encryptedPrefs.getString(KEY_DB_PASSPHRASE, null).equals(passphraseHex, ignoreCase = true)) return false
+        // The note of failed tries stays: a key that is learnt fine and then refused by
+        // SQLCipher must add up, try after try, until Sotto stops learning it.
+        return encryptedPrefs.edit().putString(KEY_DB_DERIVED_KEY, key.toHex()).commit()
+    }
+
+    @Synchronized
+    fun forgetDatabaseDerivedKey() {
+        encryptedPrefs.edit().remove(KEY_DB_DERIVED_KEY).commit()
+    }
+
+    /**
+     * DatabaseModule's note of the tries to learn or use the derived key that failed, and for
+     * which database file (DatabaseKey.failedTries); null: none. Kept so that a try that can't
+     * work isn't made again at every start: each takes seconds.
+     */
+    @Synchronized
+    fun getDatabaseKeyFailures(): String? = try {
+        encryptedPrefs.getString(KEY_DB_KEY_GIVEN_UP, null)
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Note a failed try ([note], see [getDatabaseKeyFailures]), and forget the key kept so far. */
+    @Synchronized
+    fun setDatabaseKeyFailures(note: String) {
+        encryptedPrefs.edit().putString(KEY_DB_KEY_GIVEN_UP, note).remove(KEY_DB_DERIVED_KEY).commit()
+    }
+
+    /**
      * Generate a dual-signed auth token:
      * ``<user_id>.<timestamp_ms>.<ed25519_sig>.<mldsa_sig>`` (the relay refuses one without ML-DSA)
      *
@@ -546,6 +604,9 @@ class KeyManager @Inject constructor(
         privateKeys.delete(*PENDING_PRIVATE_KEYS)
     }
 
+    // Under the lock [rememberDatabaseDerivedKey] holds: a key learnt just now is either
+    // stored before this and wiped here, or finds the passphrase gone and isn't stored.
+    @Synchronized
     fun wipeAll() {
         encryptedPrefs.edit().clear().putBoolean(KEY_SESSION_STORAGE_V2, true).commit()
         privateKeys.deleteAll()
@@ -559,6 +620,8 @@ class KeyManager @Inject constructor(
 
         private const val PREFS_FILE = "sotto_keys"
         private const val KEY_DB_PASSPHRASE = "db_passphrase"
+        private const val KEY_DB_DERIVED_KEY = "db_derived_key"
+        private const val KEY_DB_KEY_GIVEN_UP = "db_key_given_up"
         private const val KEY_PUBLIC_SIGNING = "pub_sign"
         private const val KEY_PRIVATE_SIGNING = "priv_sign"
         private const val KEY_PUBLIC_IDENTITY = "pub_id"

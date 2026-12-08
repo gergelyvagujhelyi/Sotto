@@ -68,6 +68,8 @@
     <string name="diag_notifications">Értesítések</string>
     <string name="diag_allowed">Engedélyezve</string>
     <string name="diag_not_allowed">Nincs engedélyezve</string>
+    <string name="diag_database">Adatbázis megnyitása (a Sotto mostani indulásakor)</string>
+    <string name="diag_database_derived">%1$d ms, a kulcs kiszámításával</string>
     <string name="diag_unsent">Küldésre váró üzenetek (utolsó nap)</string>
     <string name="diag_late">Utolsó késve érkezett üzenet (elmúlt hét)</string>
     <string name="diag_late_value">%1$d perc késés, %2$s</string>

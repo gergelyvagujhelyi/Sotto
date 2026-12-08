@@ -1,6 +1,5 @@
 package com.sotto.app.notification
 
-import com.sotto.app.data.remote.WebSocketClient
 import com.sotto.app.domain.repository.PushTokenRepository
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -19,7 +18,7 @@ import javax.inject.Inject
 class FcmService : FirebaseMessagingService() {
 
     @Inject lateinit var pushTokenRepository: PushTokenRepository
-    @Inject lateinit var webSocketClient: WebSocketClient
+    @Inject lateinit var relayConnectionPolicy: com.sotto.app.connection.RelayConnectionPolicy
     @Inject lateinit var deliveryLog: com.sotto.app.connection.DeliveryLog
 
     /**
@@ -66,8 +65,10 @@ class FcmService : FirebaseMessagingService() {
         // We never send message content through FCM — the encrypted envelope
         // is fetched directly from the relay server.
         // Connect the WebSocket so buffered call signals are delivered, unless it's being
-        // connected right now (a push that started the app) or is open and alive.
-        webSocketClient.connectUnlessWorking()
+        // connected right now (a push that started the app) or is open and alive; and keep it
+        // until it has signed in and they had time to arrive. A relay that marks its pushes
+        // says when one is for a call: then a socket that only looks open is replaced.
+        relayConnectionPolicy.wake(forCall = message.data["type"] == CALL_PUSH)
 
         // Fetch pending messages in an expedited job; notifications are shown by
         // MessageRepositoryImpl after decryption with actual content. Not here: Android
@@ -97,11 +98,14 @@ class FcmService : FirebaseMessagingService() {
     override fun onDeletedMessages() {
         super.onDeletedMessages()
         handledOne = true // a push after this in the same service didn't start it
-        webSocketClient.connectUnlessWorking()
+        // Calls among them are over by now: Firebase drops pushes after holding 100 of them.
+        relayConnectionPolicy.wake(forCall = false)
         PushSyncWorker.enqueue(applicationContext)
     }
 
     private companion object {
         const val WORK_BUDGET_MS = 9_000L
+        /** The `type` of a call's push (the relay's push.CALL_PUSH); every other push is a plain wake-up. */
+        const val CALL_PUSH = "call"
     }
 }

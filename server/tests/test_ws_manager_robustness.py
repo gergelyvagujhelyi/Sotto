@@ -568,3 +568,407 @@ async def test_a_senders_accounting_isnt_wiped_by_a_back_dated_copy(monkeypatch)
     mgr._buffered_by_sender["alice"] = [(now - 10, 500_000), (now - 100, 5_000)]  # an offer, then a copy
     mgr._charge_sender("bob", 0, now + 30, now + 30)  # the clean-up of idle senders runs
     assert "alice" in mgr._buffered_by_sender
+
+
+async def test_a_signal_isnt_left_waiting_when_its_phone_signs_in_during_the_account_check():
+    """Before a signal for a phone without a socket is kept, the relay looks its account up (a
+    database query). A phone that signed in during that query had its delivery of what was kept
+    (nothing yet) already, so the signal sat in the buffer though the phone was connected: an
+    offer never rang, a candidate was lost. It goes to the socket instead."""
+    mgr = WebSocketManager()
+    ws = FakeSocket()
+
+    async def recipient_exists() -> bool:
+        await mgr.register("bob", ws)
+        await mgr.flush_pending_signals("bob", ws)
+        return True
+
+    delivered = await mgr.relay_call_signal(
+        "alice", "bob", "call_ice_candidate", "c1", "enc", recipient_exists=recipient_exists,
+    )
+    assert [json.loads(p)["type"] for p in ws.sent] == ["call_ice_candidate"]
+    assert delivered
+    assert "bob" not in mgr._pending_call_signals
+
+
+async def test_an_offer_that_meets_a_sign_in_is_watched_like_any_delivered_offer():
+    """Sent to the socket that signed in meanwhile, it still gets its push if nobody answers."""
+    mgr = WebSocketManager()
+    ws = FakeSocket()
+
+    async def recipient_exists() -> bool:
+        await mgr.register("bob", ws)
+        await mgr.flush_pending_signals("bob", ws)
+        return True
+
+    assert await mgr.relay_call_signal(
+        "alice", "bob", "call_offer", "c1", "enc", recipient_exists=recipient_exists, expect_answer=True,
+    )
+    assert [json.loads(p)["type"] for p in ws.sent] == ["call_offer"]
+    # Nobody answers: the call is kept for the phone's next connection and its caller named for the push.
+    assert await mgr.park_unconfirmed_offer("bob", "c1") == "alice"
+    assert [json.loads(p)["type"] for _, p in mgr._pending_call_signals["bob"]] == ["call_offer"]
+
+
+async def test_an_unanswered_offer_is_kept_before_its_unread_socket_is_closed():
+    """Closing a socket can take a moment. The app that didn't answer may connect again in that
+    moment (the user opens it): it must find the call, not an empty buffer filled just after."""
+    mgr = WebSocketManager()
+    new_socket = FakeSocket()
+
+    class UnreadSocket(FakeSocket):
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            # While this one closes, the app connects again.
+            await mgr.register("bob", new_socket)
+            await mgr.flush_pending_signals("bob", new_socket)
+            self.closed = True
+
+    unread = UnreadSocket()
+    await logged_in(mgr, "bob", unread)
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    assert await mgr.park_unconfirmed_offer("bob", "c1") == "alice"
+    await asyncio.gather(*mgr._tasks)  # the close, after the caller's name went back for the push
+    assert unread.closed
+    assert [json.loads(p)["type"] for p in new_socket.sent] == ["call_offer"]
+    assert "bob" not in mgr._pending_call_signals
+
+
+class BrokenSocket(FakeSocket):
+    """A socket that closed a moment ago: the relay hasn't noticed yet, and a send to it fails."""
+
+    async def send_text(self, payload: str) -> None:
+        raise RuntimeError("Cannot call send once a close message has been sent")
+
+
+async def test_a_signal_whose_only_socket_fails_is_kept_for_the_next_connection():
+    """The phone's socket closed just as the signal came (Sotto left the screen, say). The send
+    fails and the relay pushes for an offer, but it kept nothing: the phone the push woke found
+    no call. The signal is kept as for a phone that isn't connected."""
+    mgr = WebSocketManager()
+    await logged_in(mgr, "bob", BrokenSocket())
+
+    delivered = await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+
+    assert not delivered  # so the offer's push goes out
+    assert [json.loads(p)["type"] for _, p in mgr._pending_call_signals["bob"]] == ["call_offer"]
+    assert ("bob", "c1") not in mgr._unconfirmed  # nothing to wait for: no socket took it
+    # And the phone the push wakes gets the call.
+    woken = FakeSocket()
+    await mgr.register("bob", woken)
+    await mgr.flush_pending_signals("bob", woken)
+    assert [json.loads(p)["type"] for p in woken.sent] == ["call_offer"]
+
+
+async def test_a_hangup_whose_only_socket_fails_is_kept_as_long_as_any_signal():
+    mgr = WebSocketManager()
+    await logged_in(mgr, "bob", BrokenSocket())
+    assert not await mgr.relay_call_signal("alice", "bob", "call_hangup", "c1", "")
+    (stored_at, payload), = mgr._pending_call_signals["bob"]
+    assert json.loads(payload)["type"] == "call_hangup"
+    assert time.monotonic() - stored_at < 1  # the full two minutes, not the 30 s of a delivered copy
+
+
+def _types(payloads) -> list:
+    return [json.loads(p)["type"] for p in payloads]
+
+
+async def test_a_candidate_whose_send_crosses_the_giving_up_is_kept():
+    """The candidate is on its way into the unread socket as the relay gives up on that socket.
+    The send still succeeds (into a socket nobody reads), and the call was kept without it."""
+    mgr = WebSocketManager()
+    candidate_may_go = asyncio.Event()
+
+    class SlowSecondSend(FakeSocket):
+        async def send_text(self, payload: str) -> None:
+            self.sent.append(payload)
+            if len(self.sent) == 2:
+                await candidate_may_go.wait()
+
+    await logged_in(mgr, "bob", SlowSecondSend())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    candidate = asyncio.ensure_future(mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "cand"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)  # the candidate's send is under way
+    assert await mgr.park_unconfirmed_offer("bob", "c1") == "alice"
+    candidate_may_go.set()
+    await candidate
+
+    assert _types(p for _, p in mgr._pending_call_signals["bob"]) == ["call_offer", "call_ice_candidate"]
+    for task in list(mgr._tasks):
+        task.cancel()
+
+
+async def test_a_candidate_whose_socket_fails_goes_to_one_that_signed_in_meanwhile():
+    """Dropping the failed socket takes a moment; the app connected again in it. Kept now, the
+    candidate would wait beside a connected phone, and no push follows a candidate."""
+    mgr = WebSocketManager()
+    new = FakeSocket()
+
+    class JustClosed(BrokenSocket):
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            await mgr.register("bob", new)
+            await mgr.flush_pending_signals("bob", new)
+
+    await logged_in(mgr, "bob", JustClosed())
+    assert await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "cand")
+    assert _types(new.sent) == ["call_ice_candidate"]
+    assert "bob" not in mgr._pending_call_signals
+
+
+async def test_an_unanswered_offer_takes_the_phones_other_sockets_with_it():
+    """The phone changed networks: the offer went to its old, dead socket, and its new one signed
+    in within the 3 s the relay waits for an answer. The call was then kept beside that connected
+    socket, and the push woke an app that saw no reason to connect again: it never rang. The new
+    socket is closed with the old one, so its app connects again and is handed the call."""
+    mgr = WebSocketManager()
+    old, new, signing_in = FakeSocket(), FakeSocket(), FakeSocket()
+    await logged_in(mgr, "bob", old)
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    await mgr.register("bob", new)
+    await mgr.flush_pending_signals("bob", new)  # nothing kept yet
+    await mgr.register("bob", signing_in)  # a third, not signed in yet
+
+    assert await mgr.park_unconfirmed_offer("bob", "c1") == "alice"
+    await asyncio.gather(*mgr._tasks)
+    assert old.closed and new.closed
+    assert not signing_in.closed  # its own delivery brings the call
+    assert _types(p for _, p in mgr._pending_call_signals["bob"]) == ["call_offer"]
+    await mgr.flush_pending_signals("bob", signing_in)
+    assert _types(signing_in.sent) == ["call_offer"]
+
+
+async def test_an_offer_whose_socket_fails_is_kept_and_a_socket_that_signed_in_meanwhile_is_closed():
+    mgr = WebSocketManager()
+    new = FakeSocket()
+
+    class JustClosed(BrokenSocket):
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            await mgr.register("bob", new)
+            await mgr.flush_pending_signals("bob", new)
+
+    await logged_in(mgr, "bob", JustClosed())
+    assert not await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    await asyncio.gather(*mgr._tasks)
+    assert _types(p for _, p in mgr._pending_call_signals["bob"]) == ["call_offer"]
+    assert new.closed  # its app connects again and gets the call
+
+async def test_an_offer_sent_again_after_the_phone_answered_isnt_watched():
+    """The caller's app repeats its offer when the relay's reply got lost. The callee's app,
+    already ringing, drops the repeat without a word; watched, it ended with the relay closing
+    the ringing phone's socket and pushing."""
+    mgr = WebSocketManager()
+    bob = FakeSocket()
+    await logged_in(mgr, "bob", bob)
+    await logged_in(mgr, "alice", FakeSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    await mgr.relay_call_signal("bob", "alice", "call_ringing", "c1", "")
+
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+
+    assert ("bob", "c1") not in mgr._unconfirmed
+    assert await mgr.park_unconfirmed_offer("bob", "c1") is None
+    assert not bob.closed
+
+
+async def test_an_offer_sent_again_before_any_answer_stays_one_call():
+    mgr = WebSocketManager()
+    await logged_in(mgr, "bob", FakeSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    assert await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "cand")
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+
+    assert await mgr.park_unconfirmed_offer("bob", "c1") == "alice"
+    # The candidate gathered before the repeat is still part of the call.
+    assert _types(p for _, p in mgr._pending_call_signals["bob"]) == ["call_offer", "call_ice_candidate"]
+    for task in list(mgr._tasks):
+        task.cancel()
+
+
+async def test_the_push_for_an_unanswered_offer_doesnt_wait_for_sockets(monkeypatch):
+    """Closing the unread socket, or sending to another of the phone's sockets, can take seconds
+    when the peer stopped reading. The caller's name for the push comes back before that."""
+    monkeypatch.setattr(wsm, "_SEND_TIMEOUT", 5.0)
+    mgr = WebSocketManager()
+
+    class UnreadSocket(FakeSocket):
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            await asyncio.sleep(3600)
+
+    await logged_in(mgr, "bob", UnreadSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    started = time.monotonic()
+    assert await asyncio.wait_for(mgr.park_unconfirmed_offer("bob", "c1"), timeout=2) == "alice"
+    assert time.monotonic() - started < 0.5
+    assert [json.loads(p)["type"] for _, p in mgr._pending_call_signals["bob"]] == ["call_offer"]
+    for task in list(mgr._tasks):
+        task.cancel()
+
+
+async def test_a_candidate_sent_while_the_offer_is_still_going_out_is_kept_with_the_call():
+    """The caller's first candidate follows its offer at once. If the offer's send to the socket
+    hasn't returned yet, the candidate must still count as part of the call: otherwise an
+    unanswered call is kept without it, and the phone the push wakes can't connect the call."""
+    mgr = WebSocketManager()
+    offer_may_go = asyncio.Event()
+
+    class SlowFirstSend(FakeSocket):
+        async def send_text(self, payload: str) -> None:
+            if not self.sent:
+                self.sent.append(payload)
+                await offer_may_go.wait()
+                return
+            self.sent.append(payload)
+
+    await logged_in(mgr, "bob", SlowFirstSend())
+    offer = asyncio.ensure_future(
+        mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    )
+    await asyncio.sleep(0)  # the offer's send is in flight
+    assert await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "cand")
+    offer_may_go.set()
+    assert await offer
+
+    assert await mgr.park_unconfirmed_offer("bob", "c1") == "alice"
+    kept = [json.loads(p)["type"] for _, p in mgr._pending_call_signals["bob"]]
+    assert kept == ["call_offer", "call_ice_candidate"]
+    for task in list(mgr._tasks):
+        task.cancel()
+
+
+async def test_a_repeated_offer_that_fails_after_the_phone_answered_leaves_its_new_socket_alone():
+    """The repeat goes into the phone's old, dead socket while the phone, on a new network,
+    answers the first offer and signs in. The repeat's failure must not close that socket (the
+    phone is ringing) nor push."""
+    mgr = WebSocketManager()
+    new = FakeSocket()
+    await logged_in(mgr, "alice", FakeSocket())
+
+    class DiesOnTheRepeat(FakeSocket):
+        async def send_text(self, payload: str) -> None:
+            if self.sent:
+                # Meanwhile the phone answers over its new connection, which signs in.
+                await mgr.relay_call_signal("bob", "alice", "call_ringing", "c1", "")
+                await mgr.register("bob", new)
+                await mgr.flush_pending_signals("bob", new)
+                raise RuntimeError("closed")
+            self.sent.append(payload)
+
+    await logged_in(mgr, "bob", DiesOnTheRepeat())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    delivered = await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    await asyncio.gather(*mgr._tasks)
+
+    assert not new.closed
+    assert delivered  # so no push
+    assert await mgr.park_unconfirmed_offer("bob", "c1") is None
+
+
+async def test_a_repeated_offer_that_fails_on_a_new_socket_keeps_the_call_once():
+    """The first offer went to a socket that is gone since; the repeat fails on the phone's new
+    one. One kept call and one push, not the offer kept twice with a push each."""
+    mgr = WebSocketManager()
+    first = FakeSocket()
+    await logged_in(mgr, "bob", first)
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    assert await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "cand")
+    await mgr.disconnect("bob", first)
+    await logged_in(mgr, "bob", BrokenSocket())
+
+    assert not await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+
+    assert _types(p for _, p in mgr._pending_call_signals["bob"]) == ["call_offer", "call_ice_candidate"]
+    assert await mgr.park_unconfirmed_offer("bob", "c1") is None  # the first offer's wait finds nothing left to do
+
+
+async def test_only_a_callees_answer_is_remembered_and_the_oldest_goes_first(monkeypatch):
+    monkeypatch.setattr(wsm, "_MAX_ANSWERED_CALLS", 2)
+    mgr = WebSocketManager()
+    await mgr.relay_call_signal("caller", "bob", "call_hangup", "c0", "")  # a caller's own hangup: no answer
+    assert not mgr._answered
+    await mgr.relay_call_signal("bob", "alice", "call_ringing", "c1", "")
+    await mgr.relay_call_signal("bob", "alice", "call_ringing", "c2", "")
+    await mgr.relay_call_signal("bob", "alice", "call_reject", "c1", "")  # c1 again: now the newest
+    await mgr.relay_call_signal("bob", "alice", "call_busy", "c3", "")
+    assert list(mgr._answered) == [("bob", "alice", "c1"), ("bob", "alice", "c3")]
+
+
+async def test_a_signal_sent_into_a_socket_that_closed_meanwhile_goes_to_the_phones_new_one():
+    """The phone closed its socket while a hangup was on its way into it, and its new socket
+    signed in. The send still succeeds, into a socket that is gone. Kept, the hangup would wait
+    beside the connected phone, which would go on ringing for a call that is over."""
+    mgr = WebSocketManager()
+    new = FakeSocket()
+
+    class ClosedDuringTheSend(FakeSocket):
+        async def send_text(self, payload: str) -> None:
+            await mgr.disconnect("bob", self)
+            await mgr.register("bob", new)
+            await mgr.flush_pending_signals("bob", new)
+            self.sent.append(payload)
+
+    await logged_in(mgr, "bob", ClosedDuringTheSend())
+    assert await mgr.relay_call_signal("alice", "bob", "call_hangup", "c1", "")
+    assert _types(new.sent) == ["call_hangup"]
+
+
+async def test_a_repeated_offer_that_fails_after_the_call_was_kept_isnt_kept_or_pushed_twice():
+    """The relay gave up on the first offer while its repeat was on the way into the same dead
+    socket: the call is kept and pushed for once."""
+    mgr = WebSocketManager()
+    parked = []
+
+    class DiesOnTheRepeat(FakeSocket):
+        async def send_text(self, payload: str) -> None:
+            if self.sent:
+                parked.append(await mgr.park_unconfirmed_offer("bob", "c1"))
+                raise RuntimeError("closed")
+            self.sent.append(payload)
+
+    await logged_in(mgr, "bob", DiesOnTheRepeat())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    delivered = await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    for task in list(mgr._tasks):
+        task.cancel()
+
+    assert parked == ["alice"]  # the one push
+    assert delivered  # no second push from the repeat
+    assert _types(p for _, p in mgr._pending_call_signals["bob"]) == ["call_offer"]
+
+
+async def test_a_repeat_of_an_offer_the_phone_declined_isnt_kept_when_its_socket_fails():
+    mgr = WebSocketManager()
+    await logged_in(mgr, "alice", FakeSocket())
+    bob = FakeSocket()
+    await logged_in(mgr, "bob", bob)
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    await mgr.relay_call_signal("bob", "alice", "call_reject", "c1", "")
+    await mgr.disconnect("bob", bob)
+    await logged_in(mgr, "bob", BrokenSocket())
+
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)  # no push
+    assert "bob" not in mgr._pending_call_signals  # and nothing to ring for at its next sign-in
+
+
+async def test_a_sign_in_queued_behind_the_giving_up_still_finds_the_call():
+    """park_unconfirmed_offer drops the phone's sockets and keeps the call in one step. A sign-in
+    whose flush waits for the lock must get the call: kept after the lock was let go, the flush
+    went first (asyncio.Lock wakes waiters in order), found an empty buffer, and the phone,
+    connected and not quiet, never rang."""
+    mgr = WebSocketManager()
+    unread = FakeSocket()
+    await logged_in(mgr, "bob", unread)
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "enc", expect_answer=True)
+    new_socket = FakeSocket()
+    await mgr.register("bob", new_socket)
+
+    await mgr._lock.acquire()  # someone else holds it: park and the flush queue up, park first
+    park = asyncio.create_task(mgr.park_unconfirmed_offer("bob", "c1"))
+    await asyncio.sleep(0)
+    flush = asyncio.create_task(mgr.flush_pending_signals("bob", new_socket))
+    await asyncio.sleep(0)
+    mgr._lock.release()
+    assert await park == "alice"
+    await flush
+
+    assert [json.loads(p)["type"] for p in new_socket.sent] == ["call_offer"]
+

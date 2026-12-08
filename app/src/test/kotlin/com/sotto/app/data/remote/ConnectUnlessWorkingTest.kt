@@ -17,6 +17,27 @@ class ConnectUnlessWorkingTest {
     }
 
     @Test
+    fun `a push leaves a sign-in waiting for the relay's answer, for as long as it may take`() {
+        // A stalled uplink: the answer may take half a minute, and a push that comes meanwhile
+        // (it used to restart the connection after 10 s) must leave it be.
+        fun forPush(sinceStateMs: Long) =
+            shouldReconnect(SocketState.SIGNING_IN, sinceStateMs, sinceFrameMs = 60_000, signInGraceMs = SIGN_IN_GRACE_MS)
+        assertFalse(forPush(12_000))
+        assertFalse(forPush(SIGN_IN_TIMEOUT_MS))
+        // The wait ends by itself after SIGN_IN_TIMEOUT_MS: one that shows longer was paused.
+        assertTrue(forPush(SIGN_IN_GRACE_MS + 1))
+        assertTrue(SIGN_IN_GRACE_MS > SIGN_IN_TIMEOUT_MS)
+    }
+
+    @Test
+    fun `coming on screen tries a sign-in afresh once it has waited ten seconds, as before`() {
+        assertFalse(shouldReconnect(SocketState.SIGNING_IN, sinceStateMs = 3_000, sinceFrameMs = 60_000))
+        assertTrue(shouldReconnect(SocketState.SIGNING_IN, sinceStateMs = CONNECT_GRACE_MS + 1, sinceFrameMs = 60_000))
+        // Not live for the screens: nothing is announced on it yet.
+        assertFalse(socketIsLive(SocketState.SIGNING_IN, sinceFrameMs = 0))
+    }
+
+    @Test
     fun `an open socket the relay spoke on recently is kept, a quiet one replaced`() {
         assertFalse(shouldReconnect(SocketState.OPEN, sinceStateMs = 120_000, sinceFrameMs = 24_000))
         assertFalse(shouldReconnect(SocketState.OPEN, sinceStateMs = 120_000, sinceFrameMs = QUIET_MS))

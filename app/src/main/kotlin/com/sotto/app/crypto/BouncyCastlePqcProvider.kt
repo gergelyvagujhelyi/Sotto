@@ -14,6 +14,7 @@ import org.bouncycastle.jcajce.provider.asymmetric.util.KdfUtil
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.crypto.params.MLDSAParameters
 import org.bouncycastle.crypto.params.MLDSAPrivateKeyParameters
+import org.bouncycastle.crypto.params.MLDSAPublicKeyParameters
 import org.bouncycastle.crypto.signers.MLDSASigner
 import org.bouncycastle.crypto.kems.MLKEMExtractor
 import org.bouncycastle.crypto.kems.MLKEMGenerator
@@ -24,7 +25,6 @@ import org.bouncycastle.pqc.crypto.util.PublicKeyFactory
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.SecureRandom
-import java.security.Security
 import java.security.Signature
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
@@ -54,10 +54,7 @@ class BouncyCastlePqcProvider @Inject constructor() : PqcProvider {
 
     init {
         // Ensure full BC provider is registered (Android's built-in BC is stripped)
-        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME)?.javaClass != BouncyCastleProvider::class.java) {
-            Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
-            Security.insertProviderAt(BouncyCastleProvider(), 1)
-        }
+        installBouncyCastle()
     }
 
     override fun generateKemKeyPair(): KemKeyPair {
@@ -181,6 +178,25 @@ class BouncyCastlePqcProvider @Inject constructor() : PqcProvider {
     }
 
     override fun verify(data: ByteArray, signature: ByteArray, publicKey: ByteArray): Boolean {
+        // Straight on the key bytes when they are an ML-DSA-65 key as Bouncy Castle encodes it,
+        // which every key Sotto has made is. The JCA path below looks the algorithm up in the
+        // security providers and builds a key factory, a key object and a signature object
+        // first: in a newly started app that took 0.35 s on a Galaxy Note 9 the first time
+        // (0.01 s later on), on the main thread, between a call's offer arriving and the phone
+        // ringing. It ends in this same signer with this same key: what is accepted and
+        // refused doesn't change (DirectVerifyTest).
+        if (publicKey.size == ML_DSA_65_X509_HEADER.size + ML_DSA_65_PUBLIC_KEY_SIZE &&
+            ML_DSA_65_X509_HEADER.indices.all { publicKey[it] == ML_DSA_65_X509_HEADER[it] }
+        ) {
+            val key = MLDSAPublicKeyParameters(
+                MLDSAParameters.ml_dsa_65,
+                publicKey.copyOfRange(ML_DSA_65_X509_HEADER.size, publicKey.size),
+            )
+            val signer = MLDSASigner()
+            signer.init(false, key)
+            signer.update(data, 0, data.size)
+            return signer.verifySignature(signature)
+        }
         val kf = KeyFactory.getInstance(DSA_ALGORITHM, PROVIDER)
         val pubKey = kf.generatePublic(X509EncodedKeySpec(publicKey))
         val sig = Signature.getInstance(DSA_ALGORITHM, PROVIDER)
@@ -239,6 +255,9 @@ class BouncyCastlePqcProvider @Inject constructor() : PqcProvider {
     companion object {
         /** BouncyCastle's seed-only PKCS#8 headers (OID 2.16.840.1.101.3.4.3.18 / .4.4.2). */
         internal val ML_DSA_65_PKCS8_HEADER = hexToBytes("3034020100300b060960864801650304031204220420")
+        /** X.509 of an ML-DSA-65 public key: this header, then the key's 1952 bytes. */
+        internal val ML_DSA_65_X509_HEADER = hexToBytes("308207b2300b0609608648016503040312038207a100")
+        private const val ML_DSA_65_PUBLIC_KEY_SIZE = 1952
         internal val ML_KEM_768_PKCS8_HEADER = hexToBytes("3054020100300b060960864801650304040204420440")
         /** The seed's tag in Bouncy Castle 1.80+'s seed-only encoding (context-specific [0]). */
         private const val SEED_TAG_SINCE_1_80: Byte = 0x80.toByte()
