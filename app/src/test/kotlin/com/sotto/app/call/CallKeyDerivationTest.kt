@@ -8,7 +8,6 @@ import com.sotto.app.crypto.VerifiedKeys
 import com.sotto.app.domain.repository.KeyPair
 import io.mockk.every
 import io.mockk.mockk
-import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -17,7 +16,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
-import java.security.Security
 
 /** Call keys between two real sides (X25519 + ML-KEM-768), and what's left in memory after. */
 class CallKeyDerivationTest {
@@ -26,10 +24,8 @@ class CallKeyDerivationTest {
 
     @Before
     fun setup() {
-        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME)?.javaClass != BouncyCastleProvider::class.java) {
-            Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
-            Security.insertProviderAt(BouncyCastleProvider(), 1)
-        }
+        // As the app has it (SecurityProviders.kt), not first among the providers.
+        com.sotto.app.crypto.installBouncyCastle()
         pqc = BouncyCastlePqcProvider()
     }
 

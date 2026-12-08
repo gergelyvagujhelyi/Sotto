@@ -25,7 +25,6 @@ import org.bouncycastle.pqc.crypto.util.PublicKeyFactory
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.SecureRandom
-import java.security.Security
 import java.security.Signature
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
@@ -55,10 +54,7 @@ class BouncyCastlePqcProvider @Inject constructor() : PqcProvider {
 
     init {
         // Ensure full BC provider is registered (Android's built-in BC is stripped)
-        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME)?.javaClass != BouncyCastleProvider::class.java) {
-            Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
-            Security.insertProviderAt(BouncyCastleProvider(), 1)
-        }
+        installBouncyCastle()
     }
 
     override fun generateKemKeyPair(): KemKeyPair {

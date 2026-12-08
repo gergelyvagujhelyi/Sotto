@@ -107,7 +107,7 @@ This is the starting point if attachments come back while the relay stays on Pre
   - `DatabaseModule.provideDatabase` deletes the database whenever it can't open it, a failed migration included; only a dialog tells the user.
   - Fix that before the next schema change: rethrow migration and validation errors, and delete only when SQLCipher reports that the file isn't a database.
   - Test migrations on the JVM with `room-migration` and `sqlite-jdbc`, or use `@AutoMigration`; schemas are exported to `app/schemas`.
-- **AES-GCM is slow by default.** Bouncy Castle is registered as crypto provider #1, so `Cipher.getInstance("AES/GCM/NoPadding")` runs Bouncy Castle's pure-Java AES-GCM. Ask for `"AndroidOpenSSL"` for anything large.
+- **AES-GCM was slow by default.** Bouncy Castle was registered as crypto provider #1, so `Cipher.getInstance("AES/GCM/NoPadding")` ran Bouncy Castle's pure-Java AES-GCM, and large things asked for `"AndroidOpenSSL"` by name. Since Bouncy Castle moved behind Android's own providers (`SecurityProviders.kt`), a request without a name gets Android's AES-GCM too.
 - **The chat query copies ciphertext.** It is `SELECT *`, so every emission copies each message's ciphertext and ratchet header. A projection without them would help, since attachment state changes would re-run it.
 - **What's there and what isn't.**
   - Not there yet: a FileProvider, pickers, an image loader, a recorder or a player.

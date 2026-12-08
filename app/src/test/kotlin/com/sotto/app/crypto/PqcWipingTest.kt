@@ -4,7 +4,6 @@ import org.bouncycastle.crypto.params.ParametersWithRandom
 import org.bouncycastle.jcajce.SecretKeyWithEncapsulation
 import org.bouncycastle.jcajce.spec.KEMExtractSpec
 import org.bouncycastle.jcajce.spec.KEMGenerateSpec
-import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.crypto.params.MLDSAParameters
 import org.bouncycastle.crypto.params.MLDSAPrivateKeyParameters
 import org.bouncycastle.crypto.signers.MLDSASigner
@@ -18,7 +17,6 @@ import org.junit.Before
 import org.junit.Test
 import java.security.KeyFactory
 import java.security.SecureRandom
-import java.security.Security
 import java.security.Signature
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
@@ -33,10 +31,8 @@ class PqcWipingTest {
 
     @Before
     fun setup() {
-        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME)?.javaClass != BouncyCastleProvider::class.java) {
-            Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
-            Security.insertProviderAt(BouncyCastleProvider(), 1)
-        }
+        // As the app has it (SecurityProviders.kt), not first among the providers.
+        installBouncyCastle()
         pqc = BouncyCastlePqcProvider()
     }
 
