@@ -1423,6 +1423,7 @@ class GroupRepositoryImpl @Inject constructor(
             val name = nameOf(group.id, packet.sender)
             env.notifyMessage(
                 group, packet.sender, name, env.reactionText(emoji, quotedInReaction(targetRow, env::preview)), isReaction = true, names = memberNames(group.id),
+                reactionTo = targetRow.id,
             )
         }
     }

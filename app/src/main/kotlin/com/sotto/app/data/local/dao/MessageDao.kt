@@ -83,6 +83,13 @@ internal const val CLEAR_LINES_WITHOUT_MESSAGE_IN_SQL =
         "SELECT 1 FROM messages WHERE messages.conversationId = conversations.id " +
         "AND messages.timestamp = conversations.lastMessageTimestamp)"
 
+// A 1:1 chat's reaction is on the message; a group's in group_reactions, by member. Unsending a
+// message takes its reactions off, and deleting it takes the row (and the group's are pruned).
+internal const val REACTION_STANDS_SQL =
+    "SELECT EXISTS (SELECT 1 FROM messages WHERE id = :messageId AND groupId IS NULL AND theirReaction IS NOT NULL) " +
+        "OR EXISTS (SELECT 1 FROM group_reactions r INNER JOIN messages m ON m.id = r.messageId " +
+        "WHERE r.messageId = :messageId AND r.reactorId = :reactorId)"
+
 internal const val CHATS_COUNTING_UNREAD_SQL =
     "SELECT id, unreadCount AS unread FROM conversations WHERE unreadCount > 0 " +
         "UNION ALL SELECT id, unreadCount AS unread FROM groups WHERE unreadCount > 0"
@@ -410,6 +417,13 @@ interface MessageDao {
     /** The chat-list lines of the chats [ids] whose message is gone (a group's id matches no chat). */
     @Query(CLEAR_LINES_WITHOUT_MESSAGE_IN_SQL)
     suspend fun clearLinesWithoutMessageIn(ids: List<String>)
+
+    /**
+     * Whether [reactorId]'s reaction to the user's message [messageId] still stands: not taken
+     * back, and the message neither unsent nor deleted. A notification that shows it keeps it.
+     */
+    @Query(REACTION_STANDS_SQL)
+    suspend fun reactionStands(messageId: String, reactorId: String): Boolean
 
     /** Every chat and group that counts unread messages. */
     @Query(CHATS_COUNTING_UNREAD_SQL)

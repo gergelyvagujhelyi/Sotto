@@ -1772,6 +1772,7 @@ class MessageRepositoryImpl @Inject constructor(
             messageBody = reactionNotificationText(emoji, quotedInReaction(target) { it.preview(context) }).resolve(context),
             conversationId = conversation.id,
             isReaction = true,
+            reactionTo = target.id,
         )
     }
 

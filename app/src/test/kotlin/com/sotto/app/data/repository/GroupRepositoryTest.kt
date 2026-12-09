@@ -111,7 +111,7 @@ class GroupRepositoryTest {
             override fun albumPreview(count: Int, caption: String) = "[album $count] $caption".trim()
             override fun reactionText(emoji: String, original: String) = "Reacted $emoji to \"$original\""
             override fun unknownPayloadNote() = "Needs a newer Sotto"
-            override suspend fun notifyMessage(group: GroupEntity, senderId: String, senderName: String, text: String, isReaction: Boolean, names: Map<String, String>) {
+            override suspend fun notifyMessage(group: GroupEntity, senderId: String, senderName: String, text: String, isReaction: Boolean, names: Map<String, String>, reactionTo: String?) {
                 notified += group.title to "$senderName: $text"
             }
             override suspend fun notifyInvitation(group: GroupEntity, inviterName: String) { invitations += group.title }

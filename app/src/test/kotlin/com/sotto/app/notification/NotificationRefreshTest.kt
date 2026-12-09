@@ -85,8 +85,8 @@ class NotificationRefreshTest {
 
     @Test
     fun `a kept reaction is listed again only with what it needs to be shown`() {
-        val withWords = KeptReaction(at = 1, text = "Reacted ❤️", senderId = "bjorn", senderName = "Björn")
-        val hidden = KeptReaction(at = 1, text = null, senderId = null, senderName = null)
+        val withWords = KeptReaction(at = 1, target = "m1", reactor = "bjorn", text = "Reacted ❤️", name = "Björn")
+        val hidden = KeptReaction(at = 1, target = "m1", reactor = "bjorn", text = null, name = null)
         for (mode in com.sotto.app.domain.model.LockScreenPreviewMode.entries) assertTrue(withWords.listable(mode))
         // Kept while previews were hidden: no words, and none to show where they are shown.
         assertFalse(hidden.listable(com.sotto.app.domain.model.LockScreenPreviewMode.SHOW_ALL))

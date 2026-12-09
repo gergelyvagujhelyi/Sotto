@@ -29,7 +29,11 @@ interface GroupEnvironment {
     fun reactionText(emoji: String, original: String): String
     /** What stands for a payload from a newer Sotto ("needs a newer Sotto"). */
     fun unknownPayloadNote(): String
-    suspend fun notifyMessage(group: GroupEntity, senderId: String, senderName: String, text: String, isReaction: Boolean, names: Map<String, String>)
+    /** [reactionTo]: for a reaction, the id of the user's message it was made to. */
+    suspend fun notifyMessage(
+        group: GroupEntity, senderId: String, senderName: String, text: String, isReaction: Boolean, names: Map<String, String>,
+        reactionTo: String? = null,
+    )
     suspend fun notifyInvitation(group: GroupEntity, inviterName: String)
     fun cancelNotification(groupId: String)
     /** A message in [group]'s notification was unsent: it's shown again without it, quietly, or goes. */
@@ -86,8 +90,9 @@ class AndroidGroupEnvironment @Inject constructor(
         text: String,
         isReaction: Boolean,
         names: Map<String, String>,
+        reactionTo: String?,
     ) {
-        notificationManager.get().showGroupNotification(group.id, group.title, senderId, senderName, text, isReaction, names)
+        notificationManager.get().showGroupNotification(group.id, group.title, senderId, senderName, text, isReaction, names, reactionTo = reactionTo)
     }
 
     override suspend fun notifyInvitation(group: GroupEntity, inviterName: String) {
