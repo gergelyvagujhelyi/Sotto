@@ -21,7 +21,9 @@ logger = logging.getLogger(__name__)
 # have threads of their own: they go out in the background (messages.py), many at once after a
 # burst of sends to phones without a socket, and in the default pool they would hold up a call's
 # push behind them.
-_OTHER_PUSH_THREADS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="push")
+# Eight: more than the 6 of the default pool on the relay's 2 vCPUs, which they shared before,
+# and fewer than the 10 connections Firebase's HTTP client keeps.
+_OTHER_PUSH_THREADS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="push")
 
 # How long Firebase keeps a push for a phone it can't reach (no signal, switched off).
 # A call's push lasts until 20 s before the relay drops the call's signals (websocket_manager's

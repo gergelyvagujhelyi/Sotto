@@ -90,8 +90,9 @@ _SEND_TIMEOUT = 5.0  # seconds
 _MAX_ANSWERED_CALLS = 10_000
 # At shutdown, how long a job spawned with finish_at_shutdown (a message's push, which goes out
 # after the sender's answer) may still take before it is cancelled. A push takes a few tenths
-# of a second; the sender has its tick already, and nothing else would wake the phone.
-SHUTDOWN_FINISH_SECONDS = 2.0
+# of a second, seconds when Firebase is slow; the sender has its tick already, and nothing else
+# would wake the phone. Well inside Docker's 10 s before it kills the container.
+SHUTDOWN_FINISH_SECONDS = 5.0
 
 
 class WebSocketManager:
@@ -321,9 +322,19 @@ class WebSocketManager:
             ]
             self._connections.clear()
 
-        await asyncio.gather(*(self._close(ws, code=1012, reason="Server shutting down") for _, ws in all_sockets))
-        if self._finishing:
-            await asyncio.wait(list(self._finishing), timeout=SHUTDOWN_FINISH_SECONDS)
+        async def finish() -> None:
+            if self._finishing:
+                await asyncio.wait(list(self._finishing), timeout=SHUTDOWN_FINISH_SECONDS)
+
+        # The pushes get their time while the sockets close, not after.
+        await asyncio.gather(
+            finish(),
+            *(self._close(ws, code=1012, reason="Server shutting down") for _, ws in all_sockets),
+        )
+        unfinished = sum(1 for task in self._finishing if not task.done())
+        if unfinished:
+            # A count only: which phones they were for isn't logged.
+            logger.warning("%d message push(es) still under way at shutdown were cancelled", unfinished)
         for task in list(self._tasks):
             task.cancel()
         logger.info("All WebSocket connections closed for shutdown")

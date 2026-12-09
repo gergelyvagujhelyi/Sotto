@@ -998,7 +998,7 @@ async def test_shutdown_lets_a_message_push_finish_and_cancels_the_rest():
     assert cancelled == ["other"]
 
 
-async def test_shutdown_waits_for_a_message_push_no_longer_than_its_grace(monkeypatch):
+async def test_shutdown_waits_for_a_message_push_no_longer_than_its_grace(monkeypatch, caplog):
     monkeypatch.setattr(wsm, "SHUTDOWN_FINISH_SECONDS", 0.1)
     mgr = WebSocketManager()
     cancelled: list[str] = []
@@ -1017,3 +1017,5 @@ async def test_shutdown_waits_for_a_message_push_no_longer_than_its_grace(monkey
     await asyncio.sleep(0)
     assert time.monotonic() - started < 1.0
     assert cancelled == ["push"]
+    # Said in the log, as a count: nothing about whose push it was.
+    assert "1 message push(es) still under way at shutdown were cancelled" in caplog.text
