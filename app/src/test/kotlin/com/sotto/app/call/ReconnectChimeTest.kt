@@ -19,7 +19,7 @@ class ReconnectChimeTest {
     @Test
     fun `it is soft and never clips`() {
         val peak = chime.maxOf { abs(it.toInt()) }
-        assertTrue("peak $peak", peak in 21_500..23_500)
+        assertTrue("peak $peak", peak in 15_500..17_000)
     }
 
     @Test
@@ -34,7 +34,7 @@ class ReconnectChimeTest {
             val slice = chime.slice((fromSec * ReconnectChime.SAMPLE_RATE).toInt() until (toSec * ReconnectChime.SAMPLE_RATE).toInt())
             return kotlin.math.sqrt(slice.sumOf { it.toDouble() * it } / slice.size)
         }
-        assertTrue(rms(0.09, 0.2) > rms(0.0, 0.08)) // the second note lands louder
+        assertTrue(rms(0.12, 0.22) > rms(0.0, 0.1)) // the second note lands louder
         assertTrue(rms(0.3, 0.45) > 1_000) // and rings out
         assertTrue(rms(0.3, 0.45) > rms(0.75, 0.9)) // then fades away
     }
