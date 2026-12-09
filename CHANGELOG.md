@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Album photos keep the order you tap them in, where the phone's photo picker can do it** — The system photo picker gave the chosen photos back in its own order, so an album wasn't in the order you picked them (seen on the Android 13 test phone). Sotto now asks the picker for them in the order they were tapped. Newer pickers do that; older ones ignore the request and keep their own order, as before. The test phone's picker is an older one, so the change could not be seen there (#128).
+
 - **Set-up: the keyboard's Done key waits while the relay is being checked** — In the set-up's invite step, Continue does nothing while Sotto checks the relay, but the keyboard's Done key sent the field again, which dropped the check under way and started it over. Done now waits like Continue. Found by reading the code; not tried on a phone (#109).
 
 ## 0.7.51 — 2026-12-09
