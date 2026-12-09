@@ -972,3 +972,48 @@ async def test_a_sign_in_queued_behind_the_giving_up_still_finds_the_call():
 
     assert [json.loads(p)["type"] for p in new_socket.sent] == ["call_offer"]
 
+
+
+async def test_shutdown_lets_a_message_push_finish_and_cancels_the_rest():
+    """A message's push goes out after the sender's answer: a relay shutting down lets it
+    finish (up to SHUTDOWN_FINISH_SECONDS); other background jobs are cancelled after that wait."""
+    mgr = WebSocketManager()
+    finished: list[str] = []
+    cancelled: list[str] = []
+
+    async def job(name: str, seconds: float):
+        try:
+            await asyncio.sleep(seconds)
+            finished.append(name)
+        except asyncio.CancelledError:
+            cancelled.append(name)
+            raise
+
+    mgr.spawn(job("push", 0.2), finish_at_shutdown=True)
+    mgr.spawn(job("other", 3600))  # still running when the push is done
+    await asyncio.sleep(0)  # both have started
+    await mgr.shutdown()
+    await asyncio.sleep(0)
+    assert finished == ["push"]
+    assert cancelled == ["other"]
+
+
+async def test_shutdown_waits_for_a_message_push_no_longer_than_its_grace(monkeypatch):
+    monkeypatch.setattr(wsm, "SHUTDOWN_FINISH_SECONDS", 0.1)
+    mgr = WebSocketManager()
+    cancelled: list[str] = []
+
+    async def stuck():
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            cancelled.append("push")
+            raise
+
+    mgr.spawn(stuck(), finish_at_shutdown=True)
+    await asyncio.sleep(0)
+    started = time.monotonic()
+    await mgr.shutdown()
+    await asyncio.sleep(0)
+    assert time.monotonic() - started < 1.0
+    assert cancelled == ["push"]

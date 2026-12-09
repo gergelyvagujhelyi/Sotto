@@ -199,7 +199,7 @@ async def send_message(
     # Both in the background: the message is stored, so the sender's answer (its
     # one tick) doesn't wait for Google. Awaited here, the call to Firebase made
     # every send to a phone without a socket about 0.15 to 0.3 s slower, and
-    # seconds slower at times.
+    # seconds slower at times. A relay shutting down lets that push finish first.
     if recipient.fcm_fid or recipient.fcm_token:
         if not ws_delivered:
             ws_manager.spawn(send_push_notification(
@@ -207,7 +207,7 @@ async def send_message(
                 fid=recipient.fcm_fid,
                 recipient_id=request.recipient_id,
                 sender_id=x_user_id,
-            ))
+            ), finish_at_shutdown=True)
         else:
             ws_manager.spawn(_push_if_unfetched(
                 db.bind, message_id, request.recipient_id, x_user_id,

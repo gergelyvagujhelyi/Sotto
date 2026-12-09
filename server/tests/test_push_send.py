@@ -145,3 +145,29 @@ def test_push_metrics_count_slow_calls_and_keep_the_longest():
     assert lines["push_slow_total"] == "1"
     assert float(lines["push_duration_seconds_sum"]) == pytest.approx(SLOW_PUSH_SECONDS + 0.7)
     assert float(lines["push_duration_seconds_max"]) == pytest.approx(SLOW_PUSH_SECONDS + 0.5)
+
+
+async def test_a_message_push_has_threads_of_its_own_and_a_call_push_does_not(monkeypatch, sent):
+    # Message pushes go out in the background, many at once after a burst of sends: in the
+    # default pool they would hold up a call's push behind them.
+    import threading
+
+    threads: list[str] = []
+    monkeypatch.setattr(messaging, "send", lambda message, *a, **kw: threads.append(threading.current_thread().name))
+    assert await push.send_push_notification(fid=FID, recipient_id="u1")
+    assert await push.send_push_notification(fid=FID, recipient_id="u1", for_call=True)
+    assert threads[0].startswith("push")
+    assert not threads[1].startswith("push")
+
+
+def test_firebase_is_timed_in_its_thread(monkeypatch):
+    # The time is Firebase's own: a wait for a free thread before it isn't counted.
+    import time as _time
+    from app.services.metrics import Metrics
+
+    fresh = Metrics()
+    monkeypatch.setattr(push, "metrics", fresh)
+    push._send_timed(lambda message: _time.sleep(0.05), "message")
+    lines = dict(line.split(" ", 1) for line in fresh.expose().splitlines() if line.startswith("push_"))
+    assert lines["push_requests_total"] == "1"
+    assert 0.04 <= float(lines["push_duration_seconds_sum"]) < 1.0

@@ -8,6 +8,7 @@ import asyncio
 import logging
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Optional
 
@@ -15,6 +16,12 @@ from app.config import FIREBASE_CREDENTIALS
 from app.services.metrics import metrics
 
 logger = logging.getLogger(__name__)
+
+# Firebase's client blocks, so each push takes a thread for its call. Pushes other than a call's
+# have threads of their own: they go out in the background (messages.py), many at once after a
+# burst of sends to phones without a socket, and in the default pool they would hold up a call's
+# push behind them.
+_OTHER_PUSH_THREADS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="push")
 
 # How long Firebase keeps a push for a phone it can't reach (no signal, switched off).
 # A call's push lasts until 20 s before the relay drops the call's signals (websocket_manager's
@@ -92,6 +99,17 @@ async def _clear_stale_token(recipient_id: str, failed_token: str, column: str =
         logger.exception("Failed to clear stale FCM token for %s", recipient_id[:8])
 
 
+def _send_timed(send, message) -> None:
+    """Hands [message] to Firebase ([send]), in a worker thread, and puts how long Firebase took
+    into /metrics: totals only, no timeline of pushes. Timed in the thread, so a wait for a free
+    thread doesn't count. Refused or failed calls count too."""
+    started = time.monotonic()
+    try:
+        send(message)
+    finally:
+        metrics.record_push(time.monotonic() - started)
+
+
 async def send_push_notification(
     fcm_token: Optional[str] = None,
     recipient_id: Optional[str] = None,
@@ -147,12 +165,12 @@ async def send_push_notification(
                 ),
                 **target,
             )
-        # How long Firebase takes goes into /metrics, as totals: no timeline of pushes.
-        started = time.monotonic()
-        try:
-            await asyncio.to_thread(messaging.send, message)
-        finally:
-            metrics.record_push(time.monotonic() - started)
+        if for_call:
+            await asyncio.to_thread(_send_timed, messaging.send, message)
+        else:
+            await asyncio.get_running_loop().run_in_executor(
+                _OTHER_PUSH_THREADS, _send_timed, messaging.send, message,
+            )
         return True
     except Exception as e:
         error_name = type(e).__name__
