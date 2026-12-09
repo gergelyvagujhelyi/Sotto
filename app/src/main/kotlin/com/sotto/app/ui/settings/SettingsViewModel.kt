@@ -41,6 +41,7 @@ class SettingsViewModel @Inject constructor(
     private val pushTokens: com.sotto.app.domain.repository.PushTokenRepository,
     private val backgroundOffers: com.sotto.app.connection.BackgroundOfferStore,
     private val deliveryLog: com.sotto.app.connection.DeliveryLog,
+    private val receiptManager: com.sotto.app.data.repository.ReceiptManager,
 ) : ViewModel() {
 
     private val _connectionTest = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
@@ -378,6 +379,8 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             settingsMutex.withLock {
                 val current = settingsRepository.getPrivacySettings().first()
+                // Before they are on: no receipt owed from while they were off goes out.
+                if (enabled && !current.readReceipts) receiptManager.receiptsTurningOn()
                 settingsRepository.updatePrivacySettings(
                     current.copy(readReceipts = enabled),
                 )

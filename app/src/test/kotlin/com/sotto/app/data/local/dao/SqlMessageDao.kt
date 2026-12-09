@@ -43,6 +43,7 @@ internal class SqlMessageDao(private val db: ScratchDb, rest: MessageDao = mockk
         db.query(GROUP_RECEIPTS_OWED_SQL, "groupId" to groupId, "since" to since, "limit" to limit)
             .map { OwedGroupReceipt(it[0] as String, it[1] as String, it[2] as String?) }
     override suspend fun receiptsSent(ids: List<String>) { db.run(RECEIPTS_SENT_SQL, "ids" to ids) }
+    override suspend fun dropOwedReceipts() { db.run(DROP_OWED_RECEIPTS_SQL) }
     override suspend fun getUnseenIncomingTexts(conversationId: String, limit: Int) =
         db.query(UNSEEN_INCOMING_TEXTS_SQL, "conversationId" to conversationId, "limit" to limit)
             .map { UnseenText(it[0] as String, it[1] as Long, it[2] as String?, it[3] as String?, it[4] as String?, (it[5] as Long).toInt()) }

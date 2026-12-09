@@ -195,6 +195,22 @@ class ReadReceiptSqlTest {
     }
 
     @Test
+    fun `turning read receipts on sends none for messages read while they were off`() = runTest {
+        chat("c1", unread = 0)
+        received("Läst", "c1")
+        // As the update to database 22 leaves a message 0.7.52 no longer counted, receipts off or on.
+        db.run("UPDATE messages SET state = 'SEEN', receiptOwed = 1 WHERE id = 'c1/Läst'")
+        receiptsOn = false
+
+        receipts.receiptsTurningOn()
+        receiptsOn = true
+        receipts.markConversationRead("c1")
+
+        assertEquals(emptyList<ReceiptRequest>(), sent)
+        assertEquals("SEEN" to false, stateOf("c1", "Läst"))
+    }
+
+    @Test
     fun `a request's messages are seen without a receipt, and so are a blocked contact's`() = runTest {
         chat("c1", unread = 1, approved = false)
         received("Hej", "c1")

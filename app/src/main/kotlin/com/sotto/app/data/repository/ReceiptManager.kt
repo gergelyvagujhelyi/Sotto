@@ -68,6 +68,14 @@ class ReceiptManager @Inject constructor(
      * marked seen without telling anyone. Without receipts (turned off, a request, someone
      * blocked) nothing is owed, and a receipt that was owed is dropped.
      */
+    /**
+     * Read receipts are about to be turned on: drop every receipt still owed, so that none goes
+     * out for a message read while they were off. Reading with receipts off owes nothing and drops
+     * what was owed, but the update to database 22 can't see the setting: it marks messages that
+     * 0.7.52 no longer counted as owing a receipt, whatever the setting was then.
+     */
+    suspend fun receiptsTurningOn() = markMutex.withLock { messageDao.dropOwedReceipts() }
+
     suspend fun markConversationRead(conversationId: String) = markMutex.withLock {
         val conversation = conversationDao.getByIdOnce(conversationId)
         val peerId = conversation?.contactId
