@@ -10,8 +10,10 @@ import org.junit.Test
 /**
  * What a chat's notification lists and counts, by the DAO's own SQL on a real database.
  *
- * A received message stays 'DELIVERED' until its read receipt has gone out, so one that was read
- * without a connection is still 'DELIVERED': "read without a connection" below is such a row.
+ * A received message is 'DELIVERED' until it is read, and 'SEEN' from then on (one read while its
+ * read receipt couldn't go out is 'SEEN' with the receipt owed). One that came as its chat was
+ * being closed wasn't counted, and may not have been marked seen: "not counted" below is such a
+ * row. Up to 0.7.52 a message read without a connection stayed 'DELIVERED' too.
  */
 class UnreadSqlTest {
     private val db = ScratchDb()
@@ -29,6 +31,12 @@ class UnreadSqlTest {
     private fun received(text: String, chat: String, at: Long, state: String = "DELIVERED", from: String = "astrid") = db.insert(
         "messages", "id" to "$chat/$text", "conversationId" to chat, "senderId" to from, "recipientId" to "me",
         "plaintext" to text, "state" to state, "timestamp" to at, "isOutgoing" to 0,
+    )
+
+    /** A received message read while its read receipt couldn't go out: seen, the receipt owed. */
+    private fun readOffline(text: String, chat: String, at: Long) = db.insert(
+        "messages", "id" to "$chat/$text", "conversationId" to chat, "senderId" to "astrid", "recipientId" to "me",
+        "plaintext" to text, "state" to "SEEN", "timestamp" to at, "isOutgoing" to 0, "receiptOwed" to 1,
     )
 
     private fun sent(text: String, chat: String, at: Long, state: String) = db.insert(
@@ -56,19 +64,29 @@ class UnreadSqlTest {
     private fun unreadOf(table: String, id: String) = db.query("SELECT unreadCount FROM $table WHERE id = :id", "id" to id).single().single()
 
     @Test
-    fun `a notification lists what came since the chat was opened, not what was read without a connection`() {
+    fun `a notification lists what came since the chat was opened, not what came while it was open`() {
         chat("c1", unread = 1)
-        received("Ett", "c1", at = 10) // read without a connection
-        received("Två", "c1", at = 20) // read without a connection
+        received("Ett", "c1", at = 10) // not counted
+        received("Två", "c1", at = 20) // not counted
         received("Tre", "c1", at = 30) // came after the chat was closed
         assertEquals(listOf("Tre"), listed("c1"))
         assertEquals(1L, toNotify("c1"))
     }
 
     @Test
+    fun `messages read without a connection are neither listed nor counted, whatever the count`() {
+        // Up to 0.7.52 they weren't marked seen, and a count too high listed and counted them.
+        chat("c1", unread = 2)
+        readOffline("Ett", "c1", at = 10)
+        received("Två", "c1", at = 20)
+        assertEquals(listOf("Två"), listed("c1"))
+        assertEquals(1L, toNotify("c1"))
+    }
+
+    @Test
     fun `the unread ones are the last to arrive, whatever time the relay gave them`() {
         chat("c1", unread = 1)
-        received("Nyare", "c1", at = 30) // read without a connection
+        received("Nyare", "c1", at = 30) // not counted
         received("Fördröjt", "c1", at = 20) // held back: here after it, with an earlier time
         assertEquals(listOf("Fördröjt"), listed("c1"))
     }
@@ -114,7 +132,7 @@ class UnreadSqlTest {
     @Test
     fun `a chat that counts nothing as unread lists nothing`() {
         chat("c1", unread = 0)
-        received("Ett", "c1", at = 10) // read without a connection
+        received("Ett", "c1", at = 10) // not counted
         assertEquals(emptyList<Any?>(), listed("c1"))
         assertEquals(0L, toNotify("c1"))
     }
@@ -132,7 +150,7 @@ class UnreadSqlTest {
     @Test
     fun `a group's notification lists what the group counts as unread, with who wrote it`() {
         group("g1", unread = 2)
-        received("Ett", "g1", at = 10, from = "astrid") // read without a connection
+        received("Ett", "g1", at = 10, from = "astrid") // not counted
         received("Två", "g1", at = 20, from = "bjorn")
         received("Tre", "g1", at = 30, from = "astrid")
         assertEquals(listOf("bjorn: Två", "astrid: Tre"), listedInGroup("g1"))
@@ -159,7 +177,7 @@ class UnreadSqlTest {
     @Test
     fun `a message counts as unread when it is among the last to arrive, as many as its chat counts`() {
         chat("c1", unread = 1)
-        received("Ett", "c1", at = 30) // read without a connection
+        received("Ett", "c1", at = 30) // not counted
         received("Två", "c1", at = 20) // the unread one: the last to arrive, whatever its time
         assertTrue(countsAsUnread("c1", "Två"))
         assertFalse(countsAsUnread("c1", "Ett"))
@@ -172,7 +190,7 @@ class UnreadSqlTest {
     @Test
     fun `in a group it is the group's count that says`() {
         group("g1", unread = 1)
-        received("Ett", "g1", at = 10) // read without a connection
+        received("Ett", "g1", at = 10) // not counted
         received("Två", "g1", at = 20)
         assertTrue(countsAsUnread("g1", "Två"))
         assertFalse(countsAsUnread("g1", "Ett"))
@@ -223,8 +241,8 @@ class UnreadSqlTest {
     @Test
     fun `after the one unread message is unsent, nothing that was read is listed or counted in its place`() = runTest {
         chat("c1", unread = 1)
-        received("Ett", "c1", at = 10) // read without a connection
-        received("Två", "c1", at = 20) // read without a connection
+        received("Ett", "c1", at = 10) // not counted
+        received("Två", "c1", at = 20) // not counted
         received("Tre", "c1", at = 30)
 
         assertTrue(dao.wipeReceivedUnsent("c1", "c1/Tre"))
@@ -238,7 +256,7 @@ class UnreadSqlTest {
     @Test
     fun `an unsent message that was read is emptied, and the count stays`() = runTest {
         chat("c1", unread = 1)
-        received("Läst utan nät", "c1", at = 10) // read without a connection
+        received("Läst utan nät", "c1", at = 10) // not counted
         received("Sedd", "c1", at = 20, state = "SEEN")
         received("Oläst", "c1", at = 30)
 

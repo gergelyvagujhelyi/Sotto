@@ -444,6 +444,39 @@ object DatabaseModule {
         }
     }
 
+    /**
+     * Up to version 21 a received message stayed DELIVERED until its read receipt had gone out, so
+     * one read without a connection wasn't marked seen, and a chat's unread messages were the last
+     * to arrive not marked seen, as many as its unread count (#113). From 22 a message is marked
+     * seen when it is read, and the receipt it still owes is a column of its own. So the others not
+     * marked seen, older than those last ones in their chat or group, were read (or came while
+     * the chat was open): they are marked seen, with their receipt owed, which 21 would have sent
+     * at the next read too (not in a request, nor from someone blocked, who get no receipt). The
+     * counts stay as they were.
+     */
+    internal val MIGRATION_21_22 = object : Migration(21, 22) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `receiptOwed` INTEGER NOT NULL DEFAULT 0")
+            // Each chat's not-seen messages numbered from the last to arrive, once (a window
+            // function: SQLCipher's SQLite has them); those past its unread count were read.
+            db.execSQL(
+                "UPDATE `messages` SET `receiptOwed` = 1 WHERE `rowid` IN (SELECT `seq` FROM (" +
+                    "SELECT `rowid` AS `seq`, `conversationId` AS `chat`, " +
+                    "ROW_NUMBER() OVER (PARTITION BY `conversationId` ORDER BY `rowid` DESC) AS `place` " +
+                    "FROM `messages` WHERE `isOutgoing` = 0 AND `state` = 'DELIVERED') WHERE `place` > " +
+                    "MAX(COALESCE((SELECT `unreadCount` FROM `conversations` WHERE `id` = `chat`), " +
+                    "(SELECT `unreadCount` FROM `groups` WHERE `id` = `chat`), 0), 0))",
+            )
+            db.execSQL("UPDATE `messages` SET `state` = 'SEEN' WHERE `receiptOwed` = 1")
+            // None is owed in a request, nor to someone blocked.
+            db.execSQL(
+                "UPDATE `messages` SET `receiptOwed` = 0 WHERE `receiptOwed` = 1 " +
+                    "AND (`conversationId` IN (SELECT `id` FROM `conversations` WHERE `isApproved` = 0) " +
+                    "OR `senderId` IN (SELECT `userId` FROM `blocked_users`))",
+            )
+        }
+    }
+
     /** The group tables as Room creates them at version 17 (schemas/17.json). */
     internal val GROUP_TABLES_17 = listOf(
         "CREATE TABLE IF NOT EXISTS `groups` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `adminId` TEXT NOT NULL, " +
@@ -504,17 +537,20 @@ object DatabaseModule {
     /**
      * Every schema step, oldest first; a test checks they lead from version 1 to the newest.
      *
-     * The rowid of a row in `messages` is its place in the order of arrival, which says what is
-     * unread (MessageDao.getUnseenIncomingTexts). A step that rebuilds that table has to copy its
-     * rows `ORDER BY rowid`, and nothing may run VACUUM, which renumbers the rows of a table
-     * whose key is a text.
+     * The rowid of a row in `messages` is its place in the order of arrival. A notification lists
+     * a chat's unread messages in that order, and they are the last to arrive that aren't marked
+     * seen, as many as the chat counts (MessageDao.getUnseenIncomingTexts): since version 22 a
+     * message read without a connection is marked seen, so that only tells apart the unread ones
+     * from one that came while the chat was open and wasn't marked seen. A step that rebuilds that
+     * table has to copy its rows `ORDER BY rowid`, and nothing may run VACUUM, which renumbers the
+     * rows of a table whose key is a text.
      */
     internal val MIGRATIONS: Array<Migration>
         get() = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
             MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
             MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17,
-            MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21,
+            MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22,
         )
 
     @Provides

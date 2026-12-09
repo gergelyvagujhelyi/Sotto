@@ -67,6 +67,13 @@ data class MessageEntity(
     val groupMessageId: String? = null,
     /** For a group message received: the relay's id for our copy, which a read receipt names. */
     val relayId: String? = null,
+    /**
+     * A received message that was read ([state] SEEN) and whose read receipt hasn't gone out yet
+     * (no connection, say): ReceiptManager sends it the next time the chat is read. Never set on
+     * our own messages, nor on one not read yet.
+     */
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val receiptOwed: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

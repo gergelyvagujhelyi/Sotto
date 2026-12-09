@@ -7,7 +7,7 @@ import com.sotto.app.data.local.dao.GroupDao
 import com.sotto.app.data.local.dao.MessageDao
 import com.sotto.app.data.local.dao.UnreadCount
 import com.sotto.app.data.local.dao.UnseenGroupText
-import com.sotto.app.data.local.dao.UnseenGroupMessage
+import com.sotto.app.data.local.dao.OwedGroupReceipt
 import com.sotto.app.data.local.entity.ContactEntity
 import com.sotto.app.data.local.entity.ConversationEntity
 import com.sotto.app.data.local.entity.GroupEntity
@@ -185,7 +185,7 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
     override suspend fun wipeUnsent(messageId: String, state: String): Int {
         val row = rows[messageId] ?: return 0
         rows[messageId] = row.copy(
-            state = state, plaintext = "", encryptedBody = ByteArray(0), nonce = ByteArray(0),
+            state = state, receiptOwed = false, plaintext = "", encryptedBody = ByteArray(0), nonce = ByteArray(0),
             replyToId = null, replyQuote = null, replyToOwn = false, myReaction = null, theirReaction = null,
             mediaKind = null, mediaMime = null, mediaKey = null, mediaDurationMs = 0, mediaWidth = 0, mediaHeight = 0,
             mediaName = null, mediaSize = 0, mediaState = null, attachmentId = null, hdKey = null, thumbnail = null,
@@ -206,9 +206,9 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
     override suspend fun getSendingGroupMessages() = rows.values.filter { it.state == "SENDING" && it.groupId != null && it.isOutgoing }
     override suspend fun deleteAllForConversation(conversationId: String) { rows.values.removeAll { it.conversationId == conversationId } }
     override suspend fun markSeen(ids: List<String>) { ids.forEach { id -> rows[id]?.let { rows[id] = it.copy(state = "SEEN") } } }
-    override suspend fun getRecentUnseenGroupMessages(groupId: String, since: Long, limit: Int) =
-        rows.values.filter { it.conversationId == groupId && it.groupId != null && !it.isOutgoing && it.state == "DELIVERED" && it.timestamp >= since }
-            .sortedBy { it.timestamp }.take(limit).map { UnseenGroupMessage(it.id, it.senderId, it.relayId) }
+    override suspend fun getGroupReceiptsOwed(groupId: String, since: Long, limit: Int) =
+        rows.values.filter { it.conversationId == groupId && !it.isOutgoing && it.state == "SEEN" && it.receiptOwed && it.timestamp >= since }
+            .sortedBy { it.timestamp }.take(limit).map { OwedGroupReceipt(it.id, it.senderId, it.relayId) }
     /** The received messages of a chat that aren't marked seen: what the cap after an unsend counts. */
     fun countUnseenIncoming(conversationId: String) =
         rows.values.count { it.conversationId == conversationId && !it.isOutgoing && it.state == "DELIVERED" }
