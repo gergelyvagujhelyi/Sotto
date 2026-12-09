@@ -82,14 +82,16 @@ internal class ScratchDb : AutoCloseable {
     /** Runs a DAO's UPDATE or DELETE with [args] by parameter name: how many rows it changed. */
     fun run(sql: String, vararg args: Pair<String, Any?>): Int = prepared(sql, args.toMap()) { it.executeUpdate() }
 
-    /** As Room does: every `:name` becomes a `?`, bound to the argument of that name. */
+    /** As Room does: every `:name` becomes a `?` bound to the argument of that name, a list one `?` per value. */
     private fun <T> prepared(sql: String, args: Map<String, Any?>, use: (PreparedStatement) -> T): T {
         val bound = mutableListOf<Any?>()
         val positional = PARAMETER.replace(sql) { match ->
             val name = match.groupValues[1]
             require(name in args) { "No argument for :$name" }
-            bound += args[name]
-            "?"
+            when (val value = args[name]) {
+                is Collection<*> -> { bound.addAll(value); value.joinToString(", ") { "?" } }
+                else -> { bound.add(value); "?" }
+            }
         }
         return conn.prepareStatement(positional).use { st ->
             bound.forEachIndexed { i, value -> st.setObject(i + 1, value) }

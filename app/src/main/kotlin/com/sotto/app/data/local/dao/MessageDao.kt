@@ -159,8 +159,9 @@ interface MessageDao {
 
     /**
      * How many unread messages the notification of a conversation or a group speaks of: what the
-     * chat list counts as unread, and no more than there are messages for it (the count can
-     * hold a "wants to connect" line, which is no message).
+     * chat list counts as unread, and no more than there are messages for it (a count left by a
+     * version before 0.7.49 can hold a "Wants to connect" line, which is no message, until a
+     * sweep lowers it).
      */
     @Query(UNREAD_TO_NOTIFY_SQL)
     suspend fun unreadToNotify(id: String): Int
