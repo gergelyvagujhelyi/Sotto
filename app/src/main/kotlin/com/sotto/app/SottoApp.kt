@@ -159,8 +159,10 @@ class SottoApp : Application(), Configuration.Provider {
                 android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_ON).apply {
                     addAction(android.content.Intent.ACTION_USER_PRESENT)
                 },
-                // Only Android's own broadcasts: no other app can send these.
-                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+                // Exported: only Android can send these (protected broadcasts). Not exported, below
+                // Android 13 androidx guards the receiver with Sotto's own permission, which the
+                // system UI that sends USER_PRESENT doesn't hold.
+                androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
             )
         } catch (_: RuntimeException) {
             // Not to be had: the sweeps go on without it, as before.

@@ -77,6 +77,8 @@ class ExpirySweeperTest {
         io.mockk.mockkStatic(android.os.SystemClock::class)
         io.mockk.every { android.os.SystemClock.elapsedRealtime() } answers { monoNow }
         try {
+            // Wall clock: due 100 ms from now. Should the first look come later than that (a slow
+            // machine), it finds it overdue and waits OVERDUE_RETRY_MS (virtual) instead: the same counts.
             val due = System.currentTimeMillis() + 100
             val messageDao = io.mockk.mockk<com.sotto.app.data.local.dao.MessageDao>()
             io.mockk.every { messageDao.observeNextExpiry() } returns kotlinx.coroutines.flow.flowOf(due)

@@ -264,7 +264,7 @@ class ChatNotificationManager @Inject constructor(
             }
         }
 
-        val notificationId = (conversationId?.hashCode() ?: senderId.hashCode()) and Int.MAX_VALUE
+        val notificationId = conversationId?.let(::notificationIdOf) ?: (senderId.hashCode() and Int.MAX_VALUE)
 
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -371,7 +371,7 @@ class ChatNotificationManager @Inject constructor(
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_GROUP_ID, groupId)
         }
-        val notificationId = groupId.hashCode() and Int.MAX_VALUE
+        val notificationId = notificationIdOf(groupId)
         val pendingIntent = PendingIntent.getActivity(
             context, notificationId, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -425,7 +425,7 @@ class ChatNotificationManager @Inject constructor(
         senderName: String,
         isRequest: suspend () -> Boolean = { false },
     ) = turn.take {
-        val id = conversationId.hashCode() and Int.MAX_VALUE
+        val id = notificationIdOf(conversationId)
         val cancelled = cancels[id]
         // Only for a notification that shows: none is made for one that doesn't.
         val reaction = if (showsOrJustPosted(id)) keptReaction(id) else null
@@ -454,7 +454,7 @@ class ChatNotificationManager @Inject constructor(
 
     /** As [refreshAfterUnsend], for a group's notification. [names]: the members' names, by id. */
     suspend fun refreshGroupAfterUnsend(groupId: String, groupTitle: String, names: Map<String, String>) = turn.take {
-        val id = groupId.hashCode() and Int.MAX_VALUE
+        val id = notificationIdOf(groupId)
         val cancelled = cancels[id]
         val reaction = if (showsOrJustPosted(id)) keptReaction(id) else null
         refreshNotification(
@@ -564,7 +564,7 @@ class ChatNotificationManager @Inject constructor(
      * Whether [conversationId]'s message notification is in the shade now, or was posted a moment
      * ago ([justPosted]): Android lists one a little after the call that posts it returns.
      */
-    fun showsOrJustPosted(conversationId: String): Boolean = showsOrJustPosted(conversationId.hashCode() and Int.MAX_VALUE)
+    fun showsOrJustPosted(conversationId: String): Boolean = showsOrJustPosted(notificationIdOf(conversationId))
 
     private fun isShowing(id: Int): Boolean =
         context.getSystemService(NotificationManager::class.java)?.activeNotifications?.any { it.id == id } == true
@@ -751,7 +751,7 @@ class ChatNotificationManager @Inject constructor(
     fun cancelNotification(conversationId: String, contactId: String? = null) {
         val compat = NotificationManagerCompat.from(context)
         val ids = setOfNotNull(
-            conversationId.hashCode() and Int.MAX_VALUE,
+            notificationIdOf(conversationId),
             contactId?.let { (MISSED_CALL_PREFIX + it).hashCode() and Int.MAX_VALUE },
         )
         // As they show now, to know them again in what Android lists after they are cancelled.
