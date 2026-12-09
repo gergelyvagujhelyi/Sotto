@@ -1,13 +1,11 @@
-package com.sotto.app.ui.chat
+package com.sotto.app.ui.text
 
 import com.sotto.app.R
-import com.sotto.app.ui.text.UiText
-import com.sotto.app.ui.text.namedText
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /** The chat's notices name the person ("Bjorn deleted their account"), and say "They" without a name. */
-class NamedNoticeTest {
+class NamedTextTest {
     @Test
     fun `a name goes into the named text`() {
         assertEquals(
