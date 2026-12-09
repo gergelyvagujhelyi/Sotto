@@ -192,9 +192,11 @@ class MessageRepositoryImpl @Inject constructor(
     private suspend fun refreshOutdatedNotifications() {
         val shown = tryOrNull { notificationManager.shownUnreadCounts() } ?: return
         if (shown.isEmpty()) return
-        val outdated = tryOrNull {
-            com.sotto.app.notification.outdatedNotifications(shown, messageDao.chatIds()) { messageDao.unreadToNotify(it) }
-        } ?: return
+        val chatIds = tryOrNull { messageDao.chatIds() } ?: return
+        // A chat whose count can't be read just now is left for the next sweep (none is lower), not the rest.
+        val outdated = com.sotto.app.notification.outdatedNotifications(shown, chatIds) { id ->
+            tryOrNull { messageDao.unreadToNotify(id) } ?: Int.MAX_VALUE
+        }
         // One chat failing doesn't stop the next.
         outdated.forEach { id -> tryOrNull { unreadMessagesGone(id) } }
     }

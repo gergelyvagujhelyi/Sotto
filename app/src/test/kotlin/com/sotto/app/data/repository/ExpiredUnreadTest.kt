@@ -437,4 +437,20 @@ class ExpiredUnreadTest {
 
         coVerify(exactly = 0) { messageDao.chatIds() }
     }
+
+    @Test
+    fun `one chat whose count can't be read doesn't keep the shade check from the next`() = runTest {
+        every { notifications.shownUnreadCounts() } returns mapOf(
+            com.sotto.app.notification.notificationIdOf("broken") to 1,
+            com.sotto.app.notification.notificationIdOf("conv") to 1,
+        )
+        coEvery { messageDao.chatIds() } returns listOf("broken", "conv")
+        coEvery { messageDao.unreadToNotify("broken") } throws IllegalStateException("database is busy")
+        coEvery { messageDao.unreadToNotify("conv") } returns 0
+
+        repo.deleteExpiredMessages()
+
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid", any()) }
+        coVerify(exactly = 1) { notifications.refreshAfterUnsend(any(), any(), any(), any()) }
+    }
 }
