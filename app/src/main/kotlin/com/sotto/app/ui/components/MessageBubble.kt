@@ -120,17 +120,17 @@ fun MessageBubble(
     val failed = isOutgoing && state == MessageState.FAILED && !waitingToSend
     // Most sends are over in a few tenths of a second: until a second has passed since the message
     // was written, the clock's place stays empty, so a quick send goes straight to its tick. A
-    // message waiting to go again (waitingToSend) shows its clock at once, and so does a send that
-    // comes after it was anything else (a retry). Worked out once per send: [writtenAt] can change
-    // while it lasts (an album's photo furthest behind is another one as each goes), and a clock
-    // once shown stays until the send is over.
+    // message waiting to go again (waitingToSend) shows its clock at once, and so does a send right
+    // after a failure (a retry). Worked out as each send starts: an album's next photo, written
+    // after the last one went, gets its own second. While a send lasts, [writtenAt] can change (an
+    // album's photo furthest behind is another one as each goes): a clock once shown stays.
     val sending = isOutgoing && state == MessageState.SENDING
-    var resend by remember { mutableStateOf(false) }
+    var afterFailure by remember { mutableStateOf(false) }
+    LaunchedEffect(state) { afterFailure = state == MessageState.FAILED }
     var clockShows by remember(sending) {
-        mutableStateOf(!sending || resend || clockDue(writtenAt, System.currentTimeMillis()))
+        mutableStateOf(!sending || clockAtOnce(afterFailure, writtenAt, System.currentTimeMillis()))
     }
     LaunchedEffect(sending) {
-        if (!sending) resend = true
         if (sending && !clockShows && writtenAt != null) {
             kotlinx.coroutines.delay(clockWait(writtenAt, System.currentTimeMillis()))
             clockShows = true
@@ -222,6 +222,9 @@ internal const val CLOCK_AFTER_MS = 1_000L
 
 /** Whether a send written at [writtenAt] (ms, this phone's clock) has taken long enough by [now] to show its clock; unknown: yes. */
 internal fun clockDue(writtenAt: Long?, now: Long): Boolean = writtenAt == null || now - writtenAt >= CLOCK_AFTER_MS
+
+/** Whether a send starting now shows its clock at once: right after a failure (a retry), or once a second has passed since [writtenAt]. */
+internal fun clockAtOnce(afterFailure: Boolean, writtenAt: Long?, now: Long): Boolean = afterFailure || clockDue(writtenAt, now)
 
 /** How long a send written at [writtenAt] waits before its clock shows: never more than [CLOCK_AFTER_MS], even if the phone's clock went back. */
 internal fun clockWait(writtenAt: Long, now: Long): Long = (CLOCK_AFTER_MS - (now - writtenAt)).coerceIn(0L, CLOCK_AFTER_MS)
