@@ -18,6 +18,7 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -47,8 +48,11 @@ class ReadReceiptSqlTest {
     /** The receipts the relay took, and whether it can be reached. */
     private val sent = mutableListOf<ReceiptRequest>()
     private var online = true
+    /** While set, a receipt's send waits for it: a slow connection. */
+    private var hold: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     private val api: ApiService = mockk {
-        coEvery { sendReceipt(any()) } answers {
+        coEvery { sendReceipt(any()) } coAnswers {
+            hold?.await()
             if (!online) throw java.io.IOException("No connection")
             sent += firstArg<ReceiptRequest>()
         }
@@ -208,6 +212,32 @@ class ReadReceiptSqlTest {
 
         assertEquals(emptyList<ReceiptRequest>(), sent)
         assertEquals("SEEN" to false, stateOf("c1", "Läst"))
+    }
+
+    @Test
+    fun `a chat read while receipts were off sends nothing, even when it gets its turn after they are on again`() = runTest {
+        chat("a", unread = 0)
+        chat("b", unread = 0)
+        received("Långsam", "a")
+        // A slow send of chat a's receipt, begun while receipts were on, holds the reads' turn.
+        val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+        hold = slow
+        val first = launch { receipts.markConversationRead("a") }
+        testScheduler.advanceUntilIdle()
+
+        receiptsOn = false
+        received("Sven", "b")
+        val second = launch { receipts.markConversationRead("b") }
+        testScheduler.advanceUntilIdle()
+        receipts.receiptsTurningOn()
+        receiptsOn = true
+        hold = null
+        slow.complete(Unit)
+        first.join()
+        second.join()
+
+        assertEquals(listOf(listOf("a/Långsam")), sent.map { it.messageIds })
+        assertEquals("SEEN" to false, stateOf("b", "Sven"))
     }
 
     @Test
