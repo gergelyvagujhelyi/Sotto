@@ -214,27 +214,52 @@ class ReadReceiptSqlTest {
         assertEquals("SEEN" to false, stateOf("c1", "Läst"))
     }
 
-    @Test
-    fun `a chat read while receipts were off sends nothing, even when it gets its turn after they are on again`() = runTest {
+    /**
+     * A slow send of chat a's receipt holds the reads' turn while [during] runs; then receipts are
+     * turned on as Settings does (receiptsTurningOn, then the setting saved) and the send ends.
+     */
+    private fun kotlinx.coroutines.test.TestScope.whileASendIsSlow(during: suspend kotlinx.coroutines.test.TestScope.() -> Unit) {
         chat("a", unread = 0)
-        chat("b", unread = 0)
         received("Långsam", "a")
-        // A slow send of chat a's receipt, begun while receipts were on, holds the reads' turn.
         val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
         hold = slow
-        val first = launch { receipts.markConversationRead("a") }
+        launch { receipts.markConversationRead("a") }
         testScheduler.advanceUntilIdle()
-
-        receiptsOn = false
-        received("Sven", "b")
-        val second = launch { receipts.markConversationRead("b") }
+        launch { during() }
         testScheduler.advanceUntilIdle()
-        receipts.receiptsTurningOn()
-        receiptsOn = true
+        launch {
+            receipts.receiptsTurningOn()
+            receiptsOn = true
+        }
+        testScheduler.advanceUntilIdle()
         hold = null
         slow.complete(Unit)
-        first.join()
-        second.join()
+        testScheduler.advanceUntilIdle()
+    }
+
+    @Test
+    fun `a chat read while receipts were off sends nothing, even when its turn comes as they are turned on again`() = runTest {
+        chat("b", unread = 0)
+        whileASendIsSlow {
+            receiptsOn = false
+            received("Sven", "b")
+            launch { receipts.markConversationRead("b") }
+        }
+
+        assertEquals(listOf(listOf("a/Långsam")), sent.map { it.messageIds })
+        assertEquals("SEEN" to false, stateOf("b", "Sven"))
+    }
+
+    @Test
+    fun `a read asked for with receipts on sends nothing for a message that came while they were off`() = runTest {
+        chat("b", unread = 0)
+        whileASendIsSlow {
+            launch { receipts.markConversationRead("b") }
+            testScheduler.advanceUntilIdle()
+            receiptsOn = false
+            received("Sven", "b")
+            launch { receipts.markConversationRead("b") }
+        }
 
         assertEquals(listOf(listOf("a/Långsam")), sent.map { it.messageIds })
         assertEquals("SEEN" to false, stateOf("b", "Sven"))

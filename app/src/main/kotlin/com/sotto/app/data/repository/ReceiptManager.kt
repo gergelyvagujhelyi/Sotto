@@ -60,21 +60,17 @@ class ReceiptManager @Inject constructor(
     private suspend fun receiptsEnabled(): Boolean =
         settingsRepository.get().getPrivacySettings().first().readReceipts
 
-    /** Receipts were on when the read was asked for ([onWhenAsked]) and still are now. */
-    private suspend fun receiptsOnThroughout(onWhenAsked: Boolean): Boolean = onWhenAsked && receiptsEnabled()
-
     /**
      * Read receipts are about to be turned on: drop every receipt still owed, so that none goes
      * out for a message read while they were off. Reading with receipts off owes nothing and drops
      * what was owed, but the update to database 22 can't see the setting: it marks messages that
-     * 0.7.52 no longer counted as owing a receipt, whatever the setting was then. One statement,
-     * without [markMutex], so nothing here waits for a slow send and the setting is saved right
-     * after. A read asked for while receipts were off owes and sends nothing even if it gets
-     * [markMutex] only once they are on again: each read checks the setting when it is asked for
-     * as well as once it has the lock ([receiptsOnThroughout]). A send begun before receipts were
-     * turned off sends only what was owed while they were on.
+     * 0.7.52 no longer counted as owing a receipt, whatever the setting was then. It takes its turn
+     * on [markMutex], which serves in order: every read asked for before this (receipts still off
+     * for those asked since they were turned off) runs first, while the setting still says off,
+     * and the setting is saved only after this. The cost: turning receipts on waits for a send
+     * under way.
      */
-    suspend fun receiptsTurningOn() = messageDao.dropOwedReceipts()
+    suspend fun receiptsTurningOn() = markMutex.withLock { messageDao.dropOwedReceipts() }
 
     /**
      * The user is looking at [conversationId]: mark its messages seen and tell the sender. A
@@ -84,41 +80,38 @@ class ReceiptManager @Inject constructor(
      * marked seen without telling anyone. Without receipts (turned off, a request, someone
      * blocked) nothing is owed, and a receipt that was owed is dropped.
      */
-    suspend fun markConversationRead(conversationId: String) {
-        val onWhenAsked = receiptsEnabled()
-        markMutex.withLock {
-            val conversation = conversationDao.getByIdOnce(conversationId)
-            val peerId = conversation?.contactId
-            val sendReceipts = conversation != null && conversation.isApproved && peerId != null &&
-                receiptsOnThroughout(onWhenAsked) && !blockedUserDao.isBlocked(peerId)
-            val me = keyManager.getUserId()
+    suspend fun markConversationRead(conversationId: String) = markMutex.withLock {
+        val conversation = conversationDao.getByIdOnce(conversationId)
+        val peerId = conversation?.contactId
+        val sendReceipts = conversation != null && conversation.isApproved && peerId != null &&
+            receiptsEnabled() && !blockedUserDao.isBlocked(peerId)
+        val me = keyManager.getUserId()
 
-            if (!sendReceipts || me == null || peerId == null) {
-                messageDao.markIncomingSeen(conversationId, before = Long.MAX_VALUE)
+        if (!sendReceipts || me == null || peerId == null) {
+            messageDao.markIncomingSeen(conversationId, before = Long.MAX_VALUE)
+            return@withLock
+        }
+        val since = System.currentTimeMillis() - RECEIPT_WINDOW_MS
+        // History from before the window is marked seen without a receipt.
+        messageDao.markIncomingSeen(conversationId, before = since)
+        messageDao.markIncomingReadReceiptOwed(conversationId, since)
+        // The receipts owed, from before too (read without a connection), a receipt per page of them.
+        repeat(MAX_RECEIPTS_PER_READ) {
+            val owed = messageDao.getReceiptsOwed(conversationId, since, MAX_IDS_PER_RECEIPT)
+            if (owed.isEmpty()) return@withLock
+            try {
+                val signature = keyManager.sign(signedPayload(reader = me, sender = peerId, ids = owed))
+                apiService.sendReceipt(
+                    ReceiptRequest(peerId, owed, Base64.encodeToString(signature, Base64.NO_WRAP))
+                )
+            } catch (e: Exception) {
+                // Still owed: the next look at the chat retries.
+                if (BuildConfig.DEBUG) Log.w(TAG, "Sending read receipt failed: ${e.message}")
                 return@withLock
             }
-            val since = System.currentTimeMillis() - RECEIPT_WINDOW_MS
-            // History from before the window is marked seen without a receipt.
-            messageDao.markIncomingSeen(conversationId, before = since)
-            messageDao.markIncomingReadReceiptOwed(conversationId, since)
-            // The receipts owed, from before too (read without a connection), a receipt per page of them.
-            repeat(MAX_RECEIPTS_PER_READ) {
-                val owed = messageDao.getReceiptsOwed(conversationId, since, MAX_IDS_PER_RECEIPT)
-                if (owed.isEmpty()) return@withLock
-                try {
-                    val signature = keyManager.sign(signedPayload(reader = me, sender = peerId, ids = owed))
-                    apiService.sendReceipt(
-                        ReceiptRequest(peerId, owed, Base64.encodeToString(signature, Base64.NO_WRAP))
-                    )
-                } catch (e: Exception) {
-                    // Still owed: the next look at the chat retries.
-                    if (BuildConfig.DEBUG) Log.w(TAG, "Sending read receipt failed: ${e.message}")
-                    return@withLock
-                }
-                // Exactly the messages the receipt covered.
-                messageDao.receiptsSent(owed)
-                if (owed.size < MAX_IDS_PER_RECEIPT) return@withLock
-            }
+            // Exactly the messages the receipt covered.
+            messageDao.receiptsSent(owed)
+            if (owed.size < MAX_IDS_PER_RECEIPT) return@withLock
         }
     }
 
@@ -128,34 +121,31 @@ class ReceiptManager @Inject constructor(
      * receipt never says another read anything). Under the same rules as [markConversationRead]:
      * only with read receipts on, never to someone blocked; a receipt that can't go out stays owed.
      */
-    suspend fun markGroupRead(groupId: String) {
-        val onWhenAsked = receiptsEnabled()
-        markMutex.withLock {
-            val me = keyManager.getUserId()
-            if (me == null || !receiptsOnThroughout(onWhenAsked)) {
-                messageDao.markIncomingSeen(groupId, before = Long.MAX_VALUE)
-                return@withLock
-            }
-            val since = System.currentTimeMillis() - RECEIPT_WINDOW_MS
-            messageDao.markIncomingSeen(groupId, before = since)
-            messageDao.markIncomingReadReceiptOwed(groupId, since)
-            val owed = messageDao.getGroupReceiptsOwed(groupId, since, MAX_GROUP_UNSEEN)
-            // None is owed to someone blocked, nor for a copy without the relay's id (no receipt can name it).
-            val blocked = owed.map { it.senderId }.distinct().filter { blockedUserDao.isBlocked(it) }.toSet()
-            val (sendable, dropped) = owed.partition { it.relayId != null && it.senderId !in blocked }
-            noneOwed(dropped.map { it.id })
-            for ((sender, rows) in sendable.groupBy { it.senderId }) {
-                for (chunk in rows.chunked(MAX_IDS_PER_RECEIPT)) {
-                    val ids = chunk.map { it.relayId!! }
-                    try {
-                        val signature = keyManager.sign(signedPayload(reader = me, sender = sender, ids = ids))
-                        apiService.sendReceipt(ReceiptRequest(sender, ids, Base64.encodeToString(signature, Base64.NO_WRAP)))
-                    } catch (e: Exception) {
-                        if (BuildConfig.DEBUG) Log.w(TAG, "Sending group read receipt failed: ${e.message}")
-                        continue // still owed: the next look retries
-                    }
-                    noneOwed(chunk.map { it.id })
+    suspend fun markGroupRead(groupId: String) = markMutex.withLock {
+        val me = keyManager.getUserId()
+        if (me == null || !receiptsEnabled()) {
+            messageDao.markIncomingSeen(groupId, before = Long.MAX_VALUE)
+            return@withLock
+        }
+        val since = System.currentTimeMillis() - RECEIPT_WINDOW_MS
+        messageDao.markIncomingSeen(groupId, before = since)
+        messageDao.markIncomingReadReceiptOwed(groupId, since)
+        val owed = messageDao.getGroupReceiptsOwed(groupId, since, MAX_GROUP_UNSEEN)
+        // None is owed to someone blocked, nor for a copy without the relay's id (no receipt can name it).
+        val blocked = owed.map { it.senderId }.distinct().filter { blockedUserDao.isBlocked(it) }.toSet()
+        val (sendable, dropped) = owed.partition { it.relayId != null && it.senderId !in blocked }
+        noneOwed(dropped.map { it.id })
+        for ((sender, rows) in sendable.groupBy { it.senderId }) {
+            for (chunk in rows.chunked(MAX_IDS_PER_RECEIPT)) {
+                val ids = chunk.map { it.relayId!! }
+                try {
+                    val signature = keyManager.sign(signedPayload(reader = me, sender = sender, ids = ids))
+                    apiService.sendReceipt(ReceiptRequest(sender, ids, Base64.encodeToString(signature, Base64.NO_WRAP)))
+                } catch (e: Exception) {
+                    if (BuildConfig.DEBUG) Log.w(TAG, "Sending group read receipt failed: ${e.message}")
+                    continue // still owed: the next look retries
                 }
+                noneOwed(chunk.map { it.id })
             }
         }
     }
