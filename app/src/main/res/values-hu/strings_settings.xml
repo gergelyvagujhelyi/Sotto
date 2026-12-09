@@ -82,6 +82,12 @@
     <string name="diag_push_value">%1$s úton, %2$s</string>
     <string name="diag_push_value_lowered">%1$s úton, csökkentett prioritással, %2$s</string>
     <string name="diag_push_lowered_value">Csökkentett prioritással, %1$s</string>
+    <string name="diag_call_not_rung">Utolsó hívás, amely nem csörgött (elmúlt hét)</string>
+    <string name="diag_call_not_rung_behind">A rajta lévő idő ennyivel késett a telefon órájához képest: %1$s, %2$s</string>
+    <string name="diag_call_not_rung_ahead">A rajta lévő idő ennyivel sietett a telefon órájához képest: %1$s, %2$s</string>
+    <string name="diag_call_not_rung_signature">Az aláírása nem volt érvényes, %1$s</string>
+    <string name="diag_call_not_rung_keys">Nem találhatók a hívó kulcsai, %1$s</string>
+    <string name="diag_call_not_rung_error">Nem sikerült ellenőrizni, %1$s</string>
     <string name="diag_late_push_steps">Késve érkezett push lépésenként</string>
     <string name="diag_push_steps">%1$s a Google küldésétől a Sotto kezeléséig · a Sotto folyamata %2$s, a push-szolgáltatása %3$s korábban indult</string>
     <string name="diag_push_steps_total">%1$s a Google küldésétől a Sotto kezeléséig</string>

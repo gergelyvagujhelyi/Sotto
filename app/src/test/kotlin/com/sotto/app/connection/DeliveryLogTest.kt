@@ -92,11 +92,23 @@ class DeliveryLogTest {
     }
 
     @Test
+    fun `the last call that didn't ring is kept with its reason`() {
+        assertEquals(null, log.state().callNotRung)
+        log.callNotRung(CallNotRung.CLOCK, skewMs = 14 * 60_000, now = 5_000)
+        log.callNotRung(CallNotRung.SIGNATURE, now = 6_000)
+        val state = log.state()
+        assertEquals(6_000L, state.callNotRungAt)
+        assertEquals(CallNotRung.SIGNATURE, state.callNotRung)
+        assertEquals(0L, state.callNotRungSkewMs)
+    }
+
+    @Test
     fun `a log that can't be written never gets in the way of a send or a push`() {
         val broken = DeliveryLog(mockk { every { getSharedPreferences(any(), any()) } throws IllegalStateException("no storage") })
         broken.sent(createdAt = 1_000, now = 60_000)
         broken.secondTryAnswered(now = 60_000)
         broken.push(sentAt = 1_000, lowered = true, now = 60_000)
+        broken.callNotRung(CallNotRung.ERROR, now = 60_000)
         assertEquals("Diagnostics still opens", DeliveryLogState(), broken.state())
     }
 
