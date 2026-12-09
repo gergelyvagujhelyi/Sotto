@@ -171,3 +171,19 @@ def test_firebase_is_timed_in_its_thread(monkeypatch):
     lines = dict(line.split(" ", 1) for line in fresh.expose().splitlines() if line.startswith("push_"))
     assert lines["push_requests_total"] == "1"
     assert 0.04 <= float(lines["push_duration_seconds_sum"]) < 1.0
+
+
+def test_firebase_calls_time_out_long_before_firebases_default(monkeypatch):
+    # A hung call would hold a push thread (and the pushes queued behind it) for Firebase's
+    # default 120 s, and the relay's exit at a restart.
+    import firebase_admin
+    from firebase_admin import credentials
+
+    options: list[dict] = []
+    monkeypatch.setattr(push, "_firebase_initialized", False)
+    monkeypatch.setattr(push, "FIREBASE_CREDENTIALS", "/nonexistent.json")
+    monkeypatch.setattr(credentials, "Certificate", lambda path: object())
+    monkeypatch.setattr(firebase_admin, "initialize_app", lambda cred, opts=None: options.append(opts))
+    assert push._init_firebase()
+    assert options == [{"httpTimeout": push.FIREBASE_HTTP_TIMEOUT_SECONDS}]
+    assert push.FIREBASE_HTTP_TIMEOUT_SECONDS <= 10

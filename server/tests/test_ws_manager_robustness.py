@@ -1019,3 +1019,24 @@ async def test_shutdown_waits_for_a_message_push_no_longer_than_its_grace(monkey
     assert cancelled == ["push"]
     # Said in the log, as a count: nothing about whose push it was.
     assert "1 message push(es) still under way at shutdown were cancelled" in caplog.text
+
+
+async def test_shutdown_lets_a_push_spawned_while_it_waits_finish_too():
+    """A send still being answered as the relay shuts down may spawn its push after shutdown
+    began waiting: that one gets the rest of the time too."""
+    mgr = WebSocketManager()
+    finished: list[str] = []
+
+    async def job(name: str, seconds: float, then=None):
+        await asyncio.sleep(seconds)
+        finished.append(name)
+        if then is not None:
+            then()
+
+    def late_push():
+        mgr.spawn(job("late", 0.1), finish_at_shutdown=True)
+
+    mgr.spawn(job("first", 0.1, then=late_push), finish_at_shutdown=True)
+    await asyncio.sleep(0)
+    await mgr.shutdown()
+    assert finished == ["first", "late"]

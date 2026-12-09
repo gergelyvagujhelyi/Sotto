@@ -40,6 +40,10 @@ import app.services.websocket_manager as websocket_manager
 
 router = APIRouter(prefix="/v1/messages", tags=["messages"])
 
+# Message pushes going out in the background at most; past that, a send waits for its push, as
+# every send did before (a flood of sends to phones without a socket is slowed down by it).
+MAX_BACKGROUND_PUSHES = 100
+
 # A socket can take the new-message notification without anybody reading it (Android
 # pauses background apps without a foreground service; their sockets stay open). A
 # message still unfetched after this many seconds gets the push after all.
@@ -202,12 +206,16 @@ async def send_message(
     # seconds slower at times. A relay shutting down lets that push finish first.
     if recipient.fcm_fid or recipient.fcm_token:
         if not ws_delivered:
-            ws_manager.spawn(send_push_notification(
+            push = send_push_notification(
                 fcm_token=recipient.fcm_token,
                 fid=recipient.fcm_fid,
                 recipient_id=request.recipient_id,
                 sender_id=x_user_id,
-            ), finish_at_shutdown=True)
+            )
+            if ws_manager.finishing_count() < MAX_BACKGROUND_PUSHES:
+                ws_manager.spawn(push, finish_at_shutdown=True)
+            else:
+                await push
         else:
             ws_manager.spawn(_push_if_unfetched(
                 db.bind, message_id, request.recipient_id, x_user_id,

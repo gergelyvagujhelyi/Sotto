@@ -120,6 +120,10 @@ class WebSocketManager:
         # The jobs among them that shutdown lets finish first (SHUTDOWN_FINISH_SECONDS).
         self._finishing: set[asyncio.Task] = set()
 
+    def finishing_count(self) -> int:
+        """How many jobs spawned with finish_at_shutdown are still running (message pushes)."""
+        return len(self._finishing)
+
     def spawn(self, job: Awaitable[None], *, finish_at_shutdown: bool = False) -> None:
         """Run a background job, keeping a reference until it ends; cancelled on shutdown,
         after up to SHUTDOWN_FINISH_SECONDS for one spawned with [finish_at_shutdown]."""
@@ -323,8 +327,13 @@ class WebSocketManager:
             self._connections.clear()
 
         async def finish() -> None:
-            if self._finishing:
-                await asyncio.wait(list(self._finishing), timeout=SHUTDOWN_FINISH_SECONDS)
+            # Again until none is left: a send still being answered may spawn its push meanwhile.
+            deadline = time.monotonic() + SHUTDOWN_FINISH_SECONDS
+            while self._finishing:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                await asyncio.wait(list(self._finishing), timeout=left)
 
         # The pushes get their time while the sockets close, not after.
         await asyncio.gather(

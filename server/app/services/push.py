@@ -50,6 +50,10 @@ MESSAGE_PUSH_TTL = timedelta(days=28)
 CALL_PUSH = "call"
 
 _firebase_initialized = False
+# How long a call to Firebase may take before it fails (Firebase's own default is 120 s). They
+# take a few tenths of a second; one that hangs would hold a thread that long, keep the pushes
+# queued behind it waiting, and hold up the relay's exit at a restart.
+FIREBASE_HTTP_TIMEOUT_SECONDS = 10
 
 
 def _init_firebase() -> bool:
@@ -65,7 +69,7 @@ def _init_firebase() -> bool:
         from firebase_admin import credentials
 
         cred = credentials.Certificate(FIREBASE_CREDENTIALS)
-        firebase_admin.initialize_app(cred)
+        firebase_admin.initialize_app(cred, {"httpTimeout": FIREBASE_HTTP_TIMEOUT_SECONDS})
         _firebase_initialized = True
         logger.info("Firebase Admin SDK initialized")
         return True
