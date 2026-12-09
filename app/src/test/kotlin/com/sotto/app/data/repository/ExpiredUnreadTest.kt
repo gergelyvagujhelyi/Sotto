@@ -310,13 +310,48 @@ class ExpiredUnreadTest {
     }
 
     @Test
-    fun `a job stopped while counts are put right stops there`() = runTest {
-        coEvery { conversationDao.lowerCountsLeftTooHigh() } throws kotlinx.coroutines.CancellationException("stopped")
+    fun `a job stopped during the sweep's delete doesn't go on to put counts right`() = runTest {
+        val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
+            coEvery { messageDao.sweepExpired(any()) } coAnswers {
+                this@launch.cancel()
+                Swept(deleted = 0, lostUnread = emptyList())
+            }
+            repo.deleteExpiredMessages()
+        }
+        sweep.join()
 
-        val result = runCatching { repo.deleteExpiredMessages() }
-
-        assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        coVerify(exactly = 0) { conversationDao.lowerCountsLeftTooHigh() }
         coVerify(exactly = 0) { groupRepo.prune() }
+    }
+
+    @Test
+    fun `a job stopped once counts are lowered still brings their notifications up to date`() = runTest {
+        // The lowered counts are right now: the next sweep wouldn't name these chats again.
+        coEvery { conversationDao.getByIdOnce("conv") } coAnswers { yield(); conv }
+        coEvery { contactDao.getByUserId("peer") } coAnswers { yield(); astrid }
+        val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
+            coEvery { conversationDao.lowerCountsLeftTooHigh() } coAnswers {
+                this@launch.cancel()
+                listOf("conv")
+            }
+            repo.deleteExpiredMessages()
+        }
+        sweep.join()
+
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+    }
+
+    @Test
+    fun `a request whose count is put right keeps its notification`() = runTest {
+        // A request from before 0.7.49 counted its "Wants to connect". Its notification says that,
+        // which is no stored message: rebuilt, it would go before the request is answered.
+        coEvery { conversationDao.getByIdOnce("req") } returns conv.copy(id = "req", isApproved = false)
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } returns listOf("req")
+
+        repo.deleteExpiredMessages()
+
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { notifications.cancelNotification(any(), any()) }
     }
 
     @Test

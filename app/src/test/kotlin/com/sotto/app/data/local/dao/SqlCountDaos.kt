@@ -2,7 +2,10 @@ package com.sotto.app.data.local.dao
 
 import io.mockk.mockk
 
-/** [ConversationDao]'s count corrections on a [ScratchDb]: the DAO's own SQL, and its own transaction. */
+/**
+ * [ConversationDao]'s count corrections on a [ScratchDb]: the DAO's own SQL, and the DAO's own steps.
+ * The transaction around them is Room's, which doesn't run here.
+ */
 internal class SqlConversationDao(private val db: ScratchDb, rest: ConversationDao = mockk()) : ConversationDao by rest {
     override suspend fun chatsCountingTooMany() = db.query(CHATS_COUNTING_TOO_MANY_SQL).map { it[0] as String }
     override suspend fun capUnreadToUnseenIn(ids: List<String>) { db.run(CAP_UNREAD_TO_UNSEEN_IN_SQL, "ids" to ids) }

@@ -1606,8 +1606,17 @@ class GroupRepositoryImpl @Inject constructor(
     suspend fun prune() {
         groupDao.clearPreviewsWithoutMessage()
         // No group counts more unread than there are messages for it, and the notification of one
-        // whose count went down no longer gives the old number.
-        groupDao.lowerCountsLeftTooHigh().forEach { unreadMessagesGone(it) }
+        // whose count went down no longer gives the old number. Not stopped between the two (the
+        // counts are right afterwards, and wouldn't be found again); a failure here doesn't keep
+        // the rest of the pruning from being done.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val lowered = try {
+                groupDao.lowerCountsLeftTooHigh()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            lowered.forEach { unreadMessagesGone(it) }
+        }
         groupDao.pruneOrphanCopies()
         groupDao.pruneOrphanReactions()
         groupDao.pruneHeld(env.now() - HELD_KEEP_MS)

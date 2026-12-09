@@ -144,13 +144,36 @@ class MessageRepositoryImpl @Inject constructor(
             sweepWhole { messageDao.sweepExpired(now) },
             if (retentionDays > 0) sweepWhole { messageDao.sweepOlderThan(now - retentionDays * DAY_MS) } else null,
         ).firstOrNull()
-        // No chat counts more unread than there are messages for it (a group's: in prune), and the
-        // notification of one whose count went down no longer gives the old number.
-        tryOrNull { conversationDao.lowerCountsLeftTooHigh() }?.forEach { chat -> tryOrNull { unreadMessagesGone(chat) } }
+        correctCounts()
         tryOrNull { groups.get().prune() }
         sweepMedia()
         // Passed on once the rest is done: a background job that asked tries again.
         failed?.let { throw it }
+    }
+
+    /**
+     * No chat counts more unread than there are messages for it (a group's: in prune), and the
+     * notification of one whose count went down no longer gives the old number. Not to be
+     * stopped between the two: the counts are right afterwards, and the next sweep wouldn't name
+     * these chats again. A job told to stop before it goes no further.
+     */
+    private suspend fun correctCounts() {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val lowered = tryOrNull { conversationDao.lowerCountsLeftTooHigh() } ?: return@withContext
+            lowered.forEach { id -> tryOrNull { countLowered(id) } }
+        }
+    }
+
+    /**
+     * The count of the chat [id] was found too high and lowered: its notification is brought up to
+     * date. Not a request's: it says "Wants to connect", which is no stored message, and rebuilt
+     * it would go before the request is answered (a request from before 0.7.49 counted that line).
+     */
+    private suspend fun countLowered(id: String) {
+        val chat = conversationDao.getByIdOnce(id) ?: return
+        if (!chat.isApproved) return
+        unreadMessagesGone(id)
     }
 
     /** [block]'s result, or null when it fails. A stopped job stops here: its cancellation is passed on. */
