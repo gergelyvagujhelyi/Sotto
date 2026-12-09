@@ -20,8 +20,7 @@ internal suspend fun wipeUnsent(messageDao: MessageDao, mediaStore: MediaStore, 
 /**
  * As [wipeUnsent], for a message that was received: it is UNSENT from now on, and its chat or
  * group counts one unread message fewer if it was one of those it counts, in the same step
- * ([MessageDao.wipeReceivedUnsent]). Returns whether it was, which is also whether the chat's
- * notification lists it.
+ * ([MessageDao.wipeReceivedUnsent]). Returns whether it was.
  */
 internal suspend fun wipeReceivedUnsent(messageDao: MessageDao, mediaStore: MediaStore, row: MessageEntity): Boolean {
     val countedUnread = messageDao.wipeReceivedUnsent(row.conversationId, row.id)

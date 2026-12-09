@@ -149,7 +149,7 @@ interface MessageDao {
      * group [chatId] counts one unread message fewer if it was one of those it counts
      * ([countsAsUnread]). One step of the database: with the asking and the counting apart, a
      * message that disappeared in between (its time ran out) came off the count twice.
-     * Returns whether it was counted, which is also whether the chat's notification lists it.
+     * Returns whether it was counted.
      */
     @Transaction
     suspend fun wipeReceivedUnsent(chatId: String, messageId: String): Boolean {
