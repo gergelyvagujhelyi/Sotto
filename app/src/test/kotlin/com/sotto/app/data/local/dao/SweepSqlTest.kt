@@ -198,22 +198,77 @@ class SweepSqlTest {
         assertEquals(5L, unreadOf("groups", "g1"))
     }
 
+    /** The receive path counting a message it has stored: [UPDATE_PREVIEW_SQL] (or a group's) with one more unread. */
+    private fun counted(table: String, id: String, text: String) = if (table == "groups") {
+        db.run(UPDATE_GROUP_PREVIEW_SQL, "id" to id, "preview" to text, "timestamp" to 10, "unreadDelta" to 1)
+    } else {
+        db.run(UPDATE_PREVIEW_SQL, "conversationId" to id, "preview" to text, "timestamp" to 10, "unreadDelta" to 1)
+    }
+
     @Test
-    fun `a message stored as another one's time runs out leaves a count that the next sweep puts right`() = runTest {
+    fun `a message stored as another one's time runs out is counted once`() = runTest {
         chat("c1", unread = 1)
         received("Borta", "c1", expiresAt = 100) // the unread one, its time up
         received("Ny", "c1", expiresAt = 900) // just stored; the receive path counts it a moment later
 
-        // A sweep in between takes "Ny" for the chat's one unread message, and "Borta" goes uncounted
-        // (#115, as it stands: the chat isn't named here, and the correction below names it).
+        // A sweep in between takes "Ny" for the chat's one unread message, and "Borta" goes
+        // without the count going down (#115).
         assertEquals(Swept(deleted = 1, lostUnread = emptyList()), dao.sweepExpired(now = 500))
-        db.run("UPDATE conversations SET unreadCount = unreadCount + 1 WHERE id = :id", "id" to "c1")
-        assertEquals(2L, unreadOf("conversations", "c1"))
+        counted("conversations", "c1", "Ny")
 
-        // What every sweep does now: and the chat is named, for its notification.
-        assertEquals(listOf("c1"), chats.lowerCountsLeftTooHigh())
-
+        // One unread message: "Ny". The count no longer goes to two until the next sweep.
         assertEquals(1L, unreadOf("conversations", "c1"))
+        assertEquals(emptyList<String>(), chats.lowerCountsLeftTooHigh())
+    }
+
+    @Test
+    fun `a group's message stored as another one's time runs out is counted once`() = runTest {
+        group("g1", unread = 1)
+        received("Borta", "g1", expiresAt = 100)
+        received("Ny", "g1", expiresAt = 900)
+
+        assertEquals(Swept(deleted = 1, lostUnread = emptyList()), dao.sweepExpired(now = 500))
+        counted("groups", "g1", "Ny")
+
+        assertEquals(1L, unreadOf("groups", "g1"))
+        assertEquals(emptyList<String>(), groups.lowerCountsLeftTooHigh())
+    }
+
+    @Test
+    fun `a message stored and taken by the history limit before it was counted isn't counted`() = runTest {
+        // Held on the relay for longer than the history limit keeps messages: gone at the next sweep.
+        chat("c1", unread = 0)
+        received("Gammalt", "c1", at = 10)
+
+        assertEquals(Swept(deleted = 1, lostUnread = emptyList()), dao.sweepOlderThan(beforeTimestamp = 500))
+        counted("conversations", "c1", "Gammalt")
+
+        assertEquals(0L, unreadOf("conversations", "c1"))
+    }
+
+    @Test
+    fun `a message is counted as before when nothing went in between`() = runTest {
+        // Read without a connection: not marked seen, and not counted.
+        chat("c1", unread = 0)
+        received("Läst", "c1")
+        received("Ny", "c1")
+        counted("conversations", "c1", "Ny")
+        assertEquals(1L, unreadOf("conversations", "c1"))
+
+        // A count left too high isn't lowered here: that is the sweep's to do, with the notification.
+        chat("c2", unread = 3)
+        received("Ett", "c2")
+        counted("conversations", "c2", "Ett")
+        assertEquals(3L, unreadOf("conversations", "c2"))
+    }
+
+    @Test
+    fun `a line that counts nothing leaves the count as it is`() = runTest {
+        chat("c1", unread = 2)
+        received("Ett", "c1")
+        db.run(UPDATE_PREVIEW_SQL, "conversationId" to "c1", "preview" to "Mitt", "timestamp" to 20, "unreadDelta" to 0)
+        assertEquals(2L, unreadOf("conversations", "c1"))
+        assertEquals(listOf("Mitt", 20L), db.query("SELECT lastMessagePreview, lastMessageTimestamp FROM conversations WHERE id = 'c1'").single())
     }
 
     @Test

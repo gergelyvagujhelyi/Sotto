@@ -21,6 +21,20 @@ internal const val CAP_UNREAD_TO_UNSEEN_IN_SQL =
     "UPDATE conversations SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
         "WHERE messages.conversationId = conversations.id AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id IN (:ids)"
 
+/**
+ * [ConversationDao.updatePreview]; in a constant for SweepSqlTest. A message counted is one more
+ * unread, but never more than the received messages not marked seen: a message is stored a few
+ * steps before it is counted, and a sweep in between can take it for one the chat counts already
+ * and delete that one without lowering the count (#115). A count that is higher already isn't
+ * lowered here: that is the sweep's to do ([ConversationDao.lowerCountsLeftTooHigh]), with the
+ * chat's notification.
+ */
+internal const val UPDATE_PREVIEW_SQL =
+    "UPDATE conversations SET lastMessagePreview = :preview, lastMessageTimestamp = :timestamp, " +
+        "unreadCount = CASE WHEN :unreadDelta > 0 THEN MAX(unreadCount, MIN(unreadCount + :unreadDelta, (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED'))) " +
+        "ELSE unreadCount + :unreadDelta END WHERE id = :conversationId"
+
 @Dao
 interface ConversationDao {
 
@@ -61,10 +75,7 @@ interface ConversationDao {
      * Update only the preview columns. Rewriting the whole row (read, copy, REPLACE)
      * dropped flags it didn't copy and undid changes made in between (approve, reset).
      */
-    @Query(
-        "UPDATE conversations SET lastMessagePreview = :preview, lastMessageTimestamp = :timestamp, " +
-            "unreadCount = unreadCount + :unreadDelta WHERE id = :conversationId"
-    )
+    @Query(UPDATE_PREVIEW_SQL)
     suspend fun updatePreview(conversationId: String, preview: String, timestamp: Long, unreadDelta: Int)
 
     @Query("UPDATE conversations SET isApproved = 1 WHERE id = :conversationId")
@@ -94,7 +105,8 @@ interface ConversationDao {
      * notifications still give the old number. Only a received message that isn't marked seen is
      * ever counted (a request's "Wants to connect" isn't, since 0.7.49), so a higher count is one
      * left behind: by a version before 0.7.49, which kept an unread message that disappeared in
-     * the count until the chat was opened, or by a message stored as another one's time ran out.
+     * the count until the chat was opened, or, before [UPDATE_PREVIEW_SQL] stopped it, by a message
+     * stored as another one's time ran out.
      * It never raises a count, and touches no row that is right.
      */
     @androidx.room.Transaction

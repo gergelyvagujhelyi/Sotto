@@ -103,6 +103,12 @@ interface MessageRepository {
     suspend fun failInterruptedSends()
     /** Clear the active conversation only if it is still [conversationId]. */
     fun clearActiveConversation(conversationId: String)
+    /**
+     * The chat [conversationId] was opened ([setActiveConversation]): nothing in it is unread any
+     * more. Done only while it is still the open chat, and never between a received message's
+     * "is its chat open?" and its count. Returns whether it was done.
+     */
+    suspend fun clearUnreadIfOpen(conversationId: String): Boolean
     /** Delete messages whose disappearing-message timer ran out. */
     suspend fun deleteExpiredMessages()
 }

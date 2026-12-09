@@ -122,6 +122,22 @@ class MessageRepositoryImpl @Inject constructor(
         if (activeConversationId == conversationId) activeConversationId = null
     }
 
+    /**
+     * Held while a received message's chat is asked "is it open?" and the message counted, and
+     * while an opened chat's count is cleared ([clearUnreadIfOpen]): neither falls between the
+     * other's two steps (#119). Only these steps, which are quick: never a wait on the network.
+     */
+    private val openChatCount = kotlinx.coroutines.sync.Mutex()
+
+    override suspend fun clearUnreadIfOpen(conversationId: String): Boolean = openChatCount.withLock {
+        // Closed again before this ran (a message was being counted): a message counted since was
+        // counted for a closed chat, and stays. What it counted before stays too, until the chat
+        // is opened again.
+        if (conversationId != activeConversationId) return@withLock false
+        conversationDao.clearUnread(conversationId)
+        true
+    }
+
     /** Expiry for a new user message under the disappearing-messages setting, or null if off. */
     private suspend fun disappearingExpiry(): Long? {
         val duration = try {
@@ -1695,14 +1711,18 @@ class MessageRepositoryImpl @Inject constructor(
         }
         val shownText = messageDao.previewOf(entity, context)
 
-        val isActive = conversationId == activeConversationId
-        updateConversationPreview(
-            conversationId,
-            dto.senderId,
-            shownText,
-            dto.timestamp,
-            incrementUnread = !isActive,
-        )
+        // Asked and counted in one step against the chat being opened ([clearUnreadIfOpen]).
+        val isActive = openChatCount.withLock {
+            val open = conversationId == activeConversationId
+            updateConversationPreview(
+                conversationId,
+                dto.senderId,
+                shownText,
+                dto.timestamp,
+                incrementUnread = !open,
+            )
+            open
+        }
 
         // Show notification for messages outside the active conversation
         if (!isActive) {
