@@ -405,11 +405,13 @@ private fun OnboardingPage(
     secondaryText: String? = null,
     onSecondary: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit = {},
-) {
+) = BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) {
+    // On a phone on its side the picture pushed the step's field (the invite link) below
+    // the fold. Judged from the page's height without the keyboard, so typing changes nothing.
+    val showHero = maxHeight >= HERO_MIN_HEIGHT
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .systemBarsPadding()
             // Keeps the buttons above the keyboard on the name step.
             .imePadding()
             .padding(horizontal = 24.dp),
@@ -427,8 +429,10 @@ private fun OnboardingPage(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                hero()
-                Spacer(Modifier.height(32.dp))
+                if (showHero) {
+                    hero()
+                    Spacer(Modifier.height(32.dp))
+                }
                 title()
                 if (subtitle != null) {
                     Spacer(Modifier.height(12.dp))
@@ -463,6 +467,9 @@ private fun OnboardingPage(
         Spacer(Modifier.height(8.dp))
     }
 }
+
+/** A page shorter than this (between the system bars) leaves out the steps' picture. */
+private val HERO_MIN_HEIGHT = 480.dp
 
 @Composable
 private fun StepIndicator(step: Int, total: Int, modifier: Modifier = Modifier) {
