@@ -51,7 +51,7 @@
     <string name="chat_account_deleted">Account deleted</string>
     <string name="chat_reestablishing">Accepting the new keys…</string>
     <string name="chat_keys_rotated">Their keys changed</string>
-    <string name="chat_keys_rotated_named">%1$s\'s keys changed</string>
+    <string name="chat_keys_rotated_named">%1$s has new keys</string>
     <string name="chat_keys_rotated_body">Tap to accept the new keys and go on writing.</string>
     <string name="chat_blocked_title">You blocked this contact</string>
     <string name="chat_blocked_body">Their messages and calls are not delivered.</string>
@@ -234,7 +234,7 @@
     <string name="chat_error_peer_deleted">They deleted their account.</string>
     <string name="chat_error_peer_deleted_named">%1$s deleted their account.</string>
     <string name="chat_error_keys_rotated">Their keys changed. Tap the banner above to go on writing.</string>
-    <string name="chat_error_keys_rotated_named">%1$s\'s keys changed. Tap the banner above to go on writing.</string>
+    <string name="chat_error_keys_rotated_named">%1$s has new keys. Tap the banner above to go on writing.</string>
     <string name="chat_error_accept_before_reply">Accept this message request before replying.</string>
     <string name="chat_error_accept_before_react">Accept this message request before reacting.</string>
     <string name="chat_error_media_before_accept">You can send voice messages, photos and files once they\'ve accepted your request.</string>
