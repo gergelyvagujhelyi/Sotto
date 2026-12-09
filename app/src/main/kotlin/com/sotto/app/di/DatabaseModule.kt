@@ -451,7 +451,8 @@ object DatabaseModule {
      * seen when it is read, and the receipt it still owes is a column of its own. So the others not
      * marked seen, older than those last ones in their chat or group, were read (or came while
      * the chat was open): they are marked seen, with their receipt owed, which 21 would have sent
-     * at the next read too (not in a request, which gets no receipt). The counts stay as they were.
+     * at the next read too (not in a request, nor from someone blocked, who get no receipt). The
+     * counts stay as they were.
      */
     internal val MIGRATION_21_22 = object : Migration(21, 22) {
         override fun migrate(db: SupportSQLiteDatabase) {
@@ -467,9 +468,11 @@ object DatabaseModule {
                     "(SELECT `unreadCount` FROM `groups` WHERE `id` = `chat`), 0), 0))",
             )
             db.execSQL("UPDATE `messages` SET `state` = 'SEEN' WHERE `receiptOwed` = 1")
+            // None is owed in a request, nor to someone blocked.
             db.execSQL(
                 "UPDATE `messages` SET `receiptOwed` = 0 WHERE `receiptOwed` = 1 " +
-                    "AND `conversationId` IN (SELECT `id` FROM `conversations` WHERE `isApproved` = 0)",
+                    "AND (`conversationId` IN (SELECT `id` FROM `conversations` WHERE `isApproved` = 0) " +
+                    "OR `senderId` IN (SELECT `userId` FROM `blocked_users`))",
             )
         }
     }

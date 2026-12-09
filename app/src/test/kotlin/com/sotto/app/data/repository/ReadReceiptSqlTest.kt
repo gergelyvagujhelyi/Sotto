@@ -138,6 +138,21 @@ class ReadReceiptSqlTest {
     }
 
     @Test
+    fun `a message read without a connection and then unsent owes no receipt`() = runTest {
+        chat("c1", unread = 0)
+        received("Ångrat", "c1")
+        online = false
+        receipts.markConversationRead("c1")
+
+        messageDao.wipeReceivedUnsent("c1", "c1/Ångrat")
+        online = true
+        receipts.markConversationRead("c1")
+
+        assertEquals("UNSENT" to false, stateOf("c1", "Ångrat"))
+        assertEquals(emptyList<ReceiptRequest>(), sent)
+    }
+
+    @Test
     fun `a chat read with a connection sends its receipt at once, and leaves the user's own messages alone`() = runTest {
         chat("c1", unread = 0)
         received("Hej", "c1")

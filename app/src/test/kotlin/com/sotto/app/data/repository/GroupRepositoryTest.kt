@@ -1351,6 +1351,12 @@ class GroupRepositoryTest {
         assertThrows { astrid.repo.invite(id, listOf("dagny")) }
     }
 
+    /** What ReceiptManager (a mock here) does when [phone] reads [text] while no receipt can go out: seen, its receipt owed. */
+    private fun readWithoutConnection(phone: Phone, id: String, text: String) {
+        val row = phone.messageDao.messagesIn(id).single { it.plaintext == text }
+        phone.messageDao.rows[row.id] = row.copy(state = MessageState.SEEN.name, receiptOwed = true)
+    }
+
     // ── Opening a group as a message comes (#119) ─────────────────────────
 
     /**
@@ -1358,12 +1364,6 @@ class GroupRepositoryTest {
      * group is marked open, and its clear asks for its turn before this returns. In [scope], the
      * screen's: the clear may have to wait.
      */
-    /** What ReceiptManager (a mock here) does when [phone] reads [text] while no receipt can go out: seen, its receipt owed. */
-    private fun readWithoutConnection(phone: Phone, id: String, text: String) {
-        val row = phone.messageDao.messagesIn(id).single { it.plaintext == text }
-        phone.messageDao.rows[row.id] = row.copy(state = MessageState.SEEN.name, receiptOwed = true)
-    }
-
     private fun kotlinx.coroutines.CoroutineScope.open(phone: Phone, id: String): kotlinx.coroutines.Job {
         phone.repo.setActiveGroup(id)
         return launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { phone.repo.markRead(id) }

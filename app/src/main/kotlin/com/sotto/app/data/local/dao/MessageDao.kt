@@ -66,7 +66,7 @@ internal const val LOWER_UNREAD_SQL = "UPDATE conversations SET unreadCount = MA
 internal const val LOWER_GROUP_UNREAD_SQL = "UPDATE groups SET unreadCount = MAX(unreadCount - :by, 0) WHERE id = :id"
 
 internal const val WIPE_UNSENT_SQL =
-    "UPDATE messages SET state = :state, plaintext = '', encryptedBody = X'', nonce = X'', " +
+    "UPDATE messages SET state = :state, receiptOwed = 0, plaintext = '', encryptedBody = X'', nonce = X'', " +
         "replyToId = NULL, replyQuote = NULL, replyToOwn = 0, myReaction = NULL, theirReaction = NULL, " +
         "mediaKind = NULL, mediaMime = NULL, mediaKey = NULL, mediaDurationMs = 0, mediaWidth = 0, mediaHeight = 0, " +
         "mediaName = NULL, mediaSize = 0, mediaState = NULL, attachmentId = NULL, hdKey = NULL, thumbnail = NULL " +
@@ -130,7 +130,7 @@ internal const val RECEIPTS_OWED_SQL =
         "AND state = 'SEEN' AND receiptOwed = 1 AND timestamp >= :since ORDER BY timestamp DESC LIMIT :limit"
 
 internal const val GROUP_RECEIPTS_OWED_SQL =
-    "SELECT id, senderId, relayId FROM messages WHERE conversationId = :groupId AND groupId IS NOT NULL " +
+    "SELECT id, senderId, relayId FROM messages WHERE conversationId = :groupId " +
         "AND isOutgoing = 0 AND state = 'SEEN' AND receiptOwed = 1 AND timestamp >= :since ORDER BY timestamp ASC LIMIT :limit"
 
 internal const val RECEIPTS_SENT_SQL = "UPDATE messages SET receiptOwed = 0 WHERE id IN (:ids)"

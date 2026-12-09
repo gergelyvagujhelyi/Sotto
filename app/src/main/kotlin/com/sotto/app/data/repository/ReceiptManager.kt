@@ -130,22 +130,21 @@ class ReceiptManager @Inject constructor(
         }
         sendMutex.withLock {
             val owed = messageDao.getGroupReceiptsOwed(groupId, since, MAX_GROUP_UNSEEN)
-            for ((sender, rows) in owed.groupBy { it.senderId }) {
-                val (withIds, withoutIds) = rows.partition { it.relayId != null }
-                if (blockedUserDao.isBlocked(sender)) {
-                    noneOwed(rows.map { it.id })
-                    continue
-                }
-                // No receipt can name a copy without the relay's id: nothing to owe for it.
-                noneOwed(withoutIds.map { it.id })
-                for (chunk in withIds.chunked(MAX_IDS_PER_RECEIPT)) {
+            // None is owed to someone blocked, nor for a copy without the relay's id (no receipt can name it).
+            val blocked = owed.map { it.senderId }.distinct().filter { blockedUserDao.isBlocked(it) }.toSet()
+            val (sendable, dropped) = owed.partition { it.relayId != null && it.senderId !in blocked }
+            noneOwed(dropped.map { it.id })
+            for ((sender, rows) in sendable.groupBy { it.senderId }) {
+                for (chunk in rows.chunked(MAX_IDS_PER_RECEIPT)) {
                     val ids = chunk.map { it.relayId!! }
                     try {
                         val signature = keyManager.sign(signedPayload(reader = me, sender = sender, ids = ids))
                         apiService.sendReceipt(ReceiptRequest(sender, ids, Base64.encodeToString(signature, Base64.NO_WRAP)))
                     } catch (e: Exception) {
+                        // Still owed: the next look retries. No further try now, which would only
+                        // keep the other chats' receipts waiting.
                         if (BuildConfig.DEBUG) Log.w(TAG, "Sending group read receipt failed: ${e.message}")
-                        continue // still owed: the next look retries
+                        return
                     }
                     noneOwed(chunk.map { it.id })
                 }

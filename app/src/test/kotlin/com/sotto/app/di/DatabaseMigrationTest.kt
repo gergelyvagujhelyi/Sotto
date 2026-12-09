@@ -263,6 +263,14 @@ class DatabaseMigrationTest {
             chat("ny", unread = 1, approved = 0)
             message("ny", "Gammalt", "DELIVERED", at = 50)
             message("ny", "Nytt", "DELIVERED", at = 60)
+            // Someone blocked: what was read owes no receipt either.
+            chat("blockerad", unread = 0)
+            st.execute("INSERT INTO blocked_users (userId, displayName, blockedAt) VALUES ('bertil', 'Bertil', 1)")
+            st.execute(
+                "INSERT INTO messages (id, conversationId, senderId, recipientId, encryptedBody, nonce, plaintext, state, timestamp, " +
+                    "expiresAt, isOutgoing, replyToOwn, mediaDurationMs, mediaWidth, mediaHeight, mediaSize) " +
+                    "VALUES ('blockerad/Läst', 'blockerad', 'bertil', 'me', x'', x'', 'Läst', 'DELIVERED', 65, NULL, 0, 0, 0, 0, 0, 0)",
+            )
             // A group, by its own count.
             st.execute(
                 "INSERT INTO groups (id, title, adminId, epoch, timerMs, status, roster, frozen, unreadCount, createdAt) " +
@@ -290,6 +298,7 @@ class DatabaseMigrationTest {
                 "c2/Hej" to ("DELIVERED" to 0),
                 "ny/Gammalt" to ("SEEN" to 0),
                 "ny/Nytt" to ("DELIVERED" to 0),
+                "blockerad/Läst" to ("SEEN" to 0),
                 "g1/Ett" to ("SEEN" to 1),
                 "g1/Mitt" to ("DELIVERED" to 0),
                 "g1/Två" to ("DELIVERED" to 0),
@@ -300,7 +309,7 @@ class DatabaseMigrationTest {
         conn.createStatement().use { st ->
             st.executeQuery("SELECT id, unreadCount FROM conversations UNION ALL SELECT id, unreadCount FROM groups").use {
                 val counts = buildMap { while (it.next()) put(it.getString(1), it.getInt(2)) }
-                assertEquals(mapOf("c1" to 1, "c0" to 0, "c2" to 3, "ny" to 1, "g1" to 1), counts)
+                assertEquals(mapOf("c1" to 1, "c0" to 0, "c2" to 3, "ny" to 1, "blockerad" to 0, "g1" to 1), counts)
             }
         }
         conn.close()
