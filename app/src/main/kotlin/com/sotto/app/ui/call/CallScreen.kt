@@ -22,18 +22,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -293,8 +294,6 @@ fun CallContent(
         Scaffold(
             containerColor = Color.Transparent,
             snackbarHost = { AppSnackbarHost(snackbarHostState) },
-            // On its side a camera cutout is at the left or right edge, where the details now are.
-            contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
         ) { padding ->
             BoxWithConstraints(
                 modifier = Modifier
@@ -303,8 +302,9 @@ fun CallContent(
                     .padding(horizontal = 24.dp, vertical = 16.dp),
             ) {
                 // A phone on its side has too little height for the details above the
-                // controls (they were squeezed out): there the two go side by side.
-                val sideBySide = maxWidth > maxHeight && maxHeight < SIDE_BY_SIDE_BELOW
+                // controls (they were squeezed out): there the two go side by side, given
+                // the width for both (not in an upright phone's half of a split screen).
+                val sideBySide = maxHeight < SIDE_BY_SIDE_BELOW && maxWidth >= SIDE_BY_SIDE_MIN_WIDTH
                 Column(
                     modifier = Modifier.fillMaxSize(),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -341,7 +341,11 @@ fun CallContent(
                     }
                     if (sideBySide) {
                         Row(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                // On its side a camera cutout is at the left or right edge.
+                                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             CallInfo(callState, name, onVerify, Modifier.weight(1f).fillMaxHeight())
@@ -359,16 +363,17 @@ fun CallContent(
     }
 }
 
-/** Shorter than this and wider than tall, the details sit beside the controls instead of above them. */
+/** Shorter than this, and at least [SIDE_BY_SIDE_MIN_WIDTH] wide, the details sit beside the controls. */
 private val SIDE_BY_SIDE_BELOW = 480.dp
+private val SIDE_BY_SIDE_MIN_WIDTH = 540.dp
 
 /** The avatar with the caller's details under it; the avatar shrinks to fit, and the rest scrolls. */
 @Composable
 private fun CallInfo(callState: CallState?, name: String, onVerify: () -> Unit, modifier: Modifier) {
     val status = callState?.status
-    // The controls are measured before this weighted area, so they always get their full
-    // height. The caller's details shrink into what is left and scroll when even that is
-    // too little (split screen, large fonts).
+    // Stacked, the controls below are measured before this weighted area, so they always get
+    // their full height; side by side, each has half the width. The caller's details shrink
+    // into what is left and scroll when even that is too little (split screen, large fonts).
     BoxWithConstraints(
         modifier = modifier,
         contentAlignment = Alignment.Center,
