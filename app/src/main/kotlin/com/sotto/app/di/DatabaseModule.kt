@@ -458,21 +458,17 @@ object DatabaseModule {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL("ALTER TABLE `messages` ADD COLUMN `receiptOwed` INTEGER NOT NULL DEFAULT 0")
             // Each chat's not-seen messages numbered from the last to arrive, once (a window
-            // function: SQLCipher's SQLite has them); those past its unread count were read.
+            // function: SQLCipher's SQLite has them); those past its unread count were read. They
+            // become seen owing no receipt: the update can't see whether read receipts are on, and
+            // none may go out for a message read while they were off. (Those read without a
+            // connection while receipts were on lose their receipt, once.)
             db.execSQL(
-                "UPDATE `messages` SET `receiptOwed` = 1 WHERE `rowid` IN (SELECT `seq` FROM (" +
+                "UPDATE `messages` SET `state` = 'SEEN' WHERE `rowid` IN (SELECT `seq` FROM (" +
                     "SELECT `rowid` AS `seq`, `conversationId` AS `chat`, " +
                     "ROW_NUMBER() OVER (PARTITION BY `conversationId` ORDER BY `rowid` DESC) AS `place` " +
                     "FROM `messages` WHERE `isOutgoing` = 0 AND `state` = 'DELIVERED') WHERE `place` > " +
                     "MAX(COALESCE((SELECT `unreadCount` FROM `conversations` WHERE `id` = `chat`), " +
                     "(SELECT `unreadCount` FROM `groups` WHERE `id` = `chat`), 0), 0))",
-            )
-            db.execSQL("UPDATE `messages` SET `state` = 'SEEN' WHERE `receiptOwed` = 1")
-            // None is owed in a request, nor to someone blocked.
-            db.execSQL(
-                "UPDATE `messages` SET `receiptOwed` = 0 WHERE `receiptOwed` = 1 " +
-                    "AND (`conversationId` IN (SELECT `id` FROM `conversations` WHERE `isApproved` = 0) " +
-                    "OR `senderId` IN (SELECT `userId` FROM `blocked_users`))",
             )
         }
     }

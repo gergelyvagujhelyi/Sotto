@@ -18,7 +18,6 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -48,11 +47,8 @@ class ReadReceiptSqlTest {
     /** The receipts the relay took, and whether it can be reached. */
     private val sent = mutableListOf<ReceiptRequest>()
     private var online = true
-    /** While set, a receipt's send waits for it: a slow connection. */
-    private var hold: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     private val api: ApiService = mockk {
-        coEvery { sendReceipt(any()) } coAnswers {
-            hold?.await()
+        coEvery { sendReceipt(any()) } answers {
             if (!online) throw java.io.IOException("No connection")
             sent += firstArg<ReceiptRequest>()
         }
@@ -196,73 +192,6 @@ class ReadReceiptSqlTest {
         assertEquals(emptyList<ReceiptRequest>(), sent)
         assertEquals("SEEN" to false, stateOf("c1", "Läst"))
         assertEquals("SEEN" to false, stateOf("c1", "Ny"))
-    }
-
-    @Test
-    fun `turning read receipts on sends none for messages read while they were off`() = runTest {
-        chat("c1", unread = 0)
-        received("Läst", "c1")
-        // As the update to database 22 leaves a message 0.7.52 no longer counted, receipts off or on.
-        db.run("UPDATE messages SET state = 'SEEN', receiptOwed = 1 WHERE id = 'c1/Läst'")
-        receiptsOn = false
-
-        receipts.receiptsTurningOn()
-        receiptsOn = true
-        receipts.markConversationRead("c1")
-
-        assertEquals(emptyList<ReceiptRequest>(), sent)
-        assertEquals("SEEN" to false, stateOf("c1", "Läst"))
-    }
-
-    /**
-     * A slow send of chat a's receipt holds the reads' turn while [during] runs; then receipts are
-     * turned on as Settings does (receiptsTurningOn, then the setting saved) and the send ends.
-     */
-    private fun kotlinx.coroutines.test.TestScope.whileASendIsSlow(during: suspend kotlinx.coroutines.test.TestScope.() -> Unit) {
-        chat("a", unread = 0)
-        received("Långsam", "a")
-        val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
-        hold = slow
-        launch { receipts.markConversationRead("a") }
-        testScheduler.advanceUntilIdle()
-        launch { during() }
-        testScheduler.advanceUntilIdle()
-        launch {
-            receipts.receiptsTurningOn()
-            receiptsOn = true
-        }
-        testScheduler.advanceUntilIdle()
-        hold = null
-        slow.complete(Unit)
-        testScheduler.advanceUntilIdle()
-    }
-
-    @Test
-    fun `a chat read while receipts were off sends nothing, even when its turn comes as they are turned on again`() = runTest {
-        chat("b", unread = 0)
-        whileASendIsSlow {
-            receiptsOn = false
-            received("Sven", "b")
-            launch { receipts.markConversationRead("b") }
-        }
-
-        assertEquals(listOf(listOf("a/Långsam")), sent.map { it.messageIds })
-        assertEquals("SEEN" to false, stateOf("b", "Sven"))
-    }
-
-    @Test
-    fun `a read asked for with receipts on sends nothing for a message that came while they were off`() = runTest {
-        chat("b", unread = 0)
-        whileASendIsSlow {
-            launch { receipts.markConversationRead("b") }
-            testScheduler.advanceUntilIdle()
-            receiptsOn = false
-            received("Sven", "b")
-            launch { receipts.markConversationRead("b") }
-        }
-
-        assertEquals(listOf(listOf("a/Långsam")), sent.map { it.messageIds })
-        assertEquals("SEEN" to false, stateOf("b", "Sven"))
     }
 
     @Test

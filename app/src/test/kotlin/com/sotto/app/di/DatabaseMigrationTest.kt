@@ -229,7 +229,7 @@ class DatabaseMigrationTest {
     }
 
     @Test
-    fun `21 to 22 marks seen what was read, with its receipt owed, and leaves unread what the counts cover`() {
+    fun `21 to 22 marks seen what was read, owing no receipt, and leaves unread what the counts cover`() {
         val conn = databaseAt(21)
         conn.createStatement().use { st ->
             for (t in listOf("messages", "conversations", "groups")) st.execute("DELETE FROM $t")
@@ -245,7 +245,8 @@ class DatabaseMigrationTest {
                     "NULL, $outgoing, 0, 0, 0, 0, 0, ${group?.let { "'$it'" } ?: "NULL"})",
             )
             // One unread: the last to arrive (held back, with an earlier time). The one before it
-            // that isn't marked seen was read while its receipt couldn't go out.
+            // that isn't marked seen was read while its receipt couldn't go out, or with receipts
+            // off: the update can't tell, so it owes none (none may go out for one read while off).
             chat("c1", unread = 1)
             message("c1", "Läst utan nät", "DELIVERED", at = 10)
             message("c1", "Sedd", "SEEN", at = 15)
@@ -288,18 +289,18 @@ class DatabaseMigrationTest {
         }
         assertEquals(
             mapOf(
-                "c1/Läst utan nät" to ("SEEN" to 1),
+                "c1/Läst utan nät" to ("SEEN" to 0),
                 "c1/Sedd" to ("SEEN" to 0),
                 "c1/Mitt" to ("DELIVERED" to 0),
                 "c1/Mitt, skickas" to ("SENT" to 0),
                 "c1/Ångrat" to ("UNSENT" to 0),
                 "c1/Fördröjt" to ("DELIVERED" to 0),
-                "c0/Läst" to ("SEEN" to 1),
+                "c0/Läst" to ("SEEN" to 0),
                 "c2/Hej" to ("DELIVERED" to 0),
                 "ny/Gammalt" to ("SEEN" to 0),
                 "ny/Nytt" to ("DELIVERED" to 0),
                 "blockerad/Läst" to ("SEEN" to 0),
-                "g1/Ett" to ("SEEN" to 1),
+                "g1/Ett" to ("SEEN" to 0),
                 "g1/Mitt" to ("DELIVERED" to 0),
                 "g1/Två" to ("DELIVERED" to 0),
             ),

@@ -135,9 +135,6 @@ internal const val GROUP_RECEIPTS_OWED_SQL =
 
 internal const val RECEIPTS_SENT_SQL = "UPDATE messages SET receiptOwed = 0 WHERE id IN (:ids)"
 
-/** Read receipts are being turned on: none owed from before goes out (see ReceiptManager.receiptsTurningOn). */
-internal const val DROP_OWED_RECEIPTS_SQL = "UPDATE messages SET receiptOwed = 0 WHERE receiptOwed = 1"
-
 /** A chat or group that counts unread messages, and how many. */
 data class UnreadCount(val id: String, val unread: Int)
 
@@ -214,10 +211,6 @@ interface MessageDao {
     /** The read receipts of these received messages went out (or none is to go): nothing owed. At most 500 ids. */
     @Query(RECEIPTS_SENT_SQL)
     suspend fun receiptsSent(ids: List<String>)
-
-    /** Every owed read receipt is dropped: read receipts are being turned on. */
-    @Query(DROP_OWED_RECEIPTS_SQL)
-    suspend fun dropOwedReceipts()
 
     /**
      * The received messages of a conversation that the user hasn't read, in the order they

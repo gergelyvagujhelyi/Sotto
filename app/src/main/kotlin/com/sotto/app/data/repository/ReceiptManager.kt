@@ -61,18 +61,6 @@ class ReceiptManager @Inject constructor(
         settingsRepository.get().getPrivacySettings().first().readReceipts
 
     /**
-     * Read receipts are about to be turned on: drop every receipt still owed, so that none goes
-     * out for a message read while they were off. Reading with receipts off owes nothing and drops
-     * what was owed, but the update to database 22 can't see the setting: it marks messages that
-     * 0.7.52 no longer counted as owing a receipt, whatever the setting was then. It takes its turn
-     * on [markMutex], which serves in order: every read asked for before this (receipts still off
-     * for those asked since they were turned off) runs first, while the setting still says off,
-     * and the setting is saved only after this. The cost: turning receipts on waits for a send
-     * under way.
-     */
-    suspend fun receiptsTurningOn() = markMutex.withLock { messageDao.dropOwedReceipts() }
-
-    /**
      * The user is looking at [conversationId]: mark its messages seen and tell the sender. A
      * message is marked seen at once; a receipt that can't go out now (no connection) stays owed
      * (MessageEntity.receiptOwed) and is sent the next time the chat is read, instead of being
