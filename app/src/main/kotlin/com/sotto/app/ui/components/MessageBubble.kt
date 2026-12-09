@@ -110,21 +110,24 @@ fun MessageBubble(
     failedNote: String? = null,
     /**
      * When our message was written, in ms on this phone's clock: while it is on its way
-     * ([MessageState.SENDING]) its clock shows only once the send has taken [CLOCK_AFTER_MS].
+     * ([MessageState.SENDING]) its clock shows only once [CLOCK_AFTER_MS] have passed since then.
+     * Null when not known (the clock shows at once).
      */
     writtenAt: Long? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val waitingToSend = waiting && isOutgoing && state == MessageState.FAILED
     val failed = isOutgoing && state == MessageState.FAILED && !waitingToSend
-    // Most sends are over in a few tenths of a second: until one has taken a second, the clock's
-    // place stays empty, so a quick send goes straight to its tick. A message waiting to go
-    // again (waitingToSend) shows its clock at once.
+    // Most sends are over in a few tenths of a second: until a second has passed since the message
+    // was written, the clock's place stays empty, so a quick send goes straight to its tick. A
+    // message waiting to go again (waitingToSend) shows its clock at once. Worked out once per
+    // send: [writtenAt] can change while it lasts (an album's photo furthest behind is another one
+    // as each goes), and a clock once shown stays until the send is over.
     val sending = isOutgoing && state == MessageState.SENDING
-    var clockShows by remember(sending, writtenAt) {
+    var clockShows by remember(sending) {
         mutableStateOf(!sending || clockDue(writtenAt, System.currentTimeMillis()))
     }
-    LaunchedEffect(sending, writtenAt) {
+    LaunchedEffect(sending) {
         if (sending && !clockShows && writtenAt != null) {
             kotlinx.coroutines.delay(clockWait(writtenAt, System.currentTimeMillis()))
             clockShows = true
@@ -211,7 +214,7 @@ fun MessageBubble(
 /** A send still going after this long shows "Sending…" under the bubble. */
 private const val SLOW_SEND_MS = 3_000L
 
-/** A send shows its clock only once it has taken this long: most are over in a few tenths of a second. */
+/** A message on its way shows its clock only this long after it was written: most sends are over in a few tenths of a second. */
 internal const val CLOCK_AFTER_MS = 1_000L
 
 /** Whether a send written at [writtenAt] (ms, this phone's clock) has taken long enough by [now] to show its clock; unknown: yes. */
