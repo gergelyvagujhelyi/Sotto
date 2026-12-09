@@ -1223,14 +1223,66 @@ class GroupRepositoryTest {
     fun `the sweep puts right a group's count that is higher than the messages there are for it`() = runTest {
         val id = fika()
         astrid.repo.sendText(id, "Ett")
+        astrid.repo.sendText(id, "Två")
         fetchAll()
-        // As versions before this one left it: the message disappeared unread, and stayed in the count.
-        bjorn.messageDao.rows.remove(bjorn.messageDao.messagesIn(id).single().id)
+        // As versions before this one left it: a message disappeared unread, and stayed in the count.
+        bjorn.messageDao.rows.remove(bjorn.messageDao.messagesIn(id).first { it.plaintext == "Ett" }.id)
+        assertEquals(2, bjorn.group(id)!!.unreadCount)
+
+        bjorn.refreshed.clear()
+        bjorn.repo.prune()
+
         assertEquals(1, bjorn.group(id)!!.unreadCount)
+        // Its notification gave the old number: brought up to date.
+        assertTrue("Fika" in bjorn.refreshed)
+    }
+
+    @Test
+    fun `a group whose count is put right to nothing has no notification taken down`() = runTest {
+        val id = fika()
+        astrid.repo.sendText(id, "Ett")
+        fetchAll()
+        bjorn.messageDao.rows.remove(bjorn.messageDao.messagesIn(id).single().id)
+        bjorn.refreshed.clear()
+
+        bjorn.repo.prune()
+
+        // What shows then is no counted message (a reaction), and stays.
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
+        assertEquals(emptyList<String>(), bjorn.refreshed)
+    }
+
+    @Test
+    fun `a group that has ended has its notification brought up to date too`() = runTest {
+        val id = fika()
+        astrid.repo.sendText(id, "Ett")
+        astrid.repo.sendText(id, "Två")
+        fetchAll()
+        bjorn.messageDao.rows.remove(bjorn.messageDao.messagesIn(id).first { it.plaintext == "Ett" }.id)
+        bjorn.groupDao.setStatus(id, GroupStatus.ENDED.wire)
+        bjorn.refreshed.clear()
+
+        bjorn.repo.prune()
+
+        assertEquals(1, bjorn.group(id)!!.unreadCount)
+        assertTrue("Fika" in bjorn.refreshed)
+    }
+
+    @Test
+    fun `an invitation whose group's count is put right keeps its notification`() = runTest {
+        val id = fika()
+        astrid.repo.sendText(id, "Ett")
+        fetchAll()
+        // A count left too high on a group Bjorn is invited to again: its notification is the
+        // invitation's, which is no stored message, and rebuilt it would go before he answers.
+        bjorn.messageDao.rows.remove(bjorn.messageDao.messagesIn(id).single().id)
+        bjorn.groupDao.setStatus(id, GroupStatus.INVITED.wire)
+        bjorn.refreshed.clear()
 
         bjorn.repo.prune()
 
         assertEquals(0, bjorn.group(id)!!.unreadCount)
+        assertEquals(emptyList<String>(), bjorn.refreshed)
     }
 
     @Test

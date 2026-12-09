@@ -67,7 +67,8 @@ class ExpiredUnreadTest {
         // A group's id is no chat's.
         coEvery { conversationDao.getByIdOnce("group") } returns null
         coEvery { contactDao.getByUserId("peer") } returns astrid
-        // Nothing is due, unless a test says so.
+        // No count left too high, and nothing due, unless a test says so.
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } returns emptyList()
         coEvery { messageDao.sweepExpired(any()) } returns Swept(deleted = 0, lostUnread = emptyList())
         coEvery { messageDao.sweepOlderThan(any()) } returns Swept(deleted = 0, lostUnread = emptyList())
 
@@ -276,6 +277,106 @@ class ExpiredUnreadTest {
         sweep.join()
 
         assertTrue(cleared)
+    }
+
+    @Test
+    fun `every sweep puts right a chat's count that is higher than the messages there are for it, and its notification`() = runTest {
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } returns listOf("conv")
+        coEvery { messageDao.getUnseenIncomingTexts("conv", any()) } returns listOf(com.sotto.app.data.local.dao.UnseenText("Ny", 2_000L))
+
+        repo.deleteExpiredMessages()
+
+        coVerify { conversationDao.lowerCountsLeftTooHigh() }
+        // It gave the old number: it lists what is unread now, and goes when nothing is.
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+    }
+
+    @Test
+    fun `a corrected count with nothing unread left takes no notification down`() = runTest {
+        // What shows then is no counted message: a reaction, which isn't stored, and stays.
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } returns listOf("conv")
+        coEvery { messageDao.getUnseenIncomingTexts("conv", any()) } returns emptyList()
+
+        repo.deleteExpiredMessages()
+
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { notifications.cancelNotification(any(), any()) }
+    }
+
+    @Test
+    fun `one chat that fails while its notification is brought up to date doesn't stop the next`() = runTest {
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } returns listOf("broken", "conv")
+        coEvery { conversationDao.getByIdOnce("broken") } throws kotlinx.coroutines.CancellationException("an inner scope")
+        coEvery { messageDao.getUnseenIncomingTexts("conv", any()) } returns listOf(com.sotto.app.data.local.dao.UnseenText("Ny", 2_000L))
+
+        repo.deleteExpiredMessages()
+
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+    }
+
+    @Test
+    fun `a corrected count of the open chat touches no notification`() = runTest {
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } returns listOf("conv")
+        repo.setActiveConversation("conv")
+
+        repo.deleteExpiredMessages()
+
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+    }
+
+    @Test
+    fun `counts that can't be put right just now don't stop the sweep`() = runTest {
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } throws IllegalStateException("database is busy")
+
+        repo.deleteExpiredMessages()
+
+        coVerify { groupRepo.prune() }
+    }
+
+    @Test
+    fun `a job stopped during the sweep's delete doesn't go on to put counts right`() = runTest {
+        val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
+            coEvery { messageDao.sweepExpired(any()) } coAnswers {
+                this@launch.cancel()
+                Swept(deleted = 0, lostUnread = emptyList())
+            }
+            repo.deleteExpiredMessages()
+        }
+        sweep.join()
+
+        coVerify(exactly = 0) { conversationDao.lowerCountsLeftTooHigh() }
+        coVerify(exactly = 0) { groupRepo.prune() }
+    }
+
+    @Test
+    fun `a job stopped once counts are lowered still brings their notifications up to date`() = runTest {
+        // The lowered counts are right now: the next sweep wouldn't name these chats again.
+        coEvery { messageDao.getUnseenIncomingTexts("conv", any()) } returns listOf(com.sotto.app.data.local.dao.UnseenText("Ny", 2_000L))
+        coEvery { conversationDao.getByIdOnce("conv") } coAnswers { yield(); conv }
+        coEvery { contactDao.getByUserId("peer") } coAnswers { yield(); astrid }
+        val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
+            coEvery { conversationDao.lowerCountsLeftTooHigh() } coAnswers {
+                this@launch.cancel()
+                listOf("conv")
+            }
+            repo.deleteExpiredMessages()
+        }
+        sweep.join()
+
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+    }
+
+    @Test
+    fun `a request whose count is put right keeps its notification`() = runTest {
+        // A request from before 0.7.49 counted its "Wants to connect". Its notification says that,
+        // which is no stored message: rebuilt, it would go before the request is answered.
+        coEvery { conversationDao.getByIdOnce("req") } returns conv.copy(id = "req", isApproved = false)
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } returns listOf("req")
+
+        repo.deleteExpiredMessages()
+
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { notifications.cancelNotification(any(), any()) }
     }
 
     @Test
