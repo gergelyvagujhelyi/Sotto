@@ -51,3 +51,22 @@ internal fun showsNow(listed: () -> Boolean, postedAt: Long?, cancelledAt: Long?
     if (postedAt == null && justPosted(cancelledAt, now)) return false
     return listed() || justPosted(postedAt, now)
 }
+
+/** The id of the notification of the chat or group [chatId]. */
+internal fun notificationIdOf(chatId: String): Int = chatId.hashCode() and Int.MAX_VALUE
+
+/**
+ * The chats and groups among [chatIds] whose notification Android lists ([shown]: how many unread
+ * messages each was posted for, by notification id) and gives more unread messages than they
+ * have now ([unreadNow]): something it lists was deleted (its time ran out, or the history limit
+ * took it), and Sotto stopped before it brought the notification up to date. Fewer than they have
+ * now is a message on its way into the notification, which posts it again itself.
+ */
+internal suspend fun outdatedNotifications(
+    shown: Map<Int, Int>,
+    chatIds: List<String>,
+    unreadNow: suspend (String) -> Int,
+): List<String> {
+    if (shown.isEmpty()) return emptyList()
+    return chatIds.filter { id -> shown[notificationIdOf(id)]?.let { posted -> unreadNow(id) < posted } == true }
+}

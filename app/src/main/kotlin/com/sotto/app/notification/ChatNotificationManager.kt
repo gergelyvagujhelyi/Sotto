@@ -239,11 +239,12 @@ class ChatNotificationManager @Inject constructor(
                 NotifiedMessage(notifiedText(parts, { it.mediaKind }, { it.text }, { it.mediaName }), parts.maxOf { it.timestamp })
             }
         }.orEmpty()
+        val unreadCount = conversationId?.let { messageDao.unreadToNotify(it) } ?: 0
         val content = messageNotificationContent(
             mode = settings.lockScreenPreview,
             senderName = senderName,
             unread = unread,
-            unreadCount = conversationId?.let { messageDao.unreadToNotify(it) } ?: 0,
+            unreadCount = unreadCount,
             latest = NotifiedMessage(messageBody, latestAt),
             latestIsReaction = isReaction,
         )
@@ -283,6 +284,7 @@ class ChatNotificationManager @Inject constructor(
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(GROUP_CHATS)
             .setSilent(silent)
+            .addExtras(unreadExtras(unreadCount))
         val reaction = reactionTo?.takeIf { isReaction }?.let { keptReactionOf(messageBody, latestAt, it, senderId, senderName, settings.lockScreenPreview) }
         reaction?.let { keptReactionExtras(it)?.let(builder::addExtras) }
         if (content.messages.isNotEmpty()) {
@@ -351,11 +353,12 @@ class ChatNotificationManager @Inject constructor(
             parts.first().senderId to
                 NotifiedMessage(notifiedText(parts, { it.mediaKind }, { it.text }, { it.mediaName }), parts.maxOf { it.timestamp })
         }
+        val unreadCount = messageDao.unreadToNotify(groupId)
         val content = messageNotificationContent(
             mode = settings.lockScreenPreview,
             senderName = groupTitle,
             unread = lines.map { it.second },
-            unreadCount = messageDao.unreadToNotify(groupId),
+            unreadCount = unreadCount,
             latest = NotifiedMessage(messageBody, latestAt),
             latestIsReaction = isReaction,
         )
@@ -383,6 +386,7 @@ class ChatNotificationManager @Inject constructor(
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(GROUP_CHATS)
             .setSilent(silent)
+            .addExtras(unreadExtras(unreadCount))
         val reaction = reactionTo?.takeIf { isReaction }?.let { keptReactionOf(messageBody, latestAt, it, senderId, senderName, settings.lockScreenPreview) }
         reaction?.let { keptReactionExtras(it)?.let(builder::addExtras) }
         if (content.messages.isNotEmpty()) {
@@ -534,6 +538,24 @@ class ChatNotificationManager @Inject constructor(
             name = extras.getString(EXTRA_REACTION_NAME),
         )
     }
+
+    /**
+     * How many unread messages a chat notification was posted for, in its extras: the number it
+     * gives. Not the messages' words, nor which chat it is (other apps allowed to read
+     * notifications read extras too).
+     */
+    private fun unreadExtras(count: Int) = Bundle().apply { putInt(EXTRA_UNREAD, count) }
+
+    /**
+     * The chat notifications Android lists now, by id, each with how many unread messages it was
+     * posted for ([unreadExtras]). Not one posted before Sotto kept that number. Empty when
+     * Android can't be asked.
+     */
+    fun shownUnreadCounts(): Map<Int, Int> =
+        context.getSystemService(NotificationManager::class.java)?.activeNotifications
+            ?.filter { it.notification.extras?.containsKey(EXTRA_UNREAD) == true }
+            ?.associate { it.id to it.notification.extras.getInt(EXTRA_UNREAD) }
+            .orEmpty()
 
     /**
      * Whether [conversationId]'s message notification is in the shade now, or was posted a moment
@@ -784,6 +806,8 @@ class ChatNotificationManager @Inject constructor(
         private const val EXTRA_REACTION_TEXT = "com.sotto.app.REACTION_TEXT"
         private const val EXTRA_REACTION_SENDER = "com.sotto.app.REACTION_SENDER"
         private const val EXTRA_REACTION_NAME = "com.sotto.app.REACTION_NAME"
+        /** In a chat notification's extras: how many unread messages it was posted for ([unreadExtras]). */
+        private const val EXTRA_UNREAD = "com.sotto.app.UNREAD"
     }
 }
 

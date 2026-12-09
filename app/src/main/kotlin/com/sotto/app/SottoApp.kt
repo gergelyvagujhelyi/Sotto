@@ -15,6 +15,7 @@ import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -136,7 +137,31 @@ class SottoApp : Application(), Configuration.Provider {
 
         // Disappearing messages and the history limit, while the app is alive: when the next
         // message is due, hourly, and on coming on screen (ExpirySweeper; SyncWorker sweeps too).
-        appScope.launch { expirySweeper.run(relayConnectionPolicy.onScreen) }
+        appScope.launch { expirySweeper.run(relayConnectionPolicy.onScreen, screenOnCount()) }
+    }
+
+    /**
+     * Counts each time the phone's screen comes on or the phone is unlocked, while this process
+     * runs: a timer stands still while the phone sleeps, and a disappearing message that fell due
+     * meanwhile goes then rather than minutes later (ExpirySweeper). Registered here: Android
+     * doesn't deliver these to a receiver declared in the manifest.
+     */
+    private fun screenOnCount(): kotlinx.coroutines.flow.StateFlow<Int> {
+        val count = kotlinx.coroutines.flow.MutableStateFlow(0)
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
+            object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+                    count.update { it + 1 }
+                }
+            },
+            android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_ON).apply {
+                addAction(android.content.Intent.ACTION_USER_PRESENT)
+            },
+            // Only Android's own broadcasts: no other app can send these.
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        return count
     }
 
     private fun scheduleSyncWorker() {

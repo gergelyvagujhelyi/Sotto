@@ -397,6 +397,10 @@ interface MessageDao {
     @Query(DELETE_ALL_OLDER_THAN_SQL)
     suspend fun deleteAllOlderThan(beforeTimestamp: Long): Int
 
+    /** Every chat's and group's id: to know their notifications by their ids (ChatNotificationManager.shownUnreadCounts). */
+    @Query("SELECT id FROM conversations UNION ALL SELECT id FROM groups")
+    suspend fun chatIds(): List<String>
+
     /** When the next disappearing message is due (the earliest expiresAt), or null if none is waiting. */
     @Query("SELECT MIN(expiresAt) FROM messages WHERE expiresAt IS NOT NULL")
     fun observeNextExpiry(): Flow<Long?>
