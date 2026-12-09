@@ -229,6 +229,9 @@ class ChatNotificationManager @Inject constructor(
 
         val settings = settingsRepository.getPrivacySettings().firstOrNull() ?: PrivacySettings()
 
+        // Read before the lines: a message deleted in between leaves the number too high, and the
+        // notification is then found out of date ([unreadExtras]), not too low to tell.
+        val unreadCount = conversationId?.let { messageDao.unreadToNotify(it) } ?: 0
         // Every message since the user last opened the chat, not only this one.
         val unread = conversationId?.let { id ->
             // An album's photos are one line, where the last of them came.
@@ -239,7 +242,6 @@ class ChatNotificationManager @Inject constructor(
                 NotifiedMessage(notifiedText(parts, { it.mediaKind }, { it.text }, { it.mediaName }), parts.maxOf { it.timestamp })
             }
         }.orEmpty()
-        val unreadCount = conversationId?.let { messageDao.unreadToNotify(it) } ?: 0
         val content = messageNotificationContent(
             mode = settings.lockScreenPreview,
             senderName = senderName,
@@ -284,7 +286,8 @@ class ChatNotificationManager @Inject constructor(
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(GROUP_CHATS)
             .setSilent(silent)
-            .addExtras(unreadExtras(unreadCount))
+        // Only a chat's: the shade check knows notifications by their chat ([shownUnreadCounts]).
+        if (conversationId != null) builder.addExtras(unreadExtras(unreadCount))
         val reaction = reactionTo?.takeIf { isReaction }?.let { keptReactionOf(messageBody, latestAt, it, senderId, senderName, settings.lockScreenPreview) }
         reaction?.let { keptReactionExtras(it)?.let(builder::addExtras) }
         if (content.messages.isNotEmpty()) {
@@ -347,13 +350,14 @@ class ChatNotificationManager @Inject constructor(
     ) {
         if (!hasNotificationPermission()) return
         val settings = settingsRepository.getPrivacySettings().firstOrNull() ?: PrivacySettings()
+        // Before the lines, as for a chat's.
+        val unreadCount = messageDao.unreadToNotify(groupId)
         val unread = messageDao.getUnseenGroupTexts(groupId, NotificationCompat.MessagingStyle.MAXIMUM_RETAINED_MESSAGES)
         // An album's photos are one line, where the last of them came; one album per sender.
         val lines = com.sotto.app.domain.model.mergeAlbums(unread, indexOf = { it.albumIndex }) { row -> row.albumId?.let { "$it|${row.senderId}" } }.map { parts ->
             parts.first().senderId to
                 NotifiedMessage(notifiedText(parts, { it.mediaKind }, { it.text }, { it.mediaName }), parts.maxOf { it.timestamp })
         }
-        val unreadCount = messageDao.unreadToNotify(groupId)
         val content = messageNotificationContent(
             mode = settings.lockScreenPreview,
             senderName = groupTitle,
