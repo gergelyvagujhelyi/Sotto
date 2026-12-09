@@ -104,11 +104,14 @@ fun deliveryLines(
         )
 }
 
+private fun roundUpToMinute(ms: Long): Long = ms.coerceAtMost(Long.MAX_VALUE - 60_000).let { (it + 59_999) / 60_000 * 60_000 }
+
 /** Why the last call that reached this phone didn't ring, and when ([at], written out). */
 private fun callNotRungValue(reason: com.sotto.app.connection.CallNotRung, skewMs: Long, at: String): UiText = when (reason) {
     com.sotto.app.connection.CallNotRung.CLOCK -> UiText.res(
         if (skewMs < 0) com.sotto.app.R.string.diag_call_not_rung_ahead else com.sotto.app.R.string.diag_call_not_rung_behind,
-        durationText(if (skewMs < 0) -skewMs else skewMs),
+        // Up to the next whole minute: one refused just past the 12 minutes says 13, not 12.
+        durationText(roundUpToMinute(if (skewMs < 0) -skewMs else skewMs)),
         at,
     )
     com.sotto.app.connection.CallNotRung.SIGNATURE -> UiText.res(com.sotto.app.R.string.diag_call_not_rung_signature, at)

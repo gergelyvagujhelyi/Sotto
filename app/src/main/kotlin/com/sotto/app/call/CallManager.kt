@@ -603,9 +603,10 @@ class CallManager @Inject constructor(
                 // Reject replayed signals (same signature = same signal)
                 val now = System.currentTimeMillis()
                 // Evict expired entries via iterator to avoid ConcurrentModificationException.
+                // Oldest first (insertion order): the first one still fresh ends the sweep.
                 val iter = seenSignalSignatures.entries.iterator()
                 while (iter.hasNext()) {
-                    if (now - iter.next().value > SIGNATURE_TTL_MS) iter.remove()
+                    if (now - iter.next().value > SIGNATURE_TTL_MS) iter.remove() else break
                 }
                 // Key by the decoded bytes: the Base64 decoder ignores junk characters,
                 // so the raw string could be varied to bypass the cache.

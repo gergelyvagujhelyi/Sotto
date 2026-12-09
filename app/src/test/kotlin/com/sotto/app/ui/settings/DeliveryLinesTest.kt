@@ -167,6 +167,15 @@ class DeliveryLinesTest {
             UiText.res(R.string.diag_call_not_rung_ahead, UiText.res(R.string.diag_minutes, 13), "t${now - 6}"),
             shown(CallNotRung.CLOCK, skewMs = -13 * 60_000),
         )
+        // Just past the 12 minutes is said as 13: "12 min" would be inside what rings.
+        assertEquals(
+            UiText.res(R.string.diag_call_not_rung_behind, UiText.res(R.string.diag_minutes, 13), "t${now - 6}"),
+            shown(CallNotRung.CLOCK, skewMs = 12 * 60_000 + 1),
+        )
+        assertEquals(
+            UiText.res(R.string.diag_call_not_rung_behind, UiText.res(R.string.diag_hours, Int.MAX_VALUE), "t${now - 6}"),
+            shown(CallNotRung.CLOCK, skewMs = Long.MAX_VALUE),
+        )
         assertEquals(UiText.res(R.string.diag_call_not_rung_signature, "t${now - 6}"), shown(CallNotRung.SIGNATURE))
         assertEquals(UiText.res(R.string.diag_call_not_rung_keys, "t${now - 6}"), shown(CallNotRung.NO_KEYS))
         assertEquals(UiText.res(R.string.diag_call_not_rung_error, "t${now - 6}"), shown(CallNotRung.ERROR))
