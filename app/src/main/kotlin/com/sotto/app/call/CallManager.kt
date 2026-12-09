@@ -687,8 +687,11 @@ class CallManager @Inject constructor(
                 when (signal.signalType) {
                     "call_offer" -> {
                         // Its hangup came first, or with it in a delivery from the relay (marked
-                        // ended): a missed call, without ringing for it.
-                        if (callsEndedBeforeOffer.remove(earlyKey) != null || callsToldMissed.remove(earlyKey) != null || signal.ended) {
+                        // ended), or its caller told us it never rang (#126): a missed call,
+                        // without ringing for it. Both marks go (either is enough).
+                        val endedEarly = callsEndedBeforeOffer.remove(earlyKey) != null
+                        val toldMissed = callsToldMissed.remove(earlyKey) != null
+                        if (endedEarly || toldMissed || signal.ended) {
                             logDebug("Ignoring offer for a call the caller already hung up")
                             earlyIceCandidates.remove(earlyKey)
                             missedCallToRecord = CallState(
