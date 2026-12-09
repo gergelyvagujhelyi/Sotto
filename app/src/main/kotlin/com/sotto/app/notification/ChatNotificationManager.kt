@@ -548,14 +548,17 @@ class ChatNotificationManager @Inject constructor(
 
     /**
      * The chat notifications Android lists now, by id, each with how many unread messages it was
-     * posted for ([unreadExtras]). Not one posted before Sotto kept that number. Empty when
-     * Android can't be asked.
+     * posted for ([unreadExtras]). Not one posted before Sotto kept that number. Nor one this
+     * process posted a moment ago ([justPosted]): it was made from what is unread now, and Android
+     * may still list it as it was before. Empty when Android can't be asked.
      */
-    fun shownUnreadCounts(): Map<Int, Int> =
-        context.getSystemService(NotificationManager::class.java)?.activeNotifications
-            ?.filter { it.notification.extras?.containsKey(EXTRA_UNREAD) == true }
+    fun shownUnreadCounts(): Map<Int, Int> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        return context.getSystemService(NotificationManager::class.java)?.activeNotifications
+            ?.filter { it.notification.extras?.containsKey(EXTRA_UNREAD) == true && !justPosted(postedAt[it.id], now) }
             ?.associate { it.id to it.notification.extras.getInt(EXTRA_UNREAD) }
             .orEmpty()
+    }
 
     /**
      * Whether [conversationId]'s message notification is in the shade now, or was posted a moment

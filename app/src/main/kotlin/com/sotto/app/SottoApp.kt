@@ -148,19 +148,23 @@ class SottoApp : Application(), Configuration.Provider {
      */
     private fun screenOnCount(): kotlinx.coroutines.flow.StateFlow<Int> {
         val count = kotlinx.coroutines.flow.MutableStateFlow(0)
-        androidx.core.content.ContextCompat.registerReceiver(
-            this,
-            object : android.content.BroadcastReceiver() {
-                override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
-                    count.update { it + 1 }
-                }
-            },
-            android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_ON).apply {
-                addAction(android.content.Intent.ACTION_USER_PRESENT)
-            },
-            // Only Android's own broadcasts: no other app can send these.
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
+        try {
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                object : android.content.BroadcastReceiver() {
+                    override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+                        count.update { it + 1 }
+                    }
+                },
+                android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_ON).apply {
+                    addAction(android.content.Intent.ACTION_USER_PRESENT)
+                },
+                // Only Android's own broadcasts: no other app can send these.
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        } catch (_: RuntimeException) {
+            // Not to be had: the sweeps go on without it, as before.
+        }
         return count
     }
 
