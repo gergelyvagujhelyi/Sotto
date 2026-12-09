@@ -83,8 +83,10 @@ internal const val CLEAR_LINES_WITHOUT_MESSAGE_IN_SQL =
         "SELECT 1 FROM messages WHERE messages.conversationId = conversations.id " +
         "AND messages.timestamp = conversations.lastMessageTimestamp)"
 
-// A 1:1 chat's reaction is on the message; a group's in group_reactions, by member. Unsending a
-// message takes its reactions off, and deleting it takes the row (and the group's are pruned).
+// A 1:1 chat's reaction is on the message (only the contact's: which emoji isn't asked, as a
+// changed one posts a notification of its own); a group's in group_reactions, by member.
+// Unsending a message takes its reactions off, and deleting it takes the row (and the group's
+// are pruned).
 internal const val REACTION_STANDS_SQL =
     "SELECT EXISTS (SELECT 1 FROM messages WHERE id = :messageId AND groupId IS NULL AND theirReaction IS NOT NULL) " +
         "OR EXISTS (SELECT 1 FROM group_reactions r INNER JOIN messages m ON m.id = r.messageId " +

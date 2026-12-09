@@ -284,7 +284,7 @@ class ChatNotificationManager @Inject constructor(
             .setGroup(GROUP_CHATS)
             .setSilent(silent)
         val reaction = reactionTo?.takeIf { isReaction }?.let { keptReactionOf(messageBody, latestAt, it, senderId, senderName, settings.lockScreenPreview) }
-        reaction?.let { builder.addExtras(keptReactionExtras(it)) }
+        reaction?.let { keptReactionExtras(it)?.let(builder::addExtras) }
         if (content.messages.isNotEmpty()) {
             val sender = Person.Builder().setName(senderName).setKey(senderId).build()
             val style = NotificationCompat.MessagingStyle(Person.Builder().setName(context.getString(R.string.notification_you)).build())
@@ -384,7 +384,7 @@ class ChatNotificationManager @Inject constructor(
             .setGroup(GROUP_CHATS)
             .setSilent(silent)
         val reaction = reactionTo?.takeIf { isReaction }?.let { keptReactionOf(messageBody, latestAt, it, senderId, senderName, settings.lockScreenPreview) }
-        reaction?.let { builder.addExtras(keptReactionExtras(it)) }
+        reaction?.let { keptReactionExtras(it)?.let(builder::addExtras) }
         if (content.messages.isNotEmpty()) {
             val style = NotificationCompat.MessagingStyle(Person.Builder().setName(context.getString(R.string.notification_you)).build())
                 .setConversationTitle(groupTitle)
@@ -489,13 +489,21 @@ class ChatNotificationManager @Inject constructor(
     private fun keptReactionOf(text: String, at: Long, target: String, reactor: String, name: String, mode: LockScreenPreviewMode) =
         if (mode == LockScreenPreviewMode.SHOW_ALL) KeptReaction(at, target, reactor, text, name) else KeptReaction(at, target, reactor, null, null)
 
-    /** [reaction] in a notification's extras, where it stays as long as the notification, whatever becomes of this process. */
-    private fun keptReactionExtras(reaction: KeptReaction) = Bundle().apply {
-        putLong(EXTRA_REACTION_AT, reaction.at)
-        putString(EXTRA_REACTION_TARGET, reaction.target)
-        putString(EXTRA_REACTION_SENDER, reaction.reactor)
-        reaction.text?.let { putString(EXTRA_REACTION_TEXT, it) }
-        reaction.name?.let { putString(EXTRA_REACTION_NAME, it) }
+    /**
+     * [reaction] in a notification's extras, where it stays as long as the notification, whatever
+     * becomes of this process. Only one with its words, kept while previews show everything:
+     * other apps allowed to read notifications read extras too, and a notification with previews
+     * hidden says nothing of who reacted to what. Such a one is kept only in this process.
+     */
+    private fun keptReactionExtras(reaction: KeptReaction): Bundle? {
+        val text = reaction.text ?: return null
+        return Bundle().apply {
+            putLong(EXTRA_REACTION_AT, reaction.at)
+            putString(EXTRA_REACTION_TARGET, reaction.target)
+            putString(EXTRA_REACTION_SENDER, reaction.reactor)
+            putString(EXTRA_REACTION_TEXT, text)
+            reaction.name?.let { putString(EXTRA_REACTION_NAME, it) }
+        }
     }
 
     /**
@@ -659,6 +667,9 @@ class ChatNotificationManager @Inject constructor(
         } catch (_: SecurityException) {
             // The permission went away just now: nothing to show.
             postedAt.remove(id, at)
+        } catch (e: RuntimeException) {
+            postedAt.remove(id, at)
+            throw e
         }
     }
 

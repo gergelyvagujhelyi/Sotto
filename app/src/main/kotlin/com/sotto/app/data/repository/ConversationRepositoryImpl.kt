@@ -83,7 +83,7 @@ class ConversationRepositoryImpl @Inject constructor(
         conversationDao.capUnreadToUnseen(conversationId)
         // Whatever becomes of the notification, the request is accepted: no failure here is
         // passed on to the caller, which has the user's name still to send. A caller that was
-        // stopped is stopped here.
+        // stopped is stopped here, as it would be at its next step.
         try {
             settleRequestNotification(chat)
         } catch (e: kotlinx.coroutines.CancellationException) {
