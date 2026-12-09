@@ -8,7 +8,6 @@ import asyncio
 import logging
 import time
 import warnings
-from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Optional
 
@@ -16,14 +15,6 @@ from app.config import FIREBASE_CREDENTIALS
 from app.services.metrics import metrics
 
 logger = logging.getLogger(__name__)
-
-# Firebase's client blocks, so each push takes a thread for its call. Pushes other than a call's
-# have threads of their own: they go out in the background (messages.py), many at once after a
-# burst of sends to phones without a socket, and in the default pool they would hold up a call's
-# push behind them.
-# Eight: more than the 6 of the default pool on the relay's 2 vCPUs, which they shared before,
-# and fewer than the 10 connections Firebase's HTTP client keeps.
-_OTHER_PUSH_THREADS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="push")
 
 # How long Firebase keeps a push for a phone it can't reach (no signal, switched off).
 # A call's push lasts until 20 s before the relay drops the call's signals (websocket_manager's
@@ -50,10 +41,6 @@ MESSAGE_PUSH_TTL = timedelta(days=28)
 CALL_PUSH = "call"
 
 _firebase_initialized = False
-# How long a call to Firebase may take before it fails (Firebase's own default is 120 s). They
-# take a few tenths of a second; one that hangs would hold a thread that long, keep the pushes
-# queued behind it waiting, and hold up the relay's exit at a restart.
-FIREBASE_HTTP_TIMEOUT_SECONDS = 10
 
 
 def _init_firebase() -> bool:
@@ -69,7 +56,7 @@ def _init_firebase() -> bool:
         from firebase_admin import credentials
 
         cred = credentials.Certificate(FIREBASE_CREDENTIALS)
-        firebase_admin.initialize_app(cred, {"httpTimeout": FIREBASE_HTTP_TIMEOUT_SECONDS})
+        firebase_admin.initialize_app(cred)
         _firebase_initialized = True
         logger.info("Firebase Admin SDK initialized")
         return True
@@ -171,12 +158,7 @@ async def send_push_notification(
                 ),
                 **target,
             )
-        if for_call:
-            await asyncio.to_thread(_send_timed, messaging.send, message)
-        else:
-            await asyncio.get_running_loop().run_in_executor(
-                _OTHER_PUSH_THREADS, _send_timed, messaging.send, message,
-            )
+        await asyncio.to_thread(_send_timed, messaging.send, message)
         return True
     except Exception as e:
         error_name = type(e).__name__

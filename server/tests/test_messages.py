@@ -274,37 +274,3 @@ async def test_a_send_is_answered_before_the_push_to_a_phone_without_a_socket(cl
         resp.json()["message_id"]
     ]
 
-
-@pytest.mark.asyncio
-async def test_past_a_backlog_of_pushes_a_send_waits_for_its_own(client: AsyncClient, monkeypatch):
-    """Background pushes are bounded: with MAX_BACKGROUND_PUSHES running, a send waits for its
-    push as every send did before, which slows a flood of sends down."""
-    import asyncio
-    import app.routers.messages as messages
-
-    firebase_answers = asyncio.Event()
-    started: list[dict] = []
-
-    async def slow_push(**kwargs):
-        started.append(kwargs)
-        await firebase_answers.wait()
-        return True
-
-    monkeypatch.setattr(messages, "send_push_notification", slow_push)
-    monkeypatch.setattr(messages, "MAX_BACKGROUND_PUSHES", 0)
-    alice = await _bootstrap_user(client, "alice_push_backlog")
-    bob = await _bootstrap_user(client, "bob_push_backlog")
-    register = await client.post("/v1/push/register", json={"fid": "fid_bob_push_backlog"}, headers=_auth(bob))
-    assert register.status_code == 200
-
-    send = asyncio.ensure_future(client.post(
-        "/v1/messages/send",
-        json={"recipient_id": bob["user_id"], "encrypted_body": "x", "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "n"},
-        headers=_auth(alice),
-    ))
-    await _until(lambda: started, "the push started")
-    await asyncio.sleep(0.1)
-    assert not send.done()  # waiting for Firebase
-    firebase_answers.set()
-    resp = await asyncio.wait_for(send, timeout=3)
-    assert resp.status_code == 200

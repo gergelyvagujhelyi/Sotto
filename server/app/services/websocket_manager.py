@@ -88,11 +88,6 @@ _ICE_SIGNAL = "call_ice_candidate"
 _SEND_TIMEOUT = 5.0  # seconds
 # How many answered calls are remembered at most (each for _PENDING_SIGNAL_TTL).
 _MAX_ANSWERED_CALLS = 10_000
-# At shutdown, how long a job spawned with finish_at_shutdown (a message's push, which goes out
-# after the sender's answer) may still take before it is cancelled. A push takes a few tenths
-# of a second, seconds when Firebase is slow; the sender has its tick already, and nothing else
-# would wake the phone. Well inside Docker's 10 s before it kills the container.
-SHUTDOWN_FINISH_SECONDS = 5.0
 
 
 class WebSocketManager:
@@ -117,22 +112,12 @@ class WebSocketManager:
         # busy, reject, hangup), for _PENDING_SIGNAL_TTL: its offer, sent again, isn't watched.
         self._answered: Dict[tuple[str, str, str], float] = {}
         self._tasks: set[asyncio.Task] = set()
-        # The jobs among them that shutdown lets finish first (SHUTDOWN_FINISH_SECONDS).
-        self._finishing: set[asyncio.Task] = set()
 
-    def finishing_count(self) -> int:
-        """How many jobs spawned with finish_at_shutdown are still running (message pushes)."""
-        return len(self._finishing)
-
-    def spawn(self, job: Awaitable[None], *, finish_at_shutdown: bool = False) -> None:
-        """Run a background job, keeping a reference until it ends; cancelled on shutdown,
-        after up to SHUTDOWN_FINISH_SECONDS for one spawned with [finish_at_shutdown]."""
+    def spawn(self, job: Awaitable[None]) -> None:
+        """Run a background job, keeping a reference until it ends; cancelled on shutdown."""
         task = asyncio.ensure_future(job)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        if finish_at_shutdown:
-            self._finishing.add(task)
-            task.add_done_callback(self._finishing.discard)
 
     def offer_sockets_open(self, callee_id: str, call_id: str) -> bool:
         """True while an unanswered offer still has an open socket that took it."""
@@ -326,24 +311,7 @@ class WebSocketManager:
             ]
             self._connections.clear()
 
-        async def finish() -> None:
-            # Again until none is left: a send still being answered may spawn its push meanwhile.
-            deadline = time.monotonic() + SHUTDOWN_FINISH_SECONDS
-            while self._finishing:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    break
-                await asyncio.wait(list(self._finishing), timeout=left)
-
-        # The pushes get their time while the sockets close, not after.
-        await asyncio.gather(
-            finish(),
-            *(self._close(ws, code=1012, reason="Server shutting down") for _, ws in all_sockets),
-        )
-        unfinished = sum(1 for task in self._finishing if not task.done())
-        if unfinished:
-            # A count only: which phones they were for isn't logged.
-            logger.warning("%d message push(es) still under way at shutdown were cancelled", unfinished)
+        await asyncio.gather(*(self._close(ws, code=1012, reason="Server shutting down") for _, ws in all_sockets))
         for task in list(self._tasks):
             task.cancel()
         logger.info("All WebSocket connections closed for shutdown")
