@@ -47,6 +47,9 @@ class ChatNotificationManager @Inject constructor(
      */
     private val postedAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
 
+    /** When Sotto last cancelled each notification (elapsedRealtime), by its id; see [showsNow]. */
+    private val cancelledAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+
     /** How many times each notification was cancelled, by its id: whether it was, during a refresh. */
     private val cancels = java.util.concurrent.ConcurrentHashMap<Int, Int>()
 
@@ -172,6 +175,7 @@ class ChatNotificationManager @Inject constructor(
         val gone = shown().orEmpty().filter { it.channel in ids }
         ids.forEach { manager.deleteNotificationChannel(it) }
         gone.forEach {
+            cancelledAt[it.id] = android.os.SystemClock.elapsedRealtime()
             postedAt.remove(it.id)
             postedReactions.remove(it.id)
             // A refresh going on doesn't put it back on the new channel.
@@ -672,9 +676,9 @@ class ChatNotificationManager @Inject constructor(
         cancels.merge(id, 1, Int::plus)
     }
 
-    /** Whether the notification [id] shows, or was posted a moment ago ([justPosted]). */
+    /** Whether the notification [id] shows, or was posted a moment ago ([showsNow]). */
     private fun showsOrJustPosted(id: Int): Boolean =
-        isShowing(id) || justPosted(postedAt[id], android.os.SystemClock.elapsedRealtime())
+        showsNow({ isShowing(id) }, postedAt[id], cancelledAt[id], android.os.SystemClock.elapsedRealtime())
 
     /**
      * How many missed calls the notification [id] counts while it shows; null when it doesn't.
@@ -707,6 +711,7 @@ class ChatNotificationManager @Inject constructor(
         // As they show now, to know them again in what Android lists after they are cancelled.
         val gone = shown().orEmpty().filter { it.id in ids }
         ids.forEach {
+            cancelledAt[it] = android.os.SystemClock.elapsedRealtime()
             compat.cancel(it)
             // Gone: not just posted any more, and a refresh going on doesn't put it back.
             postedAt.remove(it)

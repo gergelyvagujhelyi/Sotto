@@ -38,3 +38,16 @@ internal const val JUST_POSTED_MS = 2_000L
  */
 internal fun justPosted(postedAt: Long?, now: Long): Boolean =
     postedAt != null && now - postedAt in 0..JUST_POSTED_MS
+
+/**
+ * Whether a chat's notification counts as showing at [now], going by whether Android [listed]
+ * it, when it was last posted ([postedAt]) and when Sotto last cancelled it ([cancelledAt]);
+ * null: not since this process started, or forgotten. Android lists a notification a little
+ * after the call that posts it ([justPosted]), and still lists one a little after the call that
+ * cancels it: cancelled a moment ago and not posted since, it doesn't count, and a refresh in
+ * that moment doesn't put it back.
+ */
+internal fun showsNow(listed: () -> Boolean, postedAt: Long?, cancelledAt: Long?, now: Long): Boolean {
+    if (postedAt == null && justPosted(cancelledAt, now)) return false
+    return listed() || justPosted(postedAt, now)
+}

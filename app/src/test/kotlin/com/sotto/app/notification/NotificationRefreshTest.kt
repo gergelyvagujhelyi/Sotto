@@ -95,6 +95,18 @@ class NotificationRefreshTest {
     }
 
     @Test
+    fun `one cancelled a moment ago doesn't count as showing, though Android still lists it`() {
+        // A group marked read, a chat opened: a refresh in that moment kept its reaction and put it back.
+        assertFalse(showsNow({ true }, postedAt = null, cancelledAt = 10_000, now = 10_500))
+        // Later, Android's list is what counts again.
+        assertTrue(showsNow({ true }, postedAt = null, cancelledAt = 10_000, now = 10_001 + JUST_POSTED_MS))
+        // Posted again since: it shows, listed or not.
+        assertTrue(showsNow({ false }, postedAt = 10_200, cancelledAt = 10_000, now = 10_500))
+        assertFalse(showsNow({ false }, postedAt = null, cancelledAt = null, now = 10_500))
+        assertTrue(showsNow({ true }, postedAt = null, cancelledAt = null, now = 10_500))
+    }
+
+    @Test
     fun `a notification posted a moment ago counts as showing, whatever Android lists yet`() {
         assertTrue(justPosted(postedAt = 10_000, now = 10_000))
         assertTrue(justPosted(postedAt = 10_000, now = 10_000 + JUST_POSTED_MS))
