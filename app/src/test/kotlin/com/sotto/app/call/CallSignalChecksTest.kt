@@ -333,12 +333,10 @@ class CallSignalChecksTest {
 
     @Test
     fun `another signal that doesn't check out leaves Diagnostics alone`() {
-        ed25519 = { it != "call_ice_candidate" }
-        val made = callManager()
-        made.handleIncomingSignal(signal("call_ice_candidate"))
-        // The offer after it is handled once the candidate is: by then the candidate was dropped.
-        made.handleIncomingSignal(signal("call_offer"))
-        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+        ed25519 = { false }
+        callManager().handleIncomingSignal(signal("call_ice_candidate"))
+        // Dropped (its keys weren't changed ones either): Diagnostics would have been told by now.
+        verify(timeout = WAIT_MS) { Log.w(any(), match<String> { it.startsWith("Call signal signature verification failed") }, any()) }
         verify(exactly = 0) { deliveryLog.callNotRung(any(), any(), any()) }
     }
 

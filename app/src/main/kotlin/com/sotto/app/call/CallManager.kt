@@ -435,17 +435,19 @@ class CallManager @Inject constructor(
         // the one before it ([lastSignalTurn]).
         val turn = CompletableDeferred<Unit>()
         val previousTurn = lastSignalTurn.getAndSet(turn)
-        /** This signal's place goes to the next one: it waits only for the ones before this. */
+        val turnPassed = AtomicBoolean(false)
+        /**
+         * This signal's place goes to the next one, which then waits only for the ones before
+         * this. Done once it is applied or dropped, or before a key lookup (the relay may take
+         * long), after which this one is applied whenever it is done. A signal that waits for
+         * nothing but its checks keeps its place: a check held up holds up the ones after it, as
+         * it did when they all ran on the main thread.
+         */
         fun passTurn() {
+            if (!turnPassed.compareAndSet(false, true)) return
             if (previousTurn == null) turn.complete(Unit) else previousTurn.invokeOnCompletion { turn.complete(Unit) }
         }
         scope.launch {
-            /** Gave its place up before a key lookup: applied whenever it is done. */
-            var turnPassed = false
-            fun passTurnForLookup() {
-                if (!turnPassed) passTurn()
-                turnPassed = true
-            }
             /** Why this offer doesn't ring, for Settings > Diagnostics (other signals ring nothing). */
             fun notRung(reason: com.sotto.app.connection.CallNotRung, skewMs: Long = 0) {
                 // Written away from the main thread: the first write reads the log from storage.
@@ -476,7 +478,7 @@ class CallManager @Inject constructor(
                         // save after the signature is verified to prevent an
                         // attacker from polluting the contacts table.
                         logDebug("Contact not found locally for ${signal.senderId.take(8)}, fetching from server")
-                        passTurnForLookup()
+                        passTurn()
                         contact = fetchContactBundle(signal.senderId)
                         if (contact == null) {
                             logWarn("Rejecting call signal from unknown contact ${signal.senderId.take(8)} — server lookup failed")
@@ -500,7 +502,7 @@ class CallManager @Inject constructor(
                 if (!valid && !needsPersist) {
                     // Known contact: the peer may have rotated keys. Accept the new
                     // keys only if they are endorsed by the ones we trust.
-                    passTurnForLookup()
+                    passTurn()
                     val check = keyVerifier.check(signal.senderId)
                     newKeysUnavailable = check is com.sotto.app.crypto.KeyCheck.Unavailable
                     if (check is com.sotto.app.crypto.KeyCheck.Known && check.rotated) {
@@ -525,8 +527,9 @@ class CallManager @Inject constructor(
                 // signals, handled at once. Those that come while it runs wait for it, then read the
                 // contact it filled in (they used to skip it and be dropped).
                 if (contact.pqcSigningKey.isEmpty() && !needsPersist) {
-                    passTurnForLookup()
                     val lookupLock = mlDsaLookupLocks.computeIfAbsent(signal.senderId) { kotlinx.coroutines.sync.Mutex() }
+                    // Another signal's lookup is running: this one waits for the relay too.
+                    if (lookupLock.isLocked) passTurn()
                     lookupLock.lock()
                     try {
                         val stored = contactDao.getByUserId(signal.senderId)
@@ -535,6 +538,7 @@ class CallManager @Inject constructor(
                         if (contact.pqcSigningKey.isEmpty() &&
                             (lastLookup == null || System.currentTimeMillis() - lastLookup > ML_DSA_LOOKUP_GAP_MS)
                         ) {
+                            passTurn()
                             val result = keyVerifier.check(signal.senderId)
                             if (result is com.sotto.app.crypto.KeyCheck.Known) contact = result.contact
                             // An answer counts for a minute; no answer (the relay unreachable) is
@@ -602,7 +606,7 @@ class CallManager @Inject constructor(
 
             // Applied in the order the signals came: an offer's ICE candidates and hangup, or the
             // next call, are checked alongside it and may be done first.
-            if (!turnPassed) previousTurn?.join()
+            if (!turnPassed.get()) previousTurn?.join()
 
             // --- Replay check + lightweight validation under the mutex (no I/O).
             // All _pendingNewContact reads/writes are inside this lock so the
@@ -774,7 +778,7 @@ class CallManager @Inject constructor(
                     }
                 }
             } // signalMutex
-            passTurn() // (Done at once, unless it gave its place up and the ones before aren't.)
+            passTurn() // (Unless it gave its place up before a lookup.)
 
             // --- Heavy processing outside the mutex (network I/O, decrypt, WebRTC)
             try {
