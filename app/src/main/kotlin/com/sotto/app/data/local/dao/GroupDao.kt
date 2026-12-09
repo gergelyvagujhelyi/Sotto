@@ -26,6 +26,13 @@ internal const val CAP_GROUP_UNREAD_TO_UNSEEN_IN_SQL =
     "UPDATE groups SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
         "WHERE messages.conversationId = groups.id AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id IN (:ids)"
 
+/** As [UPDATE_PREVIEW_SQL], for a group. */
+internal const val UPDATE_GROUP_PREVIEW_SQL =
+    "UPDATE groups SET lastMessagePreview = :preview, lastMessageTimestamp = :timestamp, " +
+        "unreadCount = CASE WHEN :unreadDelta > 0 THEN MAX(unreadCount, MIN(unreadCount + :unreadDelta, (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED'))) " +
+        "ELSE unreadCount + :unreadDelta END WHERE id = :id"
+
 @Dao
 interface GroupDao {
 
@@ -74,10 +81,7 @@ interface GroupDao {
     @Query("UPDATE groups SET frozen = 1 WHERE id = :id")
     suspend fun freeze(id: String)
 
-    @Query(
-        "UPDATE groups SET lastMessagePreview = :preview, lastMessageTimestamp = :timestamp, " +
-            "unreadCount = unreadCount + :unreadDelta WHERE id = :id",
-    )
+    @Query(UPDATE_GROUP_PREVIEW_SQL)
     suspend fun updatePreview(id: String, preview: String, timestamp: Long, unreadDelta: Int)
 
     @Query("UPDATE groups SET unreadCount = 0 WHERE id = :id")

@@ -19,6 +19,8 @@ class ConversationRepositoryImpl @Inject constructor(
     private val contactDao: com.sotto.app.data.local.dao.ContactDao,
     private val notificationManager: dagger.Lazy<com.sotto.app.notification.ChatNotificationManager>,
     private val blockedUserDao: com.sotto.app.data.local.dao.BlockedUserDao,
+    /** Clears an opened chat's count in one step with its messages being counted (#119). */
+    private val messages: dagger.Lazy<com.sotto.app.domain.repository.MessageRepository>,
 ) : ConversationRepository {
 
     override fun getConversations(): Flow<List<Conversation>> {
@@ -109,11 +111,15 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     override suspend fun clearUnread(conversationId: String) {
-        conversationDao.clearUnread(conversationId)
-        // The user is looking at the chat: its notifications are seen, the missed-call one too
-        // (the chat shows those calls), so the next missed call counts from one.
-        val contactId = conversationDao.getByIdOnce(conversationId)?.contactId
-        notificationManager.get().cancelNotification(conversationId, contactId)
+        // Whole, also when the chat screen goes (Back) while the clear waits for its turn. The
+        // same dispatcher: it still asks for that turn before it suspends.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            messages.get().clearOpenedChatUnread(conversationId)
+            // The user is looking at the chat: its notifications are seen, the missed-call one too
+            // (the chat shows those calls), so the next missed call counts from one.
+            val contactId = conversationDao.getByIdOnce(conversationId)?.contactId
+            notificationManager.get().cancelNotification(conversationId, contactId)
+        }
     }
 
     override suspend fun deleteConversation(conversationId: String) {

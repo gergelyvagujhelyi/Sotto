@@ -122,6 +122,28 @@ class MessageRepositoryImpl @Inject constructor(
         if (activeConversationId == conversationId) activeConversationId = null
     }
 
+    /**
+     * Held while a received message's chat is asked "is it open?" and the message counted, and
+     * while an opened chat's count is cleared ([clearOpenedChatUnread]): neither falls between the
+     * other's two steps (#119). Only these steps, which are quick: never a wait on the network.
+     * Fair: whoever asks for it first has it first.
+     */
+    private val openChatCount = kotlinx.coroutines.sync.Mutex()
+
+    override suspend fun clearOpenedChatUnread(conversationId: String) {
+        // Not stopped while it waits (the chat screen goes at once after Back): what the chat
+        // counted before it was opened would stay counted. The same dispatcher, so it still asks
+        // for its turn before it suspends.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            openChatCount.withLock {
+                // Whatever was counted before this asked for its turn came before the chat was
+                // opened, and is cleared even when the chat was closed again meanwhile. A message
+                // counted after that waits for this, and then counts if the chat is closed by then.
+                conversationDao.clearUnread(conversationId)
+            }
+        }
+    }
+
     /** Expiry for a new user message under the disappearing-messages setting, or null if off. */
     private suspend fun disappearingExpiry(): Long? {
         val duration = try {
@@ -1695,14 +1717,18 @@ class MessageRepositoryImpl @Inject constructor(
         }
         val shownText = messageDao.previewOf(entity, context)
 
-        val isActive = conversationId == activeConversationId
-        updateConversationPreview(
-            conversationId,
-            dto.senderId,
-            shownText,
-            dto.timestamp,
-            incrementUnread = !isActive,
-        )
+        // Asked and counted in one step against the chat being opened ([clearOpenedChatUnread]).
+        val isActive = openChatCount.withLock {
+            val open = conversationId == activeConversationId
+            updateConversationPreview(
+                conversationId,
+                dto.senderId,
+                shownText,
+                dto.timestamp,
+                incrementUnread = !open,
+            )
+            open
+        }
 
         // Show notification for messages outside the active conversation
         if (!isActive) {

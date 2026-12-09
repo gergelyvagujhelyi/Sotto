@@ -5,12 +5,16 @@ import com.sotto.app.data.local.dao.ContactDao
 import com.sotto.app.data.local.dao.ConversationDao
 import com.sotto.app.data.local.dao.MessageDao
 import com.sotto.app.data.local.entity.ConversationEntity
+import com.sotto.app.domain.repository.MessageRepository
 import com.sotto.app.notification.ChatNotificationManager
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -19,12 +23,14 @@ class ClearUnreadTest {
     private val conversationDao = mockk<ConversationDao>(relaxed = true)
     private val messageDao = mockk<MessageDao>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
+    private val messages = mockk<MessageRepository>(relaxed = true)
     private val repository = ConversationRepositoryImpl(
         conversationDao = conversationDao,
         messageDao = messageDao,
         contactDao = mockk<ContactDao>(relaxed = true),
         notificationManager = dagger.Lazy { notifications },
         blockedUserDao = mockk<BlockedUserDao>(relaxed = true),
+        messages = dagger.Lazy { messages },
     )
 
     @Test
@@ -39,7 +45,30 @@ class ClearUnreadTest {
 
         repository.clearUnread("conv-1")
 
-        coVerify { conversationDao.clearUnread("conv-1") }
+        // The count, in one step with messages being counted (OpenChatUnreadTest).
+        coVerify { messages.clearOpenedChatUnread("conv-1") }
+        verify { notifications.cancelNotification("conv-1", "peer-1") }
+    }
+
+    @Test
+    fun `a chat left with Back while its count waits for its turn has its notifications cleared all the same`() = runTest {
+        val chat = mockk<ConversationEntity> {
+            every { id } returns "conv-1"
+            every { contactId } returns "peer-1"
+        }
+        coEvery { conversationDao.getByIdOnce("conv-1") } returns chat
+        // A message is being counted: the clear waits for it.
+        val mayClear = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { messages.clearOpenedChatUnread("conv-1") } coAnswers { mayClear.await() }
+
+        // The chat screen's own scope, gone with the screen.
+        val screen = kotlinx.coroutines.Job()
+        launch(screen) { repository.clearUnread("conv-1") }
+        runCurrent()
+        screen.cancel()
+        mayClear.complete(Unit)
+        advanceUntilIdle()
+
         verify { notifications.cancelNotification("conv-1", "peer-1") }
     }
 

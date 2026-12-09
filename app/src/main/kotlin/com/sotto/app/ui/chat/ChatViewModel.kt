@@ -171,7 +171,9 @@ class ChatViewModel @Inject constructor(
     fun onScreenResumed() {
         resumed = true
         messageRepository.setActiveConversation(conversationId)
-        viewModelScope.launch {
+        // Undispatched: the clear takes its turn with messages being counted before this returns,
+        // so one counted after the chat is closed again waits for it (#119).
+        viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             conversationRepository.clearUnread(conversationId)
         }
         markRead()

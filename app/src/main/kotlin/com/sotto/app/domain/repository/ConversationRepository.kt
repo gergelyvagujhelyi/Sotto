@@ -9,6 +9,10 @@ interface ConversationRepository {
     fun getConversation(conversationId: String): Flow<Conversation?>
     suspend fun getOrCreateConversation(contactId: String): String
     suspend fun approveConversation(conversationId: String)
+    /**
+     * The chat [conversationId] was opened: nothing in it is unread, and its notifications go.
+     * Called as [MessageRepository.clearOpenedChatUnread] says.
+     */
     suspend fun clearUnread(conversationId: String)
     suspend fun deleteConversation(conversationId: String)
     /**
