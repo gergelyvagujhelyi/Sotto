@@ -229,6 +229,9 @@ class ChatNotificationManager @Inject constructor(
 
         val settings = settingsRepository.getPrivacySettings().firstOrNull() ?: PrivacySettings()
 
+        // Read before the lines: a message deleted in between leaves the number too high, and the
+        // notification is then found out of date ([unreadExtras]), not too low to tell.
+        val unreadCount = conversationId?.let { messageDao.unreadToNotify(it) } ?: 0
         // Every message since the user last opened the chat, not only this one.
         val unread = conversationId?.let { id ->
             // An album's photos are one line, where the last of them came.
@@ -243,7 +246,7 @@ class ChatNotificationManager @Inject constructor(
             mode = settings.lockScreenPreview,
             senderName = senderName,
             unread = unread,
-            unreadCount = conversationId?.let { messageDao.unreadToNotify(it) } ?: 0,
+            unreadCount = unreadCount,
             latest = NotifiedMessage(messageBody, latestAt),
             latestIsReaction = isReaction,
         )
@@ -263,7 +266,7 @@ class ChatNotificationManager @Inject constructor(
             }
         }
 
-        val notificationId = (conversationId?.hashCode() ?: senderId.hashCode()) and Int.MAX_VALUE
+        val notificationId = conversationId?.let(::notificationIdOf) ?: (senderId.hashCode() and Int.MAX_VALUE)
 
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -283,6 +286,8 @@ class ChatNotificationManager @Inject constructor(
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(GROUP_CHATS)
             .setSilent(silent)
+        // Only a chat's: the shade check knows notifications by their chat ([shownUnreadCounts]).
+        if (conversationId != null) builder.addExtras(unreadExtras(unreadCount))
         val reaction = reactionTo?.takeIf { isReaction }?.let { keptReactionOf(messageBody, latestAt, it, senderId, senderName, settings.lockScreenPreview) }
         reaction?.let { keptReactionExtras(it)?.let(builder::addExtras) }
         if (content.messages.isNotEmpty()) {
@@ -345,6 +350,8 @@ class ChatNotificationManager @Inject constructor(
     ) {
         if (!hasNotificationPermission()) return
         val settings = settingsRepository.getPrivacySettings().firstOrNull() ?: PrivacySettings()
+        // Before the lines, as for a chat's.
+        val unreadCount = messageDao.unreadToNotify(groupId)
         val unread = messageDao.getUnseenGroupTexts(groupId, NotificationCompat.MessagingStyle.MAXIMUM_RETAINED_MESSAGES)
         // An album's photos are one line, where the last of them came; one album per sender.
         val lines = com.sotto.app.domain.model.mergeAlbums(unread, indexOf = { it.albumIndex }) { row -> row.albumId?.let { "$it|${row.senderId}" } }.map { parts ->
@@ -355,7 +362,7 @@ class ChatNotificationManager @Inject constructor(
             mode = settings.lockScreenPreview,
             senderName = groupTitle,
             unread = lines.map { it.second },
-            unreadCount = messageDao.unreadToNotify(groupId),
+            unreadCount = unreadCount,
             latest = NotifiedMessage(messageBody, latestAt),
             latestIsReaction = isReaction,
         )
@@ -368,7 +375,7 @@ class ChatNotificationManager @Inject constructor(
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_GROUP_ID, groupId)
         }
-        val notificationId = groupId.hashCode() and Int.MAX_VALUE
+        val notificationId = notificationIdOf(groupId)
         val pendingIntent = PendingIntent.getActivity(
             context, notificationId, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -383,6 +390,7 @@ class ChatNotificationManager @Inject constructor(
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(GROUP_CHATS)
             .setSilent(silent)
+            .addExtras(unreadExtras(unreadCount))
         val reaction = reactionTo?.takeIf { isReaction }?.let { keptReactionOf(messageBody, latestAt, it, senderId, senderName, settings.lockScreenPreview) }
         reaction?.let { keptReactionExtras(it)?.let(builder::addExtras) }
         if (content.messages.isNotEmpty()) {
@@ -421,7 +429,7 @@ class ChatNotificationManager @Inject constructor(
         senderName: String,
         isRequest: suspend () -> Boolean = { false },
     ) = turn.take {
-        val id = conversationId.hashCode() and Int.MAX_VALUE
+        val id = notificationIdOf(conversationId)
         val cancelled = cancels[id]
         // Only for a notification that shows: none is made for one that doesn't.
         val reaction = if (showsOrJustPosted(id)) keptReaction(id) else null
@@ -450,7 +458,7 @@ class ChatNotificationManager @Inject constructor(
 
     /** As [refreshAfterUnsend], for a group's notification. [names]: the members' names, by id. */
     suspend fun refreshGroupAfterUnsend(groupId: String, groupTitle: String, names: Map<String, String>) = turn.take {
-        val id = groupId.hashCode() and Int.MAX_VALUE
+        val id = notificationIdOf(groupId)
         val cancelled = cancels[id]
         val reaction = if (showsOrJustPosted(id)) keptReaction(id) else null
         refreshNotification(
@@ -536,10 +544,31 @@ class ChatNotificationManager @Inject constructor(
     }
 
     /**
+     * How many unread messages a chat notification was posted for, in its extras: the number it
+     * gives. Not the messages' words, nor which chat it is (other apps allowed to read
+     * notifications read extras too).
+     */
+    private fun unreadExtras(count: Int) = Bundle().apply { putInt(EXTRA_UNREAD, count) }
+
+    /**
+     * The chat notifications Android lists now, by id, each with how many unread messages it was
+     * posted for ([unreadExtras]). Not one posted before Sotto kept that number. Nor one this
+     * process posted a moment ago ([justPosted]): it was made from what is unread now, and Android
+     * may still list it as it was before. Empty when Android can't be asked.
+     */
+    fun shownUnreadCounts(): Map<Int, Int> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        return context.getSystemService(NotificationManager::class.java)?.activeNotifications
+            ?.filter { it.notification.extras?.containsKey(EXTRA_UNREAD) == true && !justPosted(postedAt[it.id], now) }
+            ?.associate { it.id to it.notification.extras.getInt(EXTRA_UNREAD) }
+            .orEmpty()
+    }
+
+    /**
      * Whether [conversationId]'s message notification is in the shade now, or was posted a moment
      * ago ([justPosted]): Android lists one a little after the call that posts it returns.
      */
-    fun showsOrJustPosted(conversationId: String): Boolean = showsOrJustPosted(conversationId.hashCode() and Int.MAX_VALUE)
+    fun showsOrJustPosted(conversationId: String): Boolean = showsOrJustPosted(notificationIdOf(conversationId))
 
     private fun isShowing(id: Int): Boolean =
         context.getSystemService(NotificationManager::class.java)?.activeNotifications?.any { it.id == id } == true
@@ -726,7 +755,7 @@ class ChatNotificationManager @Inject constructor(
     fun cancelNotification(conversationId: String, contactId: String? = null) {
         val compat = NotificationManagerCompat.from(context)
         val ids = setOfNotNull(
-            conversationId.hashCode() and Int.MAX_VALUE,
+            notificationIdOf(conversationId),
             contactId?.let { (MISSED_CALL_PREFIX + it).hashCode() and Int.MAX_VALUE },
         )
         // As they show now, to know them again in what Android lists after they are cancelled.
@@ -784,6 +813,8 @@ class ChatNotificationManager @Inject constructor(
         private const val EXTRA_REACTION_TEXT = "com.sotto.app.REACTION_TEXT"
         private const val EXTRA_REACTION_SENDER = "com.sotto.app.REACTION_SENDER"
         private const val EXTRA_REACTION_NAME = "com.sotto.app.REACTION_NAME"
+        /** In a chat notification's extras: how many unread messages it was posted for ([unreadExtras]). */
+        private const val EXTRA_UNREAD = "com.sotto.app.UNREAD"
     }
 }
 

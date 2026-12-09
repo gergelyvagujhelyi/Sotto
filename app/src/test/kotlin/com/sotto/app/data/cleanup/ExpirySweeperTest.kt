@@ -3,6 +3,8 @@ package com.sotto.app.data.cleanup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 
 class ExpirySweeperTest {
@@ -66,5 +68,51 @@ class ExpirySweeperTest {
         assertFalse(sweepDue(wall + 10_000, mono + 10_000, due, lastSweep = mono, retryMs = 40_000))
         assertEquals(30_000, sweepWaitMs(wall + 10_000, mono + 10_000, due, lastSweep = mono, retryMs = 40_000))
         assertTrue(sweepDue(wall + 40_000, mono + 40_000, due, lastSweep = mono, retryMs = 40_000))
+    }
+
+    @Test
+    fun `the screen coming on sweeps what fell due while the phone slept`() = kotlinx.coroutines.test.runTest {
+        // elapsedRealtime counts the time asleep; the sweeper's timer (delay) doesn't.
+        var monoNow = 1_000_000L
+        io.mockk.mockkStatic(android.os.SystemClock::class)
+        io.mockk.every { android.os.SystemClock.elapsedRealtime() } answers { monoNow }
+        try {
+            // Wall clock: due 100 ms from now. Should the first look come later than that (a slow
+            // machine), it finds it overdue and waits OVERDUE_RETRY_MS (virtual) instead: the same counts.
+            val due = System.currentTimeMillis() + 100
+            val messageDao = io.mockk.mockk<com.sotto.app.data.local.dao.MessageDao>()
+            io.mockk.every { messageDao.observeNextExpiry() } returns kotlinx.coroutines.flow.flowOf(due)
+            io.mockk.coEvery { messageDao.nextExpiry() } returns due
+            val fileDrop = io.mockk.mockk<com.sotto.app.data.media.FileDrop>()
+            io.mockk.every { fileDrop.openedCopies } returns kotlinx.coroutines.flow.MutableStateFlow(0L)
+            io.mockk.every { fileDrop.nextOpenedDue(any()) } returns null
+            val repo = io.mockk.mockk<com.sotto.app.domain.repository.MessageRepository>(relaxed = true)
+            val screenOn = kotlinx.coroutines.flow.MutableStateFlow(0)
+            backgroundScope.launch {
+                ExpirySweeper(repo, messageDao, fileDrop).run(kotlinx.coroutines.flow.flowOf(false), screenOn)
+            }
+            runCurrent()
+            // The first look sweeps; then it waits for the message (100 ms).
+            io.mockk.coVerify(exactly = 1) { repo.deleteExpiredMessages() }
+
+            // The phone sleeps through it: the wall clock and elapsedRealtime go on, the wait doesn't.
+            Thread.sleep(150)
+            monoNow += 60_000
+            runCurrent()
+            io.mockk.coVerify(exactly = 1) { repo.deleteExpiredMessages() }
+
+            // The screen comes on: it is swept then.
+            screenOn.value++
+            runCurrent()
+            io.mockk.coVerify(exactly = 2) { repo.deleteExpiredMessages() }
+
+            // Unlocked a moment later: swept a moment ago (within the retry wait), not again.
+            monoNow += 1_000
+            screenOn.value++
+            runCurrent()
+            io.mockk.coVerify(exactly = 2) { repo.deleteExpiredMessages() }
+        } finally {
+            io.mockk.unmockkStatic(android.os.SystemClock::class)
+        }
     }
 }

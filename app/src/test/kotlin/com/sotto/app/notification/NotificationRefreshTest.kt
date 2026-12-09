@@ -115,4 +115,32 @@ class NotificationRefreshTest {
         // Never by a time that lies ahead.
         assertFalse(justPosted(postedAt = 10_000, now = 9_999))
     }
+
+    @Test
+    fun `a notification that gives more unread messages than its chat has now is out of date`() = runTest {
+        // Sotto stopped between deleting a message whose time ran out and its notification: the
+        // notification still said 2, the chat had 1 left, and the deleted one's text stayed.
+        val unread = mapOf("astrid" to 1, "bjorn" to 0, "cecilia" to 2, "dagny" to 3, "erik" to 0)
+        val shown = mapOf(
+            notificationIdOf("astrid") to 2, // one of its two is gone
+            notificationIdOf("bjorn") to 1, // its only one is gone
+            notificationIdOf("cecilia") to 2, // as posted
+            notificationIdOf("dagny") to 2, // a message on its way in: its own post follows
+        ) // erik: no notification
+        val outdated = outdatedNotifications(shown, unread.keys.toList()) { unread.getValue(it) }
+        assertEquals(listOf("astrid", "bjorn"), outdated)
+    }
+
+    @Test
+    fun `with no chat notification in the shade nothing is read`() = runTest {
+        val outdated = outdatedNotifications(emptyMap(), listOf("astrid")) { error("not to be asked") }
+        assertEquals(emptyList<String>(), outdated)
+    }
+
+    @Test
+    fun `a reaction's or a request's notification with nothing unread is as posted`() = runTest {
+        // Posted for 0 unread ("Wants to connect", a reaction): nothing it lists is gone.
+        val outdated = outdatedNotifications(mapOf(notificationIdOf("astrid") to 0), listOf("astrid")) { 0 }
+        assertEquals(emptyList<String>(), outdated)
+    }
 }

@@ -72,6 +72,8 @@ class ExpiredUnreadTest {
         coEvery { conversationDao.lowerCountsLeftTooHigh() } returns emptyList()
         coEvery { messageDao.sweepExpired(any()) } returns Swept(deleted = 0, lostUnread = emptyList())
         coEvery { messageDao.sweepOlderThan(any()) } returns Swept(deleted = 0, lostUnread = emptyList())
+        // No chat notification in the shade, unless a test says so.
+        every { notifications.shownUnreadCounts() } returns emptyMap()
 
         repo = MessageRepositoryImpl(
             messageDao = messageDao,
@@ -388,5 +390,67 @@ class ExpiredUnreadTest {
         repo.deleteExpiredMessages()
 
         coVerify { groupRepo.unreadMessagesGone("group") }
+    }
+
+    @Test
+    fun `a notification left giving a deleted message is brought up to date at the next sweep`() = runTest {
+        // Sotto stopped between the delete and the notification: this sweep deletes nothing, and
+        // only the shade still lists the message (posted for 1 unread, none left).
+        every { notifications.shownUnreadCounts() } returns mapOf(com.sotto.app.notification.notificationIdOf("conv") to 1)
+        coEvery { messageDao.chatIds() } returns listOf("conv", "group")
+        coEvery { messageDao.unreadToNotify("conv") } returns 0
+
+        repo.deleteExpiredMessages()
+
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid", any()) }
+        coVerify(exactly = 0) { groupRepo.unreadMessagesGone(any()) }
+    }
+
+    @Test
+    fun `a group's notification left giving a deleted message is the group's to bring up to date`() = runTest {
+        every { notifications.shownUnreadCounts() } returns mapOf(com.sotto.app.notification.notificationIdOf("group") to 3)
+        coEvery { messageDao.chatIds() } returns listOf("conv", "group")
+        coEvery { messageDao.unreadToNotify("group") } returns 2
+
+        repo.deleteExpiredMessages()
+
+        coVerify { groupRepo.unreadMessagesGone("group") }
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a notification that gives what is unread is left as it is`() = runTest {
+        every { notifications.shownUnreadCounts() } returns mapOf(com.sotto.app.notification.notificationIdOf("conv") to 1)
+        coEvery { messageDao.chatIds() } returns listOf("conv")
+        coEvery { messageDao.unreadToNotify("conv") } returns 1
+
+        repo.deleteExpiredMessages()
+
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `with no chat notification in the shade the database isn't asked`() = runTest {
+        every { notifications.shownUnreadCounts() } returns emptyMap()
+
+        repo.deleteExpiredMessages()
+
+        coVerify(exactly = 0) { messageDao.chatIds() }
+    }
+
+    @Test
+    fun `one chat whose count can't be read doesn't keep the shade check from the next`() = runTest {
+        every { notifications.shownUnreadCounts() } returns mapOf(
+            com.sotto.app.notification.notificationIdOf("broken") to 1,
+            com.sotto.app.notification.notificationIdOf("conv") to 1,
+        )
+        coEvery { messageDao.chatIds() } returns listOf("broken", "conv")
+        coEvery { messageDao.unreadToNotify("broken") } throws IllegalStateException("database is busy")
+        coEvery { messageDao.unreadToNotify("conv") } returns 0
+
+        repo.deleteExpiredMessages()
+
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid", any()) }
+        coVerify(exactly = 1) { notifications.refreshAfterUnsend(any(), any(), any(), any()) }
     }
 }

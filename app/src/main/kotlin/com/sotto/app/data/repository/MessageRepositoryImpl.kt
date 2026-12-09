@@ -168,6 +168,7 @@ class MessageRepositoryImpl @Inject constructor(
         ).firstOrNull()
         correctCounts()
         tryOrNull { groups.get().prune() }
+        refreshOutdatedNotifications()
         sweepMedia()
         // Passed on once the rest is done: a background job that asked tries again.
         failed?.let { throw it }
@@ -200,6 +201,26 @@ class MessageRepositoryImpl @Inject constructor(
         // what shows is no counted message (a reaction, which isn't stored), and it stays.
         if (messageDao.getUnseenIncomingTexts(id, 1).isEmpty()) return
         unreadMessagesGone(id)
+    }
+
+    /**
+     * The notifications in the shade, checked against what is unread now: one that gives more
+     * unread messages than its chat or group has now is brought up to date (it lists what is
+     * still unread, or goes when nothing is and it keeps no line). The sweep's own list of the
+     * chats that lost unread messages ([sweepWhole]) is lost when Sotto stops between the delete
+     * and the notifications, and such a notification kept the deleted message's text until the
+     * chat was opened. At every sweep, so at each start too (ExpirySweeper).
+     */
+    private suspend fun refreshOutdatedNotifications() {
+        val shown = tryOrNull { notificationManager.shownUnreadCounts() } ?: return
+        if (shown.isEmpty()) return
+        val chatIds = tryOrNull { messageDao.chatIds() } ?: return
+        // A chat whose count can't be read just now is left for the next sweep (none is lower), not the rest.
+        val outdated = com.sotto.app.notification.outdatedNotifications(shown, chatIds) { id ->
+            tryOrNull { messageDao.unreadToNotify(id) } ?: Int.MAX_VALUE
+        }
+        // One chat failing doesn't stop the next.
+        outdated.forEach { id -> tryOrNull { unreadMessagesGone(id) } }
     }
 
     /** [block]'s result, or null when it fails. A stopped job stops here: its cancellation is passed on. */
