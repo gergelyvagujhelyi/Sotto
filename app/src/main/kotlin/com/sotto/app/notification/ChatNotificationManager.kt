@@ -411,13 +411,21 @@ class ChatNotificationManager @Inject constructor(
      * A message of [conversationId] was unsent (ADR-36), or deleted unread when its time ran out:
      * its notification, if it shows, lists only what's still unread, without a sound, and goes
      * when nothing is left. A reaction in it isn't stored: it is kept from the notification
-     * itself ([keptReaction]), and the notification stays for it. So does a [request]'s, not
-     * answered yet: with nothing of theirs left to read, it says again that they want to connect.
+     * itself ([keptReaction]), and the notification stays for it. So does a request's, not
+     * answered yet: with nothing of theirs left to read, it says that they want to connect.
+     * [isRequest] is asked inside the turn, so a request accepted until then counts as accepted.
      */
-    suspend fun refreshAfterUnsend(conversationId: String, senderId: String, senderName: String, request: Boolean = false) = turn.take {
+    suspend fun refreshAfterUnsend(
+        conversationId: String,
+        senderId: String,
+        senderName: String,
+        isRequest: suspend () -> Boolean = { false },
+    ) = turn.take {
         val id = conversationId.hashCode() and Int.MAX_VALUE
         val cancelled = cancels[id]
-        val reaction = keptReaction(id)
+        // Only for a notification that shows: none is made for one that doesn't.
+        val reaction = if (showsOrJustPosted(id)) keptReaction(id) else null
+        val request = reaction == null && isRequest()
         refreshNotification(
             isShowing = { showsOrJustPosted(id) },
             anythingUnread = { messageDao.getUnseenIncomingTexts(conversationId, 1).isNotEmpty() },
@@ -444,7 +452,7 @@ class ChatNotificationManager @Inject constructor(
     suspend fun refreshGroupAfterUnsend(groupId: String, groupTitle: String, names: Map<String, String>) = turn.take {
         val id = groupId.hashCode() and Int.MAX_VALUE
         val cancelled = cancels[id]
-        val reaction = keptReaction(id)
+        val reaction = if (showsOrJustPosted(id)) keptReaction(id) else null
         refreshNotification(
             isShowing = { showsOrJustPosted(id) },
             anythingUnread = { messageDao.getUnseenGroupTexts(groupId, 1).isNotEmpty() },

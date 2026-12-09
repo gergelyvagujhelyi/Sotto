@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import org.junit.After
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -117,7 +118,7 @@ class ExpiredUnreadTest {
         repo.deleteExpiredMessages()
 
         // Brought up to date: it lists what is still unread, and goes when nothing is.
-        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid", any()) }
         // No history limit is set: nothing is deleted by age.
         coVerify(exactly = 0) { messageDao.sweepOlderThan(any()) }
     }
@@ -131,7 +132,12 @@ class ExpiredUnreadTest {
 
         repo.deleteExpiredMessages()
 
-        coVerify { notifications.refreshAfterUnsend("req", "peer", "Astrid", request = true) }
+        val isRequest = io.mockk.slot<suspend () -> Boolean>()
+        coVerify { notifications.refreshAfterUnsend("req", "peer", "Astrid", capture(isRequest)) }
+        assertTrue(isRequest.captured())
+        // Asked as it is when the notification's turn comes: accepted by then, it is no request.
+        coEvery { conversationDao.getByIdOnce("req") } returns conv.copy(id = "req", isApproved = true)
+        assertFalse(isRequest.captured())
     }
 
     @Test
@@ -151,7 +157,7 @@ class ExpiredUnreadTest {
 
         repo.deleteExpiredMessages()
 
-        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid", any()) }
     }
 
     @Test
@@ -184,7 +190,7 @@ class ExpiredUnreadTest {
 
         runCatching { repo.deleteExpiredMessages() }
 
-        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid", any()) }
     }
 
     @Test
@@ -206,7 +212,7 @@ class ExpiredUnreadTest {
 
         runCatching { repo.deleteExpiredMessages() }
 
-        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid", any()) }
     }
 
     @Test
@@ -225,7 +231,7 @@ class ExpiredUnreadTest {
         }
         sweep.join()
 
-        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid", any()) }
     }
 
     @Test
@@ -241,7 +247,7 @@ class ExpiredUnreadTest {
         }
         sweep.join()
 
-        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid", any()) }
         coVerify(exactly = 0) { messageDao.sweepOlderThan(any()) }
     }
 
@@ -283,7 +289,7 @@ class ExpiredUnreadTest {
 
         coVerify { conversationDao.lowerCountsLeftTooHigh() }
         // It gave the old number: it lists what is unread now, and goes when nothing is.
-        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid", any()) }
     }
 
     @Test
@@ -306,7 +312,7 @@ class ExpiredUnreadTest {
 
         repo.deleteExpiredMessages()
 
-        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid", any()) }
     }
 
     @Test
@@ -358,7 +364,7 @@ class ExpiredUnreadTest {
         }
         sweep.join()
 
-        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid", any()) }
     }
 
     @Test
@@ -377,7 +383,7 @@ class ExpiredUnreadTest {
     @Test
     fun `one chat whose notification can't be brought up to date doesn't stop the next`() = runTest {
         expiredUnreadIn("conv", "group")
-        coEvery { notifications.refreshAfterUnsend("conv", any(), any()) } throws IllegalStateException("no such channel")
+        coEvery { notifications.refreshAfterUnsend("conv", any(), any(), any()) } throws IllegalStateException("no such channel")
 
         repo.deleteExpiredMessages()
 

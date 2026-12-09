@@ -226,9 +226,11 @@ class MessageRepositoryImpl @Inject constructor(
         if (id == activeConversationId) return
         notificationManager.refreshAfterUnsend(
             id, chat.contactId, contactDao.getByUserId(chat.contactId)?.displayName ?: chat.contactId.take(8),
-            request = !chat.isApproved,
-        )
+        ) { isUnansweredRequest(id) }
     }
+
+    /** Whether the chat [id] is a request not answered yet, as it is now (Accept may have come since it was read). */
+    private suspend fun isUnansweredRequest(id: String): Boolean = conversationDao.getByIdOnce(id)?.isApproved == false
 
     /**
      * Removes media files whose message is gone. Messages go in bulk (disappearing,
@@ -1800,8 +1802,7 @@ class MessageRepositoryImpl @Inject constructor(
             try {
                 notificationManager.refreshAfterUnsend(
                     conversation.id, senderId, contactDao.getByUserId(senderId)?.displayName ?: senderId.take(8),
-                    request = !conversation.isApproved,
-                )
+                ) { isUnansweredRequest(conversation.id) }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
