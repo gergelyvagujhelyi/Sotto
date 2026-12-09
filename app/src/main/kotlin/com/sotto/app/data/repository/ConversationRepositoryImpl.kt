@@ -78,8 +78,8 @@ class ConversationRepositoryImpl @Inject constructor(
         contactDao.clearGroupOnly(chat.contactId)
         // It was no request (a chat made as accepted a moment ago): nothing of one to settle.
         if (chat.isApproved) return
-        // Unread is what they wrote. A request from before "Wants to connect" stopped being
-        // counted has one too many: it goes now, as the count first shows now.
+        // Unread is what they wrote. A request from before 0.7.49 counted its "Wants to connect"
+        // too; every sweep lowers that, and this puts it right for one accepted before a sweep ran.
         conversationDao.capUnreadToUnseen(conversationId)
         // Whatever becomes of the notification, the request is accepted: no failure here is
         // passed on to the caller, which has the user's name still to send.
