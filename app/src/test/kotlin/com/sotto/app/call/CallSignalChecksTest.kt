@@ -302,11 +302,11 @@ class CallSignalChecksTest {
     }
 
     @Test
-    fun `an offer 13 minutes ahead of the phone's clock doesn't ring, and Diagnostics says it was ahead`() {
+    fun `an offer 14 minutes ahead of the phone's clock doesn't ring, and Diagnostics says it was ahead`() {
         val made = callManager()
-        made.handleIncomingSignal(signal("call_offer", callId = "$UUID.${System.currentTimeMillis() + 13 * 60_000}"))
+        made.handleIncomingSignal(signal("call_offer", callId = "$UUID.${System.currentTimeMillis() + 14 * 60_000}"))
         verify(timeout = WAIT_MS) {
-            deliveryLog.callNotRung(CallNotRung.CLOCK, match { it in -13 * 60_000L..-12 * 60_000L }, any())
+            deliveryLog.callNotRung(CallNotRung.CLOCK, match { it in -14 * 60_000L..-13 * 60_000L }, any())
         }
         assertNull(made.callState.value)
     }

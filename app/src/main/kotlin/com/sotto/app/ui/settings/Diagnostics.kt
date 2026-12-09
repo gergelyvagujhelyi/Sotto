@@ -114,7 +114,7 @@ private fun roundUp(ms: Long): Long {
 private fun callNotRungValue(reason: com.sotto.app.connection.CallNotRung, skewMs: Long, at: String): UiText = when (reason) {
     com.sotto.app.connection.CallNotRung.CLOCK -> UiText.res(
         if (skewMs < 0) com.sotto.app.R.string.diag_call_not_rung_ahead else com.sotto.app.R.string.diag_call_not_rung_behind,
-        // Rounded up: one refused just past the 12 minutes says 13, not 12.
+        // Rounded up: one refused just past the 13 minutes says 14, not 13.
         durationText(roundUp(if (skewMs < 0) -skewMs else skewMs)),
         at,
     )

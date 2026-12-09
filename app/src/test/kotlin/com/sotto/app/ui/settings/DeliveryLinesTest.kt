@@ -167,10 +167,10 @@ class DeliveryLinesTest {
             UiText.res(R.string.diag_call_not_rung_ahead, UiText.res(R.string.diag_minutes, 13), "t${now - 6}"),
             shown(CallNotRung.CLOCK, skewMs = -13 * 60_000),
         )
-        // Just past the 12 minutes is said as 13: "12 min" would be inside what rings.
+        // Just past the 13 minutes is said as 14: "13 min" would be inside what rings.
         assertEquals(
-            UiText.res(R.string.diag_call_not_rung_behind, UiText.res(R.string.diag_minutes, 13), "t${now - 6}"),
-            shown(CallNotRung.CLOCK, skewMs = 12 * 60_000 + 1),
+            UiText.res(R.string.diag_call_not_rung_behind, UiText.res(R.string.diag_minutes, 14), "t${now - 6}"),
+            shown(CallNotRung.CLOCK, skewMs = 13 * 60_000 + 1),
         )
         assertEquals(
             UiText.res(R.string.diag_call_not_rung_behind, UiText.res(R.string.diag_hours, 3), "t${now - 6}"),

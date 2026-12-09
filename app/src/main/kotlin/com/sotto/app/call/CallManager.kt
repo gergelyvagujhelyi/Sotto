@@ -451,7 +451,7 @@ class CallManager @Inject constructor(
             /** Why this offer doesn't ring, for Settings > Diagnostics (other signals ring nothing). */
             fun notRung(reason: com.sotto.app.connection.CallNotRung, skewMs: Long = 0) {
                 // Written away from the main thread: the first write reads the log from storage.
-                if (signal.signalType == "call_offer") scope.launch(Dispatchers.IO) { deliveryLog.callNotRung(reason, skewMs) }
+                if (signal.signalType == "call_offer") scope.launch(diagnosticsDispatcher) { deliveryLog.callNotRung(reason, skewMs) }
             }
             // --- Contact resolution + signature verification outside the mutex
             // so network requests don't block ICE candidate / hangup processing.
@@ -2508,6 +2508,8 @@ class CallManager @Inject constructor(
      * the next call's request.
      */
     private val tdlsDispatcher = Dispatchers.IO.limitedParallelism(1)
+    /** Diagnostics notes of calls that didn't ring, written one at a time in the order they came. */
+    private val diagnosticsDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val tdlsGuard by lazy {
         val wifi = context.getSystemService(android.net.wifi.WifiManager::class.java)
         TdlsGuard { address, enabled ->
@@ -2546,10 +2548,11 @@ class CallManager @Inject constructor(
          * taken for replays and don't ring. The relay lets each phone's clock be 5 minutes off
          * (TOKEN_MAX_AGE_MS, server/app/auth.py), so two phones can be 10 minutes apart, and it
          * keeps an offer for a phone that isn't connected for up to 2 minutes
-         * (_PENDING_SIGNAL_TTL, server/app/services/websocket_manager.py). It was 5 minutes:
-         * phones more than that apart never rang each other (#124).
+         * (_PENDING_SIGNAL_TTL, server/app/services/websocket_manager.py); a minute more for the
+         * rest of the way (the relay waiting for an answer before it keeps the offer, the push,
+         * the sign-in). It was 5 minutes: phones more than that apart never rang each other (#124).
          */
-        private const val OFFER_MAX_SKEW_MS = 12 * 60_000L
+        private const val OFFER_MAX_SKEW_MS = 13 * 60_000L
         /**
          * How long a signal is remembered as seen: for as long as an offer can pass the time
          * check after it came (up to twice the window, for an offer whose time is ahead of
@@ -2565,7 +2568,7 @@ class CallManager @Inject constructor(
          * pushed out by the signals after it while a repeat of it could still ring (the relay
          * lets a phone send 100 call signals a minute, MAX_CALL_SIGNALS_PER_MINUTE).
          */
-        private const val MAX_SEEN_SIGNATURES = 2_500
+        private const val MAX_SEEN_SIGNATURES = 2_600
         /** Calls for which early candidates / early hangups are remembered. */
         private const val MAX_EARLY_CALLS = 8
         /** Early ICE candidates older than this are useless (offer never came). */
