@@ -1202,6 +1202,20 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `the sweep puts right a group's count that is higher than the messages there are for it`() = runTest {
+        val id = fika()
+        astrid.repo.sendText(id, "Ett")
+        fetchAll()
+        // As versions before this one left it: the message disappeared unread, and stayed in the count.
+        bjorn.messageDao.rows.remove(bjorn.messageDao.messagesIn(id).single().id)
+        assertEquals(1, bjorn.group(id)!!.unreadCount)
+
+        bjorn.repo.prune()
+
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
+    }
+
+    @Test
     fun `a message that was read while no receipt could go out disappears without the group's notification being touched`() = runTest {
         val id = fika()
         astrid.repo.setTimer(id, 3_600_000)

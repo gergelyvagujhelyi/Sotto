@@ -41,6 +41,9 @@ class ChatNotificationManager @Inject constructor(
     /** One chat notification is read up and posted at a time; see [NotificationTurn]. */
     private val turn = NotificationTurn()
 
+    /** When each notification was last posted (elapsedRealtime), by its id; see [justPosted]. */
+    private val postedAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+
     init {
         createNotificationChannels()
     }
@@ -364,18 +367,29 @@ class ChatNotificationManager @Inject constructor(
      * when nothing is left. (A reaction or "wants to connect" in it isn't stored, so it goes too.)
      */
     suspend fun refreshAfterUnsend(conversationId: String, senderId: String, senderName: String) = turn.take {
-        if (!isShowing(conversationId.hashCode() and Int.MAX_VALUE)) return@take
-        if (messageDao.getUnseenIncomingTexts(conversationId, 1).isEmpty()) return@take cancelNotification(conversationId)
-        postMessageNotification(senderId, senderName, "", conversationId, isReaction = false, silent = true)
+        refreshNotification(
+            isShowing = { showsOrJustPosted(conversationId.hashCode() and Int.MAX_VALUE) },
+            anythingUnread = { messageDao.getUnseenIncomingTexts(conversationId, 1).isNotEmpty() },
+            post = { postMessageNotification(senderId, senderName, "", conversationId, isReaction = false, silent = true) },
+            cancel = { cancelNotification(conversationId) },
+        )
     }
 
     /** As [refreshAfterUnsend], for a group's notification. [names]: the members' names, by id. */
     suspend fun refreshGroupAfterUnsend(groupId: String, groupTitle: String, names: Map<String, String>) = turn.take {
-        if (!isShowing(groupId.hashCode() and Int.MAX_VALUE)) return@take
-        val latest = messageDao.getUnseenGroupTexts(groupId, 1).lastOrNull() ?: return@take cancelNotification(groupId)
-        postGroupNotification(
-            groupId, groupTitle, latest.senderId, names[latest.senderId] ?: latest.senderId.take(8), "",
-            isReaction = false, names = names, silent = true,
+        refreshNotification(
+            isShowing = { showsOrJustPosted(groupId.hashCode() and Int.MAX_VALUE) },
+            anythingUnread = { messageDao.getUnseenGroupTexts(groupId, 1).isNotEmpty() },
+            post = {
+                // The sender of the line posted with it: the newest of what is unread.
+                messageDao.getUnseenGroupTexts(groupId, 1).lastOrNull()?.let { latest ->
+                    postGroupNotification(
+                        groupId, groupTitle, latest.senderId, names[latest.senderId] ?: latest.senderId.take(8), "",
+                        isReaction = false, names = names, silent = true,
+                    )
+                }
+            },
+            cancel = { cancelNotification(groupId) },
         )
     }
 
@@ -497,10 +511,15 @@ class ChatNotificationManager @Inject constructor(
         if (!hasNotificationPermission()) return
         try {
             NotificationManagerCompat.from(context).notify(id, notification)
+            postedAt[id] = android.os.SystemClock.elapsedRealtime()
         } catch (_: SecurityException) {
             // The permission went away just now: nothing to show.
         }
     }
+
+    /** Whether the notification [id] shows, or was posted a moment ago ([justPosted]). */
+    private fun showsOrJustPosted(id: Int): Boolean =
+        isShowing(id) || justPosted(postedAt[id], android.os.SystemClock.elapsedRealtime())
 
     /**
      * How many missed calls the notification [id] counts while it shows; null when it doesn't.

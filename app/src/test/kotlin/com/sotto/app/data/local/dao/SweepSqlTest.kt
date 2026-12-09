@@ -131,6 +131,47 @@ class SweepSqlTest {
     }
 
     @Test
+    fun `a count that is higher than the messages there are for it is put right`() {
+        // As versions before this one left it: an unread message disappeared and stayed in the count.
+        chat("c1", unread = 2)
+        received("Oläst", "c1")
+        received("Sedd", "c1", state = "SEEN")
+        sent("Mitt", "c1")
+        chat("tom", unread = 1)
+        group("g1", unread = 3)
+        received("I gruppen", "g1")
+
+        db.run(CAP_ALL_UNREAD_TO_UNSEEN_SQL)
+        db.run(CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL)
+
+        assertEquals(1L, unreadOf("conversations", "c1"))
+        assertEquals(0L, unreadOf("conversations", "tom"))
+        assertEquals(1L, unreadOf("groups", "g1"))
+    }
+
+    @Test
+    fun `a count that isn't too high is left as it is, and so is a request's`() {
+        // The second message came while the chat was open: one unread, two not marked seen.
+        chat("c1", unread = 1)
+        received("Ett", "c1")
+        received("Två", "c1")
+        // A new contact's request counts its "wants to connect", which is no message.
+        db.insert("conversations", "id" to "ny", "contactId" to "contact of ny", "unreadCount" to 2, "isApproved" to 0)
+        received("Hej", "ny")
+        group("g1", unread = 1)
+        received("Ett", "g1")
+        received("Två", "g1")
+
+        // Not a row touched: the chat list isn't told of a change that isn't one.
+        assertEquals(0, db.run(CAP_ALL_UNREAD_TO_UNSEEN_SQL))
+        assertEquals(0, db.run(CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL))
+
+        assertEquals(1L, unreadOf("conversations", "c1"))
+        assertEquals(2L, unreadOf("conversations", "ny"))
+        assertEquals(1L, unreadOf("groups", "g1"))
+    }
+
+    @Test
     fun `the history limit takes unread messages off the count by their age`() = runTest {
         chat("c1", unread = 2)
         received("Läst, gammalt", "c1", at = 10) // read without a connection

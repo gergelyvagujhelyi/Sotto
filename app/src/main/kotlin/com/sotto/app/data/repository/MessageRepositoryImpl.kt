@@ -133,40 +133,43 @@ class MessageRepositoryImpl @Inject constructor(
     }
 
     override suspend fun deleteExpiredMessages() {
-        // The chats that lost a message nobody had read. Their unread counts went down in the same
-        // step as the delete (MessageDao.sweepExpired); their notifications still list it.
-        val lostUnread = LinkedHashSet<String>()
-        // Not to be stopped between the two (a background job is, when the connection goes): which
-        // chats lost what is only known here, and the next sweep wouldn't find them again.
-        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-            try {
-                val now = System.currentTimeMillis()
-                val expired = messageDao.sweepExpired(now)
-                lostUnread += expired.lostUnread
-                var deleted = expired.deleted
-                // Message-history retention (Settings → Message history).
-                val retentionDays = try {
-                    settingsRepository.get().getPrivacySettings().first().localDataRetentionDays
-                } catch (e: Exception) {
-                    0 // settings unreadable: skip retention, but still clear expired previews below
-                }
-                if (retentionDays > 0) {
-                    val old = messageDao.sweepOlderThan(now - retentionDays * DAY_MS)
-                    lostUnread += old.lostUnread
-                    deleted += old.deleted
-                }
-                if (deleted > 0) {
-                    // Don't keep the plaintext of a deleted message in the conversation list.
-                    conversationDao.clearPreviewsWithoutMessage()
-                }
-            } finally {
-                // Nor in a notification, whatever failed above once it was gone. A delete that
-                // failed named no chat. One chat failing doesn't stop the rest.
-                lostUnread.forEach { chat -> runCatching { unreadMessagesGone(chat) } }
-            }
+        val now = System.currentTimeMillis()
+        // Message-history retention (Settings → Message history).
+        val retentionDays = try {
+            settingsRepository.get().getPrivacySettings().first().localDataRetentionDays
+        } catch (e: Exception) {
+            0 // settings unreadable: skip retention, but still clear expired previews below
         }
+        var deleted = sweepWhole { messageDao.sweepExpired(now) }
+        if (retentionDays > 0) deleted += sweepWhole { messageDao.sweepOlderThan(now - retentionDays * DAY_MS) }
+        if (deleted > 0) {
+            // Don't keep the plaintext of a deleted message in the conversation list.
+            conversationDao.clearPreviewsWithoutMessage()
+        }
+        // No chat counts more unread than there are messages for it. A version before this one
+        // left a message that disappeared unread in the count until the chat was opened.
+        runCatching { conversationDao.capAllUnreadToUnseen() }
         runCatching { groups.get().prune() }
         sweepMedia()
+    }
+
+    /**
+     * One delete of the sweep, whole: the delete, which takes the unread messages among what it
+     * deletes off their chats' counts in the same step ([MessageDao.sweepExpired]), and then the
+     * notifications of those chats, which still list them. Not to be stopped between the two (a
+     * background job is, when the connection goes): which chats lost what is only known here,
+     * and the next sweep wouldn't find them again. A delete that fails names no chat, and one
+     * chat failing doesn't stop the rest. Returns how many messages went.
+     */
+    private suspend fun sweepWhole(delete: suspend () -> com.sotto.app.data.local.dao.Swept): Int {
+        // A job that was told to stop goes no further than the delete it was in: coming out of
+        // the block below doesn't notice by itself.
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val swept = delete()
+            swept.lostUnread.forEach { chat -> runCatching { unreadMessagesGone(chat) } }
+            swept.deleted
+        }
     }
 
     /**

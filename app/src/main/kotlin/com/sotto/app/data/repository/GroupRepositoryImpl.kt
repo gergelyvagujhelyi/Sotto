@@ -1598,6 +1598,8 @@ class GroupRepositoryImpl @Inject constructor(
     /** Drops what belongs to messages that are gone, and held packets nobody came for. */
     suspend fun prune() {
         groupDao.clearPreviewsWithoutMessage()
+        // No group counts more unread than there are messages for it (ConversationDao.capAllUnreadToUnseen).
+        groupDao.capAllUnreadToUnseen()
         groupDao.pruneOrphanCopies()
         groupDao.pruneOrphanReactions()
         groupDao.pruneHeld(env.now() - HELD_KEEP_MS)

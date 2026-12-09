@@ -17,6 +17,12 @@ internal const val CAP_GROUP_UNREAD_TO_UNSEEN_SQL =
     "UPDATE groups SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
         "WHERE messages.conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id = :id"
 
+internal const val CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL =
+    "UPDATE groups SET unreadCount = (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = groups.id AND isOutgoing = 0 AND state = 'DELIVERED') " +
+        "WHERE unreadCount > (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = groups.id AND isOutgoing = 0 AND state = 'DELIVERED')"
+
 @Dao
 interface GroupDao {
 
@@ -59,6 +65,10 @@ interface GroupDao {
     /** As [ConversationDao.capUnreadToUnseen], for a group. */
     @Query(CAP_GROUP_UNREAD_TO_UNSEEN_SQL)
     suspend fun capUnreadToUnseen(id: String)
+
+    /** As [ConversationDao.capAllUnreadToUnseen], for every group. */
+    @Query(CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL)
+    suspend fun capAllUnreadToUnseen()
 
     /** Drop previews whose message is gone (it disappeared): as for 1:1 chats, no plaintext stays in the list. */
     @Query(
