@@ -50,10 +50,18 @@ class FakeGroupDao : GroupDao {
     override suspend fun upsertKeepingListState(group: GroupEntity) { meanwhile(); super.upsertKeepingListState(group) }
     override suspend fun setStatus(id: String, status: String) { groups[id]?.let { groups[id] = it.copy(status = status) } }
     override suspend fun freeze(id: String) { groups[id]?.let { groups[id] = it.copy(frozen = true) } }
+    /** Runs once, inside the next [updatePreview]: a count that takes a while. */
+    var duringCount: (suspend () -> Unit)? = null
+    /** Runs once, inside the next [clearUnread]: a clear that takes a while. */
+    var duringClear: (suspend () -> Unit)? = null
     override suspend fun updatePreview(id: String, preview: String, timestamp: Long, unreadDelta: Int) {
+        duringCount?.also { duringCount = null }?.invoke()
         groups[id]?.let { groups[id] = it.copy(lastMessagePreview = preview, lastMessageTimestamp = timestamp, unreadCount = it.unreadCount + unreadDelta) }
     }
-    override suspend fun clearUnread(id: String) { groups[id]?.let { groups[id] = it.copy(unreadCount = 0) } }
+    override suspend fun clearUnread(id: String) {
+        duringClear?.also { duringClear = null }?.invoke()
+        groups[id]?.let { groups[id] = it.copy(unreadCount = 0) }
+    }
     /** As MessageDao.lowerGroupUnread, which [FakeMessageDao] passes on to here. */
     fun lowerUnread(id: String, by: Int) {
         groups[id]?.let { groups[id] = it.copy(unreadCount = maxOf(it.unreadCount - by, 0)) }
