@@ -1,7 +1,6 @@
 package com.sotto.app.ui.chat
 
 import android.util.Log
-import androidx.annotation.StringRes
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,6 +14,7 @@ import com.sotto.app.domain.repository.MessageRepository
 import com.sotto.app.domain.usecase.SendMessageUseCase
 import com.sotto.app.domain.usecase.SendMyNameUseCase
 import com.sotto.app.ui.text.UiText
+import com.sotto.app.ui.text.namedText
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -227,8 +227,8 @@ class ChatViewModel @Inject constructor(
             conv == null -> UiText.res(R.string.chat_error_conversation_gone)
             conversationRepository.observeBlocked(contactId).first() ->
                 UiText.res(R.string.chat_error_blocked_send)
-            conv.peerDeleted -> namedUiText(conv.contactDisplayName, R.string.chat_error_peer_deleted_named, R.string.chat_error_peer_deleted)
-            conv.needsSessionReset -> namedUiText(conv.contactDisplayName, R.string.chat_error_keys_rotated_named, R.string.chat_error_keys_rotated)
+            conv.peerDeleted -> namedText(conv.contactDisplayName, R.string.chat_error_peer_deleted_named, R.string.chat_error_peer_deleted)
+            conv.needsSessionReset -> namedText(conv.contactDisplayName, R.string.chat_error_keys_rotated_named, R.string.chat_error_keys_rotated)
             !conv.isApproved -> UiText.res(R.string.chat_error_accept_before_reply)
             else -> null
         }
@@ -575,8 +575,8 @@ class ChatViewModel @Inject constructor(
                 conv == null -> UiText.res(R.string.chat_error_conversation_gone)
                 conversationRepository.observeBlocked(contactId).first() ->
                     UiText.res(R.string.chat_error_blocked_react)
-                conv.peerDeleted -> namedUiText(conv.contactDisplayName, R.string.chat_error_peer_deleted_named, R.string.chat_error_peer_deleted)
-                conv.needsSessionReset -> namedUiText(conv.contactDisplayName, R.string.chat_error_keys_rotated_named, R.string.chat_error_keys_rotated)
+                conv.peerDeleted -> namedText(conv.contactDisplayName, R.string.chat_error_peer_deleted_named, R.string.chat_error_peer_deleted)
+                conv.needsSessionReset -> namedText(conv.contactDisplayName, R.string.chat_error_keys_rotated_named, R.string.chat_error_keys_rotated)
                 !conv.isApproved -> UiText.res(R.string.chat_error_accept_before_react)
                 else -> null
             }
@@ -641,6 +641,3 @@ class ChatViewModel @Inject constructor(
     }
 }
 
-/** [named] with the person's name, or [unnamed] ("They …") when the chat has none to show. */
-internal fun namedUiText(name: String?, @StringRes named: Int, @StringRes unnamed: Int): UiText =
-    name?.takeIf { it.isNotBlank() }?.let { UiText.res(named, it) } ?: UiText.res(unnamed)

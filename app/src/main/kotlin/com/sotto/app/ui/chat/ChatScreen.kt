@@ -133,7 +133,8 @@ import com.sotto.app.ui.components.DaySeparator
 import com.sotto.app.ui.components.TopBarIconButton
 import com.sotto.app.ui.components.Avatar
 import com.sotto.app.ui.components.KeyChangeEventItem
-import com.sotto.app.ui.components.namedText
+import com.sotto.app.ui.text.asString
+import com.sotto.app.ui.text.namedText
 import com.sotto.app.ui.components.MessageBubble
 import com.sotto.app.ui.components.MessageRequestActions
 import com.sotto.app.ui.components.SoftButton
@@ -968,7 +969,7 @@ fun ChatContent(
                                 icon = Icons.Rounded.PersonOff,
                                 tint = MaterialTheme.colorScheme.error,
                                 title = stringResource(R.string.chat_account_deleted),
-                                body = namedText(contactName, R.string.chat_error_peer_deleted_named, R.string.chat_error_peer_deleted),
+                                body = namedText(contactName, R.string.chat_error_peer_deleted_named, R.string.chat_error_peer_deleted).asString(),
                                 modifier = guard,
                             )
                             SessionNotice.Reestablishing -> NoticeCard(
@@ -982,7 +983,7 @@ fun ChatContent(
                             SessionNotice.KeysRotated -> NoticeCard(
                                 icon = Icons.Rounded.Key,
                                 tint = SottoTheme.colors.warning,
-                                title = namedText(contactName, R.string.chat_keys_rotated_named, R.string.chat_keys_rotated),
+                                title = namedText(contactName, R.string.chat_keys_rotated_named, R.string.chat_keys_rotated).asString(),
                                 body = stringResource(R.string.chat_keys_rotated_body),
                                 onClick = onReEstablishSession,
                                 modifier = guard,
@@ -1058,7 +1059,7 @@ fun ChatContent(
                         placeholder = when {
                             group != null && !group.canSend -> group.composerHint ?: stringResource(R.string.group_composer_cant_send)
                             isBlocked -> stringResource(R.string.chat_composer_blocked)
-                            peerDeleted -> namedText(contactName, R.string.chat_composer_peer_deleted_named, R.string.chat_composer_peer_deleted)
+                            peerDeleted -> stringResource(R.string.chat_composer_peer_deleted)
                             needsSessionReset -> stringResource(R.string.chat_composer_keys_rotated)
                             else -> stringResource(R.string.chat_composer_hint)
                         },

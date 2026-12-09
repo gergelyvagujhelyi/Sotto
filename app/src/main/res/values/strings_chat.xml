@@ -60,7 +60,6 @@
     <string name="chat_composer_hint">Message</string>
     <string name="chat_composer_blocked">Contact blocked</string>
     <string name="chat_composer_peer_deleted">They deleted their account</string>
-    <string name="chat_composer_peer_deleted_named">%1$s deleted their account</string>
     <string name="chat_composer_keys_rotated">Tap the banner above to go on</string>
     <string name="chat_send">Send</string>
     <string name="chat_encryption_notice">Messages and calls are end-to-end encrypted. No one outside this chat, not even the relay, can read or hear them.</string>

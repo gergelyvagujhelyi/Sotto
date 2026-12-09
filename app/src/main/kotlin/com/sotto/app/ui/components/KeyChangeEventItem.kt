@@ -1,6 +1,5 @@
 package com.sotto.app.ui.components
 
-import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.PersonOff
@@ -10,11 +9,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.sotto.app.R
 import com.sotto.app.domain.model.MessageState
-
-/** [named] with the person's name when there is one, [unnamed] ("They …") when there isn't. */
-@Composable
-fun namedText(name: String?, @StringRes named: Int, @StringRes unnamed: Int): String =
-    name?.takeIf { it.isNotBlank() }?.let { stringResource(named, it) } ?: stringResource(unnamed)
+import com.sotto.app.ui.text.asString
+import com.sotto.app.ui.text.namedText
 
 @Composable
 fun KeyChangeEventItem(
@@ -28,9 +24,9 @@ fun KeyChangeEventItem(
     val label = when (state) {
         MessageState.KEY_ROTATED_LOCAL -> stringResource(R.string.chat_event_keys_rotated_local)
         MessageState.KEY_ROTATED_REMOTE ->
-            namedText(name, R.string.chat_event_keys_rotated_remote_named, R.string.chat_event_keys_rotated_remote)
+            namedText(name, R.string.chat_event_keys_rotated_remote_named, R.string.chat_event_keys_rotated_remote).asString()
         MessageState.ACCOUNT_DELETED ->
-            namedText(name, R.string.chat_event_account_deleted_named, R.string.chat_event_account_deleted)
+            namedText(name, R.string.chat_event_account_deleted_named, R.string.chat_event_account_deleted).asString()
         else -> stringResource(R.string.chat_event_keys_changed)
     }
     val colors = MaterialTheme.colorScheme

@@ -62,7 +62,6 @@
     <string name="chat_composer_hint">Üzenet</string>
     <string name="chat_composer_blocked">Ismerős letiltva</string>
     <string name="chat_composer_peer_deleted">Törölte a fiókját</string>
-    <string name="chat_composer_peer_deleted_named">%1$s törölte a fiókját</string>
     <string name="chat_composer_keys_rotated">Koppints a fenti sávra a folytatáshoz</string>
     <string name="chat_send">Küldés</string>
     <string name="chat_encryption_notice">Az üzenetek és a hívások végponttól végpontig titkosítottak. Rajtatok kívül senki, még a szerver sem olvashatja vagy hallhatja őket.</string>

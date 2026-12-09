@@ -4,7 +4,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
-- **A chat's notices name the person** — When the other person changed their keys or deleted their account, the chat said "They changed their keys", "They deleted their account", "Their keys changed" and so on: in the chat's history, on the notice card at the top, in the message field and in the error a send or a reaction then gets. They now say who: "Bjorn changed their keys", "Bjorn's keys changed", "Bjorn deleted their account" (in Hungarian "Bjorn lecserélte a kulcsait", "Bjorn kulcsai megváltoztak", "Bjorn törölte a fiókját"). The name is the one the chat shows at the top, read when the notice is shown, so renaming the contact renames the old notices too. Where a chat has no name to show, the notice says "They" as before (#71).
+- **A chat's notices name the person** — When the other person changed their keys or deleted their account, the chat said "They changed their keys", "They deleted their account", "Their keys changed" and so on: in the chat's history, on the notice card at the top and in the error a send or a reaction then gets. They now say who: "Bjorn changed their keys", "Bjorn's keys changed", "Bjorn deleted their account" (in Hungarian "Bjorn lecserélte a kulcsait", "Bjorn kulcsai megváltoztak", "Bjorn törölte a fiókját"). The name is the one the chat shows at the top (for someone who set no name, the short id shown there), read when the notice is shown, so renaming the contact renames the old notices too. The message field keeps its short "They deleted their account", so a long name can't cut it off; the name is in the title just above it (#71).
 
 ## 0.7.51 — 2026-12-09
 
