@@ -605,8 +605,9 @@ class CallManager @Inject constructor(
             }
 
             // Applied in the order the signals came: an offer's ICE candidates and hangup, or the
-            // next call, are checked alongside it and may be done first.
-            if (!turnPassed.get()) previousTurn?.join()
+            // next call, are checked alongside it and may be done first. (One that gave its place
+            // up for a lookup still waits for those before it; the ones after it don't wait.)
+            previousTurn?.join()
 
             // --- Replay check + lightweight validation under the mutex (no I/O).
             // All _pendingNewContact reads/writes are inside this lock so the
