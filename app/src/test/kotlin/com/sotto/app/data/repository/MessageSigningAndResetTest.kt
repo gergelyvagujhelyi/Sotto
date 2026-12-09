@@ -840,6 +840,16 @@ class MessageSigningAndResetTest {
     }
 
     @Test
+    fun `a message for a chat that is opened as it arrives isn't left counted, nor notified`() = runTest {
+        // Stored and counted with the chat closed; the user opens it in that moment.
+        coEvery { messageDao.insertReceived(any(), any()) } coAnswers { repo.setActiveConversation("conv") }
+        receivePhoto(approved = true)
+        coVerify { messageDao.insertReceived(match<MessageEntity> { it.id == "p1" }, countUnread = true) }
+        coVerify { conversationDao.clearUnread("conv") }
+        coVerify(exactly = 0) { notifications.showMessageNotification(any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
     fun `a message for the open chat is stored without being counted`() = runTest {
         repo.setActiveConversation("conv")
         receivePhoto(approved = true)

@@ -47,6 +47,24 @@ interface GroupDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(group: GroupEntity)
 
+    /**
+     * [upsert] over a stored row, keeping that row's unread count and its line for the chat
+     * list as they are now. Those two change without the group's lock: opening the group
+     * clears the count, the sweep lowers it and drops the line of a message that is gone. A row
+     * read under the lock and written back later brought the old count and line back.
+     */
+    @Transaction
+    suspend fun upsertKeepingListState(group: GroupEntity) {
+        val stored = get(group.id)
+        upsert(
+            if (stored == null) group else group.copy(
+                lastMessagePreview = stored.lastMessagePreview,
+                lastMessageTimestamp = stored.lastMessageTimestamp,
+                unreadCount = stored.unreadCount,
+            ),
+        )
+    }
+
     @Query("UPDATE groups SET status = :status WHERE id = :id")
     suspend fun setStatus(id: String, status: String)
 

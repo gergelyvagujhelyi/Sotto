@@ -41,7 +41,12 @@ class FakeGroupDao : GroupDao {
     override fun observe(id: String): Flow<GroupEntity?> = flow { emit(groups[id]) }
     override suspend fun get(id: String) = groups[id]
     override suspend fun getAll() = groups.values.toList()
-    override suspend fun upsert(group: GroupEntity) { groups[group.id] = group }
+    /** Runs once, just before the next write of a group row: what something else does to it in between. */
+    var beforeWrite: (() -> Unit)? = null
+    private fun meanwhile() { beforeWrite?.also { beforeWrite = null }?.invoke() }
+    override suspend fun upsert(group: GroupEntity) { meanwhile(); groups[group.id] = group }
+    // One step of the database: nothing comes between its reading and its writing.
+    override suspend fun upsertKeepingListState(group: GroupEntity) { meanwhile(); super.upsertKeepingListState(group) }
     override suspend fun setStatus(id: String, status: String) { groups[id]?.let { groups[id] = it.copy(status = status) } }
     override suspend fun freeze(id: String) { groups[id]?.let { groups[id] = it.copy(frozen = true) } }
     override suspend fun updatePreview(id: String, preview: String, timestamp: Long, unreadDelta: Int) {
@@ -219,8 +224,13 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
     override suspend fun lowerGroupUnread(id: String, by: Int) { groups?.lowerUnread(id, by) }
     override suspend fun raiseChatUnread(conversationId: String) {}
     override suspend fun raiseGroupUnread(id: String) { groups?.raiseUnread(id) }
+    /** Runs once, right after the next received message is stored: what the user does in that moment. */
+    var afterStore: (() -> Unit)? = null
     // The interface's own steps, not the delegate's.
-    override suspend fun insertReceived(message: MessageEntity, countUnread: Boolean) = super.insertReceived(message, countUnread)
+    override suspend fun insertReceived(message: MessageEntity, countUnread: Boolean) {
+        super.insertReceived(message, countUnread)
+        afterStore?.also { afterStore = null }?.invoke()
+    }
     override suspend fun wipeReceivedUnsent(chatId: String, messageId: String) = super.wipeReceivedUnsent(chatId, messageId)
     override suspend fun sweepExpired(now: Long) = super.sweepExpired(now)
     override suspend fun sweepOlderThan(beforeTimestamp: Long) = super.sweepOlderThan(beforeTimestamp)

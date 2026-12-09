@@ -1202,6 +1202,36 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `a change to the group that is taken in while its unread count goes down doesn't bring the old count back`() = runTest {
+        val id = fika()
+        astrid.repo.sendText(id, "Ett")
+        fetchAll()
+        assertEquals(1, bjorn.group(id)!!.unreadCount)
+        // Astrid sets a timer. While Bjorn's phone takes the change in, the count goes to nothing:
+        // he opens the group, or its unread message disappears. Neither waits for the group's lock.
+        astrid.repo.setTimer(id, 3_600_000)
+        bjorn.groupDao.beforeWrite = { bjorn.groupDao.groups[id] = bjorn.groupDao.groups[id]!!.copy(unreadCount = 0, lastMessagePreview = null) }
+        bjorn.fetch()
+
+        assertEquals(3_600_000, bjorn.group(id)!!.timerMs)
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
+        assertNull(bjorn.group(id)!!.lastMessagePreview)
+    }
+
+    @Test
+    fun `a message for a group that is opened as it arrives isn't left counted, nor notified`() = runTest {
+        val id = fika()
+        bjorn.notified.clear()
+        astrid.repo.sendText(id, "Ett")
+        // Bjorn opens the group in the moment the message is stored (and counted, the group being closed then).
+        bjorn.messageDao.afterStore = { bjorn.repo.setActiveGroup(id) }
+        bjorn.fetch()
+
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
+        assertEquals(emptyList<Pair<String, String>>(), bjorn.notified)
+    }
+
+    @Test
     fun `the sweep puts right a group's count that is higher than the messages there are for it`() = runTest {
         val id = fika()
         astrid.repo.sendText(id, "Ett")

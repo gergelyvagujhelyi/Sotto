@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import org.junit.After
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -229,6 +230,23 @@ class ExpiredUnreadTest {
 
         coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
         coVerify(exactly = 0) { messageDao.sweepOlderThan(any()) }
+    }
+
+    @Test
+    fun `a sweep that is stopped during its delete still takes the messages' words off the chat list`() = runTest {
+        // The next sweep deletes nothing, and so wouldn't look at the chat list's lines again.
+        var cleared = false
+        coEvery { conversationDao.clearPreviewsWithoutMessage() } coAnswers { yield(); cleared = true }
+        val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
+            coEvery { messageDao.sweepExpired(any()) } coAnswers {
+                this@launch.cancel()
+                Swept(deleted = 1, lostUnread = emptyList())
+            }
+            repo.deleteExpiredMessages()
+        }
+        sweep.join()
+
+        assertTrue(cleared)
     }
 
     @Test

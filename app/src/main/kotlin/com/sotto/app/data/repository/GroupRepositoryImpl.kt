@@ -1007,23 +1007,26 @@ class GroupRepositoryImpl @Inject constructor(
             else -> GroupStatus.REMOVED
         }
         val now = env.now()
-        groupDao.upsert(
-            GroupEntity(
-                id = roster.groupId,
-                title = roster.title,
-                adminId = roster.admin,
-                epoch = roster.epoch,
-                timerMs = roster.timerMs,
-                status = newStatus.wire,
-                roster = json.encodeToString(GroupRoster.serializer(), roster),
-                invitedBy = if (newStatus == GroupStatus.INVITED || newStatus == GroupStatus.JOINING) invitedBy ?: previousGroup?.invitedBy else null,
-                frozen = previousGroup?.frozen ?: false,
-                lastMessagePreview = previousGroup?.lastMessagePreview,
-                lastMessageTimestamp = previousGroup?.lastMessageTimestamp,
-                unreadCount = previousGroup?.unreadCount ?: 0,
-                createdAt = previousGroup?.createdAt ?: now,
-            ),
+        val entity = GroupEntity(
+            id = roster.groupId,
+            title = roster.title,
+            adminId = roster.admin,
+            epoch = roster.epoch,
+            timerMs = roster.timerMs,
+            status = newStatus.wire,
+            roster = json.encodeToString(GroupRoster.serializer(), roster),
+            invitedBy = if (newStatus == GroupStatus.INVITED || newStatus == GroupStatus.JOINING) invitedBy ?: previousGroup?.invitedBy else null,
+            frozen = previousGroup?.frozen ?: false,
+            lastMessagePreview = previousGroup?.lastMessagePreview,
+            lastMessageTimestamp = previousGroup?.lastMessageTimestamp,
+            unreadCount = previousGroup?.unreadCount ?: 0,
+            createdAt = previousGroup?.createdAt ?: now,
         )
+        // An invitation or a new group starts with no line and nothing unread. A stored group
+        // keeps its line and its unread count as they are now, not as [previousGroup] had them:
+        // it was read a while ago (keys may have been fetched since), and both change outside
+        // the group's lock.
+        if (previousGroup == null) groupDao.upsert(entity) else groupDao.upsertKeepingListState(entity)
         val oldMembers = groupDao.getMembers(roster.groupId).associateBy { it.userId }
         val members = roster.members.map { m ->
             val old = oldMembers[m.userId]
@@ -1395,11 +1398,15 @@ class GroupRepositoryImpl @Inject constructor(
             relayId = inbound.relayId,
         )
         // Counted as unread in the step that stores it, unless the group is open (MessageDao.insertReceived).
-        val active = activeGroupId == group.id
-        messageDao.insertReceived(entity, countUnread = !active)
+        val activeWhenStored = activeGroupId == group.id
+        messageDao.insertReceived(entity, countUnread = !activeWhenStored)
         val senderName = nameOf(group.id, packet.sender)
         val shown = shownText(entity)
-        groupDao.updatePreview(group.id, withSender(shown, senderName), inbound.timestamp, 0)
+        val active = activeGroupId == group.id
+        // Opened since it was stored and counted: it is on screen, and counts no more.
+        if (!activeWhenStored && active) groupDao.clearUnread(group.id)
+        // Closed since: it counts after all.
+        groupDao.updatePreview(group.id, withSender(shown, senderName), inbound.timestamp, if (activeWhenStored && !active) 1 else 0)
         if (!active) env.notifyMessage(group, packet.sender, senderName, shown, isReaction = false, names = memberNames(group.id))
     }
 
