@@ -28,6 +28,30 @@ data class UnseenGroupText(
     val albumIndex: Int = 0,
 )
 
+// The SQL of the queries that say what is unread, in constants: a unit test runs these very
+// strings on SQLite (UnreadSqlTest), which it can't do with Room's own code.
+
+internal const val UNSEEN_INCOMING_TEXTS_SQL =
+    "SELECT text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM messages " +
+        "WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED' " +
+        "ORDER BY rowid DESC " +
+        "LIMIT MIN(:limit, COALESCE((SELECT unreadCount FROM conversations WHERE id = :conversationId), 0))) ORDER BY timestamp ASC"
+
+internal const val UNSEEN_GROUP_TEXTS_SQL =
+    "SELECT senderId, plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT * FROM messages " +
+        "WHERE conversationId = :groupId AND isOutgoing = 0 AND state = 'DELIVERED' ORDER BY rowid DESC " +
+        "LIMIT MIN(:limit, COALESCE((SELECT unreadCount FROM groups WHERE id = :groupId), 0))) " +
+        "ORDER BY timestamp ASC"
+
+internal const val UNREAD_TO_NOTIFY_SQL =
+    "SELECT MIN(COALESCE((SELECT unreadCount FROM conversations WHERE id = :id), " +
+        "(SELECT unreadCount FROM groups WHERE id = :id), 0), " +
+        "(SELECT COUNT(*) FROM messages WHERE conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED'))"
+
+internal const val COUNTS_AS_UNREAD_SQL =
+    "SELECT EXISTS (SELECT 1 FROM (SELECT id FROM messages WHERE conversationId = :chatId AND isOutgoing = 0 " +
+        "AND state = 'DELIVERED' ORDER BY rowid DESC LIMIT MAX(:unread, 0)) WHERE id = :messageId)"
+
 @Dao
 interface MessageDao {
 
@@ -75,12 +99,7 @@ interface MessageDao {
      * the table late with an early time. A received message is stored once and never stored
      * again, so its rowid is its place in the order of arrival.
      */
-    @Query(
-        "SELECT text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM messages " +
-            "WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED' " +
-            "ORDER BY rowid DESC " +
-            "LIMIT MIN(:limit, COALESCE((SELECT unreadCount FROM conversations WHERE id = :conversationId), 0))) ORDER BY timestamp ASC"
-    )
+    @Query(UNSEEN_INCOMING_TEXTS_SQL)
     suspend fun getUnseenIncomingTexts(conversationId: String, limit: Int): List<UnseenText>
 
     @Query("SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED'")
@@ -91,12 +110,17 @@ interface MessageDao {
      * chat list counts as unread, and no more than there are messages for it (the count can
      * hold a "wants to connect" line, which is no message).
      */
-    @Query(
-        "SELECT MIN(COALESCE((SELECT unreadCount FROM conversations WHERE id = :id), " +
-            "(SELECT unreadCount FROM groups WHERE id = :id), 0), " +
-            "(SELECT COUNT(*) FROM messages WHERE conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED'))"
-    )
+    @Query(UNREAD_TO_NOTIFY_SQL)
     suspend fun unreadToNotify(id: String): Int
+
+    /**
+     * Whether the received message [messageId] is one of the [unread] messages that its chat or
+     * group [chatId] counts as unread: one of the last [unread] to arrive that aren't marked seen
+     * ([getUnseenIncomingTexts]). Asked before such a message is emptied, so that the count can
+     * be one fewer: afterwards it's no longer among them.
+     */
+    @Query(COUNTS_AS_UNREAD_SQL)
+    suspend fun countsAsUnread(chatId: String, messageId: String, unread: Int): Boolean
 
     /** A group's received messages not seen yet since [since], oldest first. */
     @Query(
@@ -110,12 +134,7 @@ interface MessageDao {
      * the last to have arrived, as many as the group counts as unread, and no more than [limit]
      * ([getUnseenIncomingTexts]).
      */
-    @Query(
-        "SELECT senderId, plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT * FROM messages " +
-            "WHERE conversationId = :groupId AND isOutgoing = 0 AND state = 'DELIVERED' ORDER BY rowid DESC " +
-            "LIMIT MIN(:limit, COALESCE((SELECT unreadCount FROM groups WHERE id = :groupId), 0))) " +
-            "ORDER BY timestamp ASC"
-    )
+    @Query(UNSEEN_GROUP_TEXTS_SQL)
     suspend fun getUnseenGroupTexts(groupId: String, limit: Int): List<UnseenGroupText>
 
     /**

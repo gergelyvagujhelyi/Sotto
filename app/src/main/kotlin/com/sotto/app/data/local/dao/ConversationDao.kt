@@ -7,6 +7,9 @@ import androidx.room.Query
 import com.sotto.app.data.local.entity.ConversationEntity
 import kotlinx.coroutines.flow.Flow
 
+/** In a constant for UnreadSqlTest, which runs it on SQLite. */
+internal const val LOWER_UNREAD_SQL = "UPDATE conversations SET unreadCount = MAX(unreadCount - :by, 0) WHERE id = :conversationId"
+
 @Dao
 interface ConversationDao {
 
@@ -59,10 +62,11 @@ interface ConversationDao {
     @Query("UPDATE conversations SET unreadCount = 0 WHERE id = :conversationId")
     suspend fun clearUnread(conversationId: String)
 
-    /**
-     * After an unread message was unsent: the count is no more than what's still unread. Not one
-     * fewer, as that one may never have been counted (it came while the chat was open).
-     */
+    /** [by] fewer unread messages (unread ones were unsent), and never fewer than none. */
+    @Query(LOWER_UNREAD_SQL)
+    suspend fun lowerUnread(conversationId: String, by: Int)
+
+    /** The count is no more than the received messages that aren't marked seen. */
     @Query(
         "UPDATE conversations SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
             "WHERE messages.conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id = :conversationId",

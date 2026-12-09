@@ -1705,9 +1705,12 @@ class MessageRepositoryImpl @Inject constructor(
         val conversation = conversationDao.getByContactId(senderId) ?: return
         if (target.isOutgoing || target.senderId != senderId || target.groupId != null || target.conversationId != conversation.id) return
         if (!receivedUnsendable(target.state)) return
+        // Asked while it still has its state. Not every message that isn't marked seen is counted:
+        // one that came while the chat was open isn't, nor one read while no receipt could go out.
+        val countedUnread = messageDao.countsAsUnread(conversation.id, target.id, conversation.unreadCount)
         wipeUnsent(messageDao, mediaStore, target, MessageState.UNSENT)
         // Unread, it no longer counts as unread.
-        if (target.state == MessageState.DELIVERED.name) conversationDao.capUnreadToUnseen(conversation.id)
+        if (countedUnread) conversationDao.lowerUnread(conversation.id, 1)
         // Its file is no longer anyone's to fetch (the sender drops it from the store too).
         target.attachmentId?.let { id -> runCatching { apiService.deleteAttachment(id) } }
         notePreviewUnsent(target)

@@ -24,6 +24,7 @@ import com.sotto.app.domain.repository.EncryptedEnvelope
 import com.sotto.app.notification.ChatNotificationManager
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -653,9 +654,9 @@ class MessageSigningAndResetTest {
         timestamp = 900L, expiresAt = null, isOutgoing = false,
     )
 
-    private suspend fun receiveUnsend(of: String) {
+    private suspend fun receiveUnsend(of: String, unread: Int = 0) {
         coEvery { contactDao.getByUserId("peer") } returns pqcContact
-        coEvery { conversationDao.getByContactId("peer") } returns conversation(true)
+        coEvery { conversationDao.getByContactId("peer") } returns conversation(true).copy(unreadCount = unread)
         coEvery { cryptoEngine.decrypt(any(), any()) } returns com.sotto.app.domain.model.UnsendPayload.encode(of).toByteArray()
         coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("u1"))
         repo.fetchPendingAndWait()
@@ -734,10 +735,27 @@ class MessageSigningAndResetTest {
     }
 
     @Test
-    fun `an unread message that's unsent caps the unread count at what's still unread`() = runTest {
+    fun `an unsent message that counted as unread is one fewer unread`() = runTest {
         coEvery { messageDao.getById("m1") } returns received("m1")
-        receiveUnsend("m1")
-        coVerify { conversationDao.capUnreadToUnseen("conv") }
+        // Asked of the chat's own count, and before the message is emptied: afterwards it never counts.
+        coEvery { messageDao.countsAsUnread("conv", "m1", 2) } returns true
+        receiveUnsend("m1", unread = 2)
+        coVerifyOrder {
+            messageDao.countsAsUnread("conv", "m1", 2)
+            messageDao.wipeUnsent("m1", MessageState.UNSENT.name)
+            conversationDao.lowerUnread("conv", 1)
+        }
+    }
+
+    @Test
+    fun `an unsent message that didn't count as unread leaves the count alone`() = runTest {
+        // Read without a connection, or come while the chat was open: not marked seen, and not counted.
+        coEvery { messageDao.getById("m1") } returns received("m1")
+        coEvery { messageDao.countsAsUnread("conv", "m1", any()) } returns false
+        receiveUnsend("m1", unread = 1)
+        coVerify { messageDao.wipeUnsent("m1", MessageState.UNSENT.name) }
+        coVerify(exactly = 0) { conversationDao.lowerUnread(any(), any()) }
+        coVerify(exactly = 0) { conversationDao.capUnreadToUnseen(any()) }
     }
 
     private fun conversation(approved: Boolean) = com.sotto.app.data.local.entity.ConversationEntity(
