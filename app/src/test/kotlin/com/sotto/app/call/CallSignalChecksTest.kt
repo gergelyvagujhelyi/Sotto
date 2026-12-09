@@ -68,6 +68,8 @@ class CallSignalChecksTest {
     private var storedMlDsaKey = byteArrayOf(3)
     /** What the relay's key lookup says (a stand-in: it is asked only when a check fails or a key is missing). */
     private var keyLookup: com.sotto.app.crypto.KeyCheck = com.sotto.app.crypto.KeyCheck.Mismatch("the stand-in's")
+    /** The relay's answer to a lookup of [STRANGER]'s keys: none until a test gives one. */
+    private val strangerLookup = kotlinx.coroutines.CompletableDeferred<com.sotto.app.crypto.KeyCheck>()
     private var manager: CallManager? = null
 
     @Before
@@ -103,7 +105,7 @@ class CallSignalChecksTest {
     private fun callManager(): CallManager {
         val context = mockk<Context>(relaxed = true) {
             every { getSystemService(Context.AUDIO_SERVICE) } returns mockk<AudioManager>(relaxed = true)
-            every { getSystemService(Context.WIFI_SERVICE) } returns mockk<android.net.wifi.WifiManager>(relaxed = true)
+            every { getSystemService(android.net.wifi.WifiManager::class.java) } returns mockk(relaxed = true)
         }
         val caller = ContactEntity(
             userId = CALLER,
@@ -112,7 +114,11 @@ class CallSignalChecksTest {
             publicSigningKey = byteArrayOf(2),
             pqcSigningKey = storedMlDsaKey,
         )
-        val contacts = mockk<ContactDao>(relaxed = true) { coEvery { getByUserId(CALLER) } returns caller }
+        val contacts = mockk<ContactDao>(relaxed = true) {
+            coEvery { getByUserId(CALLER) } returns caller
+            coEvery { getByUserId(OTHER_CALLER) } returns caller.copy(userId = OTHER_CALLER, displayName = "Björn")
+            coEvery { getByUserId(STRANGER) } returns null
+        }
         val signatures = mockk<CryptoEngine>(relaxed = true) {
             coEvery { verify(any(), any(), any()) } answers {
                 checkThreads += Thread.currentThread()
@@ -141,6 +147,7 @@ class CallSignalChecksTest {
             notificationManager = mockk(relaxed = true),
             keyVerifier = mockk<com.sotto.app.crypto.ContactKeyVerifier>(relaxed = true) {
                 coEvery { check(any()) } answers { keyLookup }
+                coEvery { check(STRANGER) } coAnswers { strangerLookup.await() }
             },
             callNotifier = mockk(relaxed = true),
             blockedUserDao = mockk(relaxed = true),
@@ -152,8 +159,8 @@ class CallSignalChecksTest {
         ) }.also { manager = it }
     }
 
-    private fun signal(type: String, callId: String = CALL, signature: String = type) = CallSignalDto(
-        senderId = CALLER,
+    private fun signal(type: String, callId: String = CALL, signature: String = type, from: String = CALLER) = CallSignalDto(
+        senderId = from,
         signalType = type,
         callId = callId,
         encryptedPayload = "e",
@@ -225,6 +232,39 @@ class CallSignalChecksTest {
             withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.callId == REDIAL && it.status == CallStatus.RINGING } }
         }
         assertNotNull("The redial should ring; the call is ${made.callState.value}", ringing)
+    }
+
+    @Test
+    fun `someone else's call whose checks are done before a hangup's still comes after the hangup`() {
+        val otherChecked = CountDownLatch(1)
+        ed25519 = { signature ->
+            when (signature) {
+                "other" -> otherChecked.countDown()
+                "call_hangup" -> {
+                    otherChecked.await(WAIT_MS, TimeUnit.MILLISECONDS)
+                    Thread.sleep(200)
+                }
+            }
+            true
+        }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        made.handleIncomingSignal(signal("call_hangup"))
+        made.handleIncomingSignal(signal("call_offer", callId = REDIAL, signature = "other", from = OTHER_CALLER))
+        // The first call ended, then the other one rang; the other way round it would get "busy".
+        val ringing = runBlocking {
+            withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.peerId == OTHER_CALLER && it.status == CallStatus.RINGING } }
+        }
+        assertNotNull("The other call should ring; the call is ${made.callState.value}", ringing)
+    }
+
+    @Test
+    fun `a call doesn't wait for a stranger's signal whose keys are being looked up`() {
+        val made = callManager()
+        // The relay doesn't answer the lookup of the stranger's keys.
+        made.handleIncomingSignal(signal("call_ice_candidate", from = STRANGER))
+        made.handleIncomingSignal(signal("call_offer"))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
     }
 
     @Test
@@ -304,6 +344,9 @@ class CallSignalChecksTest {
 
     private companion object {
         const val CALLER = "caller"
+        const val OTHER_CALLER = "other-caller"
+        /** Not a contact: their keys are looked up on the relay. */
+        const val STRANGER = "stranger"
         /** Without a time at its end, so never too old to ring for. */
         const val CALL = "call-1"
         const val REDIAL = "call-2"

@@ -323,14 +323,16 @@ class CallManager @Inject constructor(
     /** One such lookup at a time per sender (see handleIncomingSignal). */
     private val mlDsaLookupLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
     /**
-     * Per sender, the turn of their last signal to come: done once that signal is applied, or
-     * dropped, and the ones before it are done. The sender's next signal waits for it, so their
-     * signals are applied in the order they came although the signatures are checked side by
-     * side, away from the main thread (handleIncomingSignal). Per sender, not per call: a
-     * hangup and the call right after it (a redial) must keep their order too, or the redial
-     * finds the first call still ringing and gets "busy".
+     * The turn of the last call signal to come: done once that signal is applied, dropped, or
+     * gives its place up, and the ones before it are done. The next signal waits for it, so
+     * signals are applied in the order they came although their signatures are checked side by
+     * side, away from the main thread (handleIncomingSignal). Across calls and senders too: a
+     * hangup and the call after it (a redial, or someone else's call) must keep their order, or
+     * the call finds the one before still going and gets "busy". A signal that has to wait for
+     * the relay (a key lookup) gives its place up: the others don't wait for the network, and
+     * may pass it, as they could before the checks left the main thread.
      */
-    private val signalTurns = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private val lastSignalTurn = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Unit>?>(null)
     /** Guards [endCall] against concurrent invocation — only the first caller proceeds. */
     private val endCallGuard = AtomicBoolean(false)
     private val _callError = MutableStateFlow<UiText?>(null)
@@ -429,13 +431,21 @@ class CallManager @Inject constructor(
 
     fun handleIncomingSignal(signal: CallSignalDto) {
         logDebug("Incoming signal: ${signal.signalType}")
-        // A sender's signals are checked side by side, but applied in the order they came: each
-        // waits for the one before it from the same sender ([signalTurns]).
-        val turnKey = signal.senderId
+        // Signals are checked side by side, but applied in the order they came: each waits for
+        // the one before it ([lastSignalTurn]).
         val turn = CompletableDeferred<Unit>()
-        val previousTurn = signalTurns.put(turnKey, turn)
-        turn.invokeOnCompletion { signalTurns.remove(turnKey, turn) }
+        val previousTurn = lastSignalTurn.getAndSet(turn)
+        /** This signal's place goes to the next one: it waits only for the ones before this. */
+        fun passTurn() {
+            if (previousTurn == null) turn.complete(Unit) else previousTurn.invokeOnCompletion { turn.complete(Unit) }
+        }
         scope.launch {
+            /** Gave its place up before a key lookup: applied whenever it is done. */
+            var turnPassed = false
+            fun passTurnForLookup() {
+                if (!turnPassed) passTurn()
+                turnPassed = true
+            }
             /** Why this offer doesn't ring, for Settings > Diagnostics (other signals ring nothing). */
             fun notRung(reason: com.sotto.app.connection.CallNotRung, skewMs: Long = 0) {
                 // Written away from the main thread: the first write reads the log from storage.
@@ -466,6 +476,7 @@ class CallManager @Inject constructor(
                         // save after the signature is verified to prevent an
                         // attacker from polluting the contacts table.
                         logDebug("Contact not found locally for ${signal.senderId.take(8)}, fetching from server")
+                        passTurnForLookup()
                         contact = fetchContactBundle(signal.senderId)
                         if (contact == null) {
                             logWarn("Rejecting call signal from unknown contact ${signal.senderId.take(8)} — server lookup failed")
@@ -489,6 +500,7 @@ class CallManager @Inject constructor(
                 if (!valid && !needsPersist) {
                     // Known contact: the peer may have rotated keys. Accept the new
                     // keys only if they are endorsed by the ones we trust.
+                    passTurnForLookup()
                     val check = keyVerifier.check(signal.senderId)
                     newKeysUnavailable = check is com.sotto.app.crypto.KeyCheck.Unavailable
                     if (check is com.sotto.app.crypto.KeyCheck.Known && check.rotated) {
@@ -513,6 +525,7 @@ class CallManager @Inject constructor(
                 // signals, handled at once. Those that come while it runs wait for it, then read the
                 // contact it filled in (they used to skip it and be dropped).
                 if (contact.pqcSigningKey.isEmpty() && !needsPersist) {
+                    passTurnForLookup()
                     val lookupLock = mlDsaLookupLocks.computeIfAbsent(signal.senderId) { kotlinx.coroutines.sync.Mutex() }
                     lookupLock.lock()
                     try {
@@ -587,9 +600,9 @@ class CallManager @Inject constructor(
                 return@launch
             }
 
-            // Applied in the order the sender's signals came: an offer's ICE candidates and hangup
-            // are checked alongside it and may be done first.
-            previousTurn?.join()
+            // Applied in the order the signals came: an offer's ICE candidates and hangup, or the
+            // next call, are checked alongside it and may be done first.
+            if (!turnPassed) previousTurn?.join()
 
             // --- Replay check + lightweight validation under the mutex (no I/O).
             // All _pendingNewContact reads/writes are inside this lock so the
@@ -761,7 +774,7 @@ class CallManager @Inject constructor(
                     }
                 }
             } // signalMutex
-            turn.complete(Unit)
+            passTurn() // (Done at once, unless it gave its place up and the ones before aren't.)
 
             // --- Heavy processing outside the mutex (network I/O, decrypt, WebRTC)
             try {
@@ -812,8 +825,8 @@ class CallManager @Inject constructor(
                 }
             }
         }.invokeOnCompletion {
-            // Dropped, or ended early: the sender's next signal may go once the ones before it have.
-            if (previousTurn == null) turn.complete(Unit) else previousTurn.invokeOnCompletion { turn.complete(Unit) }
+            // Dropped, or ended early: the next signal may go once the ones before it have.
+            passTurn()
         }
     }
 
