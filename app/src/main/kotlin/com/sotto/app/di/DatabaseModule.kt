@@ -501,7 +501,14 @@ object DatabaseModule {
             .build()
     }
 
-    /** Every schema step, oldest first; a test checks they lead from version 1 to the newest. */
+    /**
+     * Every schema step, oldest first; a test checks they lead from version 1 to the newest.
+     *
+     * The rowid of a row in `messages` is its place in the order of arrival, which says what is
+     * unread (MessageDao.getUnseenIncomingTexts). A step that rebuilds that table has to copy its
+     * rows `ORDER BY rowid`, and nothing may run VACUUM, which renumbers the rows of a table
+     * whose key is a text.
+     */
     internal val MIGRATIONS: Array<Migration>
         get() = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
