@@ -18,8 +18,8 @@ data class UnseenText(
 )
 
 
-/** A received group message not seen yet: whose it is, and the relay's id for our copy (for a read receipt). */
-data class UnseenGroupMessage(val id: String, val senderId: String, val relayId: String?)
+/** A received group message whose read receipt is owed: whose it is, and the relay's id for our copy (which the receipt names). */
+data class OwedGroupReceipt(val id: String, val senderId: String, val relayId: String?)
 
 /** A received group message for a notification: who wrote it, and what. */
 data class UnseenGroupText(
@@ -29,7 +29,14 @@ data class UnseenGroupText(
 )
 
 // The SQL of the queries that say what is unread, in constants: a unit test runs these very
-// strings on SQLite (UnreadSqlTest), which it can't do with Room's own code.
+// strings on SQLite (UnreadSqlTest, SweepSqlTest, ReadReceiptSqlTest), which it can't do with
+// Room's own code.
+//
+// A received message is 'DELIVERED' until it is read, and 'SEEN' from then on, with or without a
+// connection: the read receipt it may still owe is a column of its own (receiptOwed,
+// ReceiptManager). A chat's unread messages are still the last to arrive that aren't marked
+// seen, as many as it counts: a message that came while the chat was open isn't counted, and one
+// that came just as it was being closed may not have been marked seen.
 
 internal const val UNSEEN_INCOMING_TEXTS_SQL =
     "SELECT text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT rowid AS seq, plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM messages " +
@@ -59,7 +66,7 @@ internal const val LOWER_UNREAD_SQL = "UPDATE conversations SET unreadCount = MA
 internal const val LOWER_GROUP_UNREAD_SQL = "UPDATE groups SET unreadCount = MAX(unreadCount - :by, 0) WHERE id = :id"
 
 internal const val WIPE_UNSENT_SQL =
-    "UPDATE messages SET state = :state, plaintext = '', encryptedBody = X'', nonce = X'', " +
+    "UPDATE messages SET state = :state, receiptOwed = 0, plaintext = '', encryptedBody = X'', nonce = X'', " +
         "replyToId = NULL, replyQuote = NULL, replyToOwn = 0, myReaction = NULL, theirReaction = NULL, " +
         "mediaKind = NULL, mediaMime = NULL, mediaKey = NULL, mediaDurationMs = 0, mediaWidth = 0, mediaHeight = 0, " +
         "mediaName = NULL, mediaSize = 0, mediaState = NULL, attachmentId = NULL, hdKey = NULL, thumbnail = NULL " +
@@ -104,6 +111,30 @@ internal const val UNREAD_OLDER_THAN_SQL =
     "SELECT COUNT(*) FROM (SELECT timestamp FROM messages WHERE conversationId = :chatId AND isOutgoing = 0 " +
         "AND state = 'DELIVERED' ORDER BY rowid DESC LIMIT MAX(:unread, 0)) WHERE timestamp < :beforeTimestamp"
 
+/**
+ * The received messages of a chat or group older than [before]: marked seen, and no receipt owed
+ * any more (one that was owed is dropped). Not a message unsent, or of another state.
+ */
+internal const val MARK_INCOMING_SEEN_SQL =
+    "UPDATE messages SET state = CASE WHEN state = 'DELIVERED' THEN 'SEEN' ELSE state END, receiptOwed = 0 " +
+        "WHERE conversationId = :conversationId AND isOutgoing = 0 AND (state = 'DELIVERED' OR receiptOwed = 1) " +
+        "AND timestamp < :before"
+
+/** The unread received messages of a chat or group since [since]: marked seen, their read receipt owed. */
+internal const val MARK_INCOMING_READ_RECEIPT_OWED_SQL =
+    "UPDATE messages SET state = 'SEEN', receiptOwed = 1 " +
+        "WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED' AND timestamp >= :since"
+
+internal const val RECEIPTS_OWED_SQL =
+    "SELECT id FROM messages WHERE conversationId = :conversationId AND isOutgoing = 0 " +
+        "AND state = 'SEEN' AND receiptOwed = 1 AND timestamp >= :since ORDER BY timestamp DESC LIMIT :limit"
+
+internal const val GROUP_RECEIPTS_OWED_SQL =
+    "SELECT id, senderId, relayId FROM messages WHERE conversationId = :groupId " +
+        "AND isOutgoing = 0 AND state = 'SEEN' AND receiptOwed = 1 AND timestamp >= :since ORDER BY timestamp ASC LIMIT :limit"
+
+internal const val RECEIPTS_SENT_SQL = "UPDATE messages SET receiptOwed = 0 WHERE id IN (:ids)"
+
 /** A chat or group that counts unread messages, and how many. */
 data class UnreadCount(val id: String, val unread: Int)
 
@@ -114,7 +145,7 @@ data class Swept(val deleted: Int, val lostUnread: List<String>)
  * One sweep: what [delete] deletes, with the unread messages among it taken off the count of
  * their chat or group. [unreadGoing] says how many of a chat's unread messages [delete] takes,
  * asked before it does. An unread message is one of the last to arrive, as many as the chat
- * counts ([MessageDao.countsAsUnread]): one that was read while no receipt could go out is not
+ * counts ([MessageDao.countsAsUnread]): one that came as the chat was being closed may not be
  * marked seen either, and its going changes no count and no notification.
  *
  * The chats that lose messages ([losing], asked before) lose their line in the chat list too
@@ -165,28 +196,29 @@ interface MessageDao {
     )
     suspend fun updateState(messageId: String, state: String)
 
-    /** Received messages of a conversation not seen yet and newer than [since], newest first. */
-    @Query(
-        "SELECT id FROM messages WHERE conversationId = :conversationId AND isOutgoing = 0 " +
-            "AND state = 'DELIVERED' AND timestamp >= :since ORDER BY timestamp DESC LIMIT :limit"
-    )
-    suspend fun getRecentUnseenIncomingIds(conversationId: String, since: Long, limit: Int): List<String>
-
-    /** Mark received messages of a conversation older than [before] as seen. */
-    @Query(
-        "UPDATE messages SET state = 'SEEN' WHERE conversationId = :conversationId AND isOutgoing = 0 " +
-            "AND state = 'DELIVERED' AND timestamp < :before"
-    )
+    /** Received messages of a chat or group older than [before]: seen, without a read receipt (one owed is dropped). */
+    @Query(MARK_INCOMING_SEEN_SQL)
     suspend fun markIncomingSeen(conversationId: String, before: Long)
+
+    /** Unread received messages of a chat or group since [since]: seen now, their read receipt owed until it goes out. */
+    @Query(MARK_INCOMING_READ_RECEIPT_OWED_SQL)
+    suspend fun markIncomingReadReceiptOwed(conversationId: String, since: Long)
+
+    /** Received messages of a chat read since [since] whose read receipt hasn't gone out, newest first. */
+    @Query(RECEIPTS_OWED_SQL)
+    suspend fun getReceiptsOwed(conversationId: String, since: Long, limit: Int): List<String>
+
+    /** The read receipts of these received messages went out (or none is to go): nothing owed. At most 500 ids. */
+    @Query(RECEIPTS_SENT_SQL)
+    suspend fun receiptsSent(ids: List<String>)
 
     /**
      * The received messages of a conversation that the user hasn't read, in the order they
      * arrived: what its notification lists, the last to arrive last, as the line it shows folded
      * (by the relay's time, one that was held back and came late was listed above the one before
      * it, and the line was that one). They are the last to have arrived, as many as the chat list counts as
-     * unread, and no more than [limit]. Not every 'DELIVERED' one: a message read while its read
-     * receipt couldn't go out (no connection) stays 'DELIVERED' until it can (ReceiptManager), and
-     * the notification for the next message listed those again.
+     * unread, and no more than [limit]. Not every 'DELIVERED' one: one that came as the chat was
+     * being closed wasn't counted, and may not have been marked seen.
      *
      * Last to arrive is by rowid, not by the relay's time: a message that was held back reaches
      * the table late with an early time. A received message is stored once and never stored
@@ -208,8 +240,7 @@ interface MessageDao {
      * Whether the received message [messageId] is one of the messages that its chat or group
      * [chatId] counts as unread: one of the last to arrive that aren't marked seen, as many as
      * its unread count ([getUnseenIncomingTexts]). Not every message that isn't marked seen is:
-     * one that came while the chat was open isn't counted, nor is one that was read while no
-     * receipt could go out.
+     * one that came while the chat was open isn't counted.
      */
     @Query(COUNTS_AS_UNREAD_SQL)
     suspend fun countsAsUnread(chatId: String, messageId: String): Boolean
@@ -241,12 +272,9 @@ interface MessageDao {
         return true
     }
 
-    /** A group's received messages not seen yet since [since], oldest first. */
-    @Query(
-        "SELECT id, senderId, relayId FROM messages WHERE conversationId = :groupId AND groupId IS NOT NULL " +
-            "AND isOutgoing = 0 AND state = 'DELIVERED' AND timestamp >= :since ORDER BY timestamp ASC LIMIT :limit"
-    )
-    suspend fun getRecentUnseenGroupMessages(groupId: String, since: Long, limit: Int): List<UnseenGroupMessage>
+    /** A group's received messages read since [since] whose read receipt hasn't gone out, oldest first. */
+    @Query(GROUP_RECEIPTS_OWED_SQL)
+    suspend fun getGroupReceiptsOwed(groupId: String, since: Long, limit: Int): List<OwedGroupReceipt>
 
     /**
      * The received group messages that the user hasn't read, in the order they arrived, with their senders:

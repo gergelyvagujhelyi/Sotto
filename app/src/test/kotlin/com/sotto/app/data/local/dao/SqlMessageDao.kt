@@ -30,6 +30,24 @@ internal class SqlMessageDao(private val db: ScratchDb, rest: MessageDao = mockk
     override suspend fun deleteExpired(now: Long) = db.run(DELETE_EXPIRED_SQL, "now" to now)
     override suspend fun deleteAllOlderThan(beforeTimestamp: Long) = db.run(DELETE_ALL_OLDER_THAN_SQL, "beforeTimestamp" to beforeTimestamp)
 
+    // What ReceiptManager marks and asks, and what a notification lists.
+    override suspend fun markIncomingSeen(conversationId: String, before: Long) {
+        db.run(MARK_INCOMING_SEEN_SQL, "conversationId" to conversationId, "before" to before)
+    }
+    override suspend fun markIncomingReadReceiptOwed(conversationId: String, since: Long) {
+        db.run(MARK_INCOMING_READ_RECEIPT_OWED_SQL, "conversationId" to conversationId, "since" to since)
+    }
+    override suspend fun getReceiptsOwed(conversationId: String, since: Long, limit: Int) =
+        db.query(RECEIPTS_OWED_SQL, "conversationId" to conversationId, "since" to since, "limit" to limit).map { it[0] as String }
+    override suspend fun getGroupReceiptsOwed(groupId: String, since: Long, limit: Int) =
+        db.query(GROUP_RECEIPTS_OWED_SQL, "groupId" to groupId, "since" to since, "limit" to limit)
+            .map { OwedGroupReceipt(it[0] as String, it[1] as String, it[2] as String?) }
+    override suspend fun receiptsSent(ids: List<String>) { db.run(RECEIPTS_SENT_SQL, "ids" to ids) }
+    override suspend fun getUnseenIncomingTexts(conversationId: String, limit: Int) =
+        db.query(UNSEEN_INCOMING_TEXTS_SQL, "conversationId" to conversationId, "limit" to limit)
+            .map { UnseenText(it[0] as String, it[1] as Long, it[2] as String?, it[3] as String?, it[4] as String?, (it[5] as Long).toInt()) }
+    override suspend fun unreadToNotify(id: String) = count(UNREAD_TO_NOTIFY_SQL, "id" to id)
+
     override suspend fun wipeReceivedUnsent(chatId: String, messageId: String) = super.wipeReceivedUnsent(chatId, messageId)
     override suspend fun sweepExpired(now: Long) = super.sweepExpired(now)
     override suspend fun sweepOlderThan(beforeTimestamp: Long) = super.sweepOlderThan(beforeTimestamp)

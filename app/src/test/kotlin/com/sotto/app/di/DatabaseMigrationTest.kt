@@ -229,6 +229,94 @@ class DatabaseMigrationTest {
     }
 
     @Test
+    fun `21 to 22 marks seen what was read, owing no receipt, and leaves unread what the counts cover`() {
+        val conn = databaseAt(21)
+        conn.createStatement().use { st ->
+            for (t in listOf("messages", "conversations", "groups")) st.execute("DELETE FROM $t")
+            fun chat(id: String, unread: Int, approved: Int = 1) = st.execute(
+                "INSERT INTO conversations (id, contactId, contactDisplayName, unreadCount, isEncrypted, isApproved, needsSessionReset, peerDeleted) " +
+                    "VALUES ('$id', 'contact of $id', 'Astrid', $unread, 1, $approved, 0, 0)",
+            )
+            // In the order they arrived, which is their rowid; [at] is the relay's time.
+            fun message(chat: String, text: String, state: String, at: Long, outgoing: Int = 0, group: String? = null) = st.execute(
+                "INSERT INTO messages (id, conversationId, senderId, recipientId, encryptedBody, nonce, plaintext, state, timestamp, " +
+                    "expiresAt, isOutgoing, replyToOwn, mediaDurationMs, mediaWidth, mediaHeight, mediaSize, groupId) " +
+                    "VALUES ('$chat/$text', '$chat', '${if (outgoing == 1) "me" else "astrid"}', 'me', x'', x'', '$text', '$state', $at, " +
+                    "NULL, $outgoing, 0, 0, 0, 0, 0, ${group?.let { "'$it'" } ?: "NULL"})",
+            )
+            // One unread: the last to arrive (held back, with an earlier time). The one before it
+            // that isn't marked seen was read while its receipt couldn't go out, or with receipts
+            // off: the update can't tell, so it owes none (none may go out for one read while off).
+            chat("c1", unread = 1)
+            message("c1", "Läst utan nät", "DELIVERED", at = 10)
+            message("c1", "Sedd", "SEEN", at = 15)
+            message("c1", "Mitt", "DELIVERED", at = 20, outgoing = 1)
+            message("c1", "Mitt, skickas", "SENT", at = 25, outgoing = 1)
+            message("c1", "Ångrat", "UNSENT", at = 27)
+            message("c1", "Fördröjt", "DELIVERED", at = 5)
+            // Nothing unread: read (read receipts on and no connection, or off and opened while it came).
+            chat("c0", unread = 0)
+            message("c0", "Läst", "DELIVERED", at = 30)
+            // A count higher than the messages there are for it: all of them stay unread.
+            chat("c2", unread = 3)
+            message("c2", "Hej", "DELIVERED", at = 40)
+            // A request: its count covers its last message, as in any chat.
+            chat("ny", unread = 1, approved = 0)
+            message("ny", "Gammalt", "DELIVERED", at = 50)
+            message("ny", "Nytt", "DELIVERED", at = 60)
+            // Someone blocked: nothing counted, so what is there was read.
+            chat("blockerad", unread = 0)
+            st.execute("INSERT INTO blocked_users (userId, displayName, blockedAt) VALUES ('bertil', 'Bertil', 1)")
+            st.execute(
+                "INSERT INTO messages (id, conversationId, senderId, recipientId, encryptedBody, nonce, plaintext, state, timestamp, " +
+                    "expiresAt, isOutgoing, replyToOwn, mediaDurationMs, mediaWidth, mediaHeight, mediaSize) " +
+                    "VALUES ('blockerad/Läst', 'blockerad', 'bertil', 'me', x'', x'', 'Läst', 'DELIVERED', 65, NULL, 0, 0, 0, 0, 0, 0)",
+            )
+            // A group, by its own count.
+            st.execute(
+                "INSERT INTO groups (id, title, adminId, epoch, timerMs, status, roster, frozen, unreadCount, createdAt) " +
+                    "VALUES ('g1', 'Fika', 'astrid', 1, 0, 'active', '{}', 0, 1, 1)",
+            )
+            message("g1", "Ett", "DELIVERED", at = 70, group = "g1")
+            message("g1", "Mitt", "DELIVERED", at = 75, outgoing = 1, group = "g1")
+            message("g1", "Två", "DELIVERED", at = 80, group = "g1")
+        }
+        migrate(conn, 21)
+        val rows = conn.createStatement().use { st ->
+            st.executeQuery("SELECT id, state, receiptOwed FROM messages").use {
+                buildMap { while (it.next()) put(it.getString(1), it.getString(2) to it.getInt(3)) }
+            }
+        }
+        assertEquals(
+            mapOf(
+                "c1/Läst utan nät" to ("SEEN" to 0),
+                "c1/Sedd" to ("SEEN" to 0),
+                "c1/Mitt" to ("DELIVERED" to 0),
+                "c1/Mitt, skickas" to ("SENT" to 0),
+                "c1/Ångrat" to ("UNSENT" to 0),
+                "c1/Fördröjt" to ("DELIVERED" to 0),
+                "c0/Läst" to ("SEEN" to 0),
+                "c2/Hej" to ("DELIVERED" to 0),
+                "ny/Gammalt" to ("SEEN" to 0),
+                "ny/Nytt" to ("DELIVERED" to 0),
+                "blockerad/Läst" to ("SEEN" to 0),
+                "g1/Ett" to ("SEEN" to 0),
+                "g1/Mitt" to ("DELIVERED" to 0),
+                "g1/Två" to ("DELIVERED" to 0),
+            ),
+            rows,
+        )
+        // The counts are as they were.
+        conn.createStatement().use { st ->
+            st.executeQuery("SELECT id, unreadCount FROM conversations UNION ALL SELECT id, unreadCount FROM groups").use {
+                val counts = buildMap { while (it.next()) put(it.getString(1), it.getInt(2)) }
+                assertEquals(mapOf("c1" to 1, "c0" to 0, "c2" to 3, "ny" to 1, "blockerad" to 0, "g1" to 1), counts)
+            }
+        }
+        conn.close()
+    }
+
+    @Test
     fun `the migration creates the group tables exactly as Room declares them`() {
         val declared = entities(17).filter { it["tableName"]!!.jsonPrimitive.content.startsWith("group") }.flatMap { createSql(it) }
         assertEquals(declared.toSet(), DatabaseModule.GROUP_TABLES_17.toSet())
