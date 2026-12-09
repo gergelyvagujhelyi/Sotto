@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +30,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -289,6 +293,8 @@ fun CallContent(
         Scaffold(
             containerColor = Color.Transparent,
             snackbarHost = { AppSnackbarHost(snackbarHostState) },
+            // On its side a camera cutout is at the left or right edge, where the details now are.
+            contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
         ) { padding ->
             BoxWithConstraints(
                 modifier = Modifier
@@ -340,11 +346,7 @@ fun CallContent(
                         ) {
                             CallInfo(callState, name, onVerify, Modifier.weight(1f).fillMaxHeight())
                             Spacer(Modifier.width(24.dp))
-                            // Scrolls should the controls be taller than the row (a large font).
-                            Box(
-                                Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                                contentAlignment = Alignment.Center,
-                            ) { controls() }
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { controls() }
                         }
                     } else {
                         CallInfo(callState, name, onVerify, Modifier.weight(1f).fillMaxWidth())
