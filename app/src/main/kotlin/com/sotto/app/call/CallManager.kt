@@ -245,7 +245,7 @@ class CallManager @Inject constructor(
         val sdpMutex = Mutex()
         /** The connection's loss: whether it is suspected (the work to get it back runs) and said ([ConnectionLoss]). */
         val loss = ConnectionLoss()
-        /** What first put the connection under suspicion, for the log. */
+        /** What last put the connection under suspicion, for the log. */
         var lossReason = ""
         /** Ends the call if a lost connection isn't back in time. */
         var lossJob: Job? = null
@@ -1825,9 +1825,11 @@ class CallManager @Inject constructor(
      */
     private fun onConnectionLost(callLink: CallLink, reason: String, byIce: Boolean = false, certain: Boolean = false) {
         if (callLink.loss.suspect(SystemClock.elapsedRealtime(), byIce = byIce, certain = certain)) {
-            callLink.lossReason = reason
             logInfo("Connection in doubt ($reason)")
+        } else if (reason != callLink.lossReason) {
+            logInfo("Connection in doubt: now also $reason")
         }
+        callLink.lossReason = reason
         callSounds.prepare()
         // Certain, or reported by ICE for long enough already: said without listening first.
         showLossIfDue(callLink, listen = false)
@@ -1839,7 +1841,12 @@ class CallManager @Inject constructor(
         if (byIce && !callLink.loss.shown && callLink.showLossJob?.isActive != true) {
             callLink.showLossJob = scope.launch {
                 kotlinx.coroutines.delay(LOSS_SHOWN_AFTER_ICE_MS)
-                showLossIfDue(callLink)
+                // The delay's clock and the loss's can be a millisecond apart: look again until
+                // it is said, or ICE reports the connection back.
+                while (link === callLink && callLink.loss.lostByIce && !callLink.loss.shown) {
+                    showLossIfDue(callLink, listen = false)
+                    kotlinx.coroutines.delay(SHOW_LOSS_RECHECK_MS)
+                }
             }
         }
         if (callLink.lossJob != null) return
@@ -1864,8 +1871,12 @@ class CallManager @Inject constructor(
         val state = _callState.value ?: return
         if (link !== callLink || state.callId != callLink.callId || state.status in TERMINAL_STATUSES) return
         val silentMs = if (listen) callLink.audioWatch?.silentAtLastReading else null
-        if (!callLink.loss.showsNow(SystemClock.elapsedRealtime(), silentMs)) return
-        logInfo("Connection lost (${callLink.lossReason}; nothing heard for ${silentMs ?: "?"} ms): reconnecting")
+        val why = when (callLink.loss.showsNow(SystemClock.elapsedRealtime(), silentMs) ?: return) {
+            LossShown.CERTAIN -> "for certain"
+            LossShown.SILENCE -> "nothing heard for $silentMs ms"
+            LossShown.ICE -> "reported by ICE for ${LOSS_SHOWN_AFTER_ICE_MS} ms"
+        }
+        logInfo("Connection lost (${callLink.lossReason}; $why): reconnecting")
         _callState.value = state.copy(reconnecting = true)
         startReconnectTone(callLink)
     }
@@ -2103,21 +2114,41 @@ class CallManager @Inject constructor(
     /**
      * Our network changed, and the call suspects its connection before ICE noticed anything. If
      * the call carried on regardless (its path survived the switch), ICE never reports a drop,
-     * and so never a recovery: the suspicion ends here, once ICE still says connected and the
-     * other phone's audio is arriving. ICE alone can't say: it goes on saying "connected" for
-     * two seconds after a path died (three checks unanswered), which used to end "Reconnecting…"
-     * with the chime in the middle of a real switch, a moment before ICE reported the loss.
+     * and so never a recovery: the suspicion ends here.
+     *
+     * ICE saying "connected" isn't enough at first: it goes on saying so for two to three seconds
+     * after a path died (three checks unanswered), which used to end "Reconnecting…" with the
+     * chime in the middle of a real switch, a moment before ICE reported the loss. So the
+     * suspicion ends once ICE says connected and the other phone is heard, listened to here
+     * (watchPeer's last reading may be half a second old). After [ICE_REPORTS_WITHIN_MS] ICE's
+     * word is enough: it would have reported a path that died with the change, so if nothing is
+     * heard, that is the other phone's silence, and watchPeer's to say. That one ends without the
+     * chime: nothing came back.
      */
     private fun watchForRecovery(callLink: CallLink) {
         callLink.recoveryJob?.cancel()
         callLink.recoveryJob = scope.launch {
+            val changedAt = SystemClock.elapsedRealtime()
             kotlinx.coroutines.delay(RECOVERY_CHECK_DELAY_MS)
             while (link === callLink && callLink.loss.suspected) {
+                val silentMs = readPeerAudio(callLink)
+                // (The reading may also be the one that shows the loss.)
+                if (silentMs != null) showLossIfDue(callLink)
+                if (link !== callLink || !callLink.loss.suspected) break
                 val ice = webRtcEngine?.iceConnectionState()
-                val heard = callLink.audioWatch?.silentAtLastReading?.let { it < LOSS_SHOWN_AFTER_SILENCE_MS } ?: true
-                if (heard && (ice == PeerConnection.IceConnectionState.CONNECTED || ice == PeerConnection.IceConnectionState.COMPLETED)) {
-                    onIceConnectionState(callLink, ice)
-                    break
+                if (ice == PeerConnection.IceConnectionState.CONNECTED || ice == PeerConnection.IceConnectionState.COMPLETED) {
+                    val heard = silentMs != null && silentMs < PEER_CHECK_INTERVAL_MS
+                    val waited = SystemClock.elapsedRealtime() - changedAt
+                    if (heard) {
+                        onIceConnectionState(callLink, ice)
+                        break
+                    }
+                    if (waited >= ICE_REPORTS_WITHIN_MS) {
+                        logInfo("Connection fine $waited ms after the network changed: ICE's checks are answered, the silence is the other phone's")
+                        callLink.loss.back()
+                        onIceConnectionState(callLink, ice)
+                        break
+                    }
                 }
                 kotlinx.coroutines.delay(RECOVERY_POLL_MS)
             }
@@ -2799,6 +2830,14 @@ class CallManager @Inject constructor(
         /** After our network changed: when to first ask whether the call carried on (ICE connected, audio arriving). */
         private const val RECOVERY_CHECK_DELAY_MS = 1_500L
         private const val RECOVERY_POLL_MS = 500L
+        /**
+         * How long after a path died ICE has reported it at the latest: its next check comes
+         * within a second, and two seconds after that one it is counted lost (WebRtcEngine);
+         * measured, 2.0 to 3.1 s. A second more, to be sure.
+         */
+        private const val ICE_REPORTS_WITHIN_MS = 4_000L
+        /** How often the timer for an ICE loss looks again, should it come a moment early. */
+        private const val SHOW_LOSS_RECHECK_MS = 20L
         /** The relay's TURN credentials normally last an hour (turnRenewLeadSec, turnRenewMarginSec). */
         private const val DEFAULT_TURN_LIFETIME_S = 60 * 60L
         /** Caller: after going direct, how long to wait for direct candidates before restarting. */

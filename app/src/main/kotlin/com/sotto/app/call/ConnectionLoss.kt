@@ -40,6 +40,16 @@ internal const val LOSS_SHOWN_AFTER_ICE_MS = 1_500L
  * three seconds in, and by then nothing has arrived for over a second. Times are passed in, so
  * this is testable without a clock.
  */
+/** What made a suspected loss show ([ConnectionLoss.showsNow]). */
+internal enum class LossShown {
+    /** It is lost for sure. */
+    CERTAIN,
+    /** Nothing has arrived from the other phone for [LOSS_SHOWN_AFTER_SILENCE_MS]. */
+    SILENCE,
+    /** ICE has reported it lost for [LOSS_SHOWN_AFTER_ICE_MS]. */
+    ICE,
+}
+
 internal class ConnectionLoss {
     /** When the connection came under suspicion (elapsed realtime); null while there is none. */
     var suspectedAt: Long? = null
@@ -52,6 +62,9 @@ internal class ConnectionLoss {
         private set
 
     val suspected: Boolean get() = suspectedAt != null
+
+    /** ICE reports the connection lost (and hasn't reported it back since). */
+    val lostByIce: Boolean get() = iceLostAt != null
 
     /**
      * The connection may be lost, as of [now]. [byIce]: ICE reports it lost. [certain]: it is lost
@@ -66,15 +79,20 @@ internal class ConnectionLoss {
     }
 
     /**
-     * Whether the call should say now that the connection is lost: true once, when the loss first
-     * shows. [silentMs]: how long nothing has arrived from the other phone; null when unknown.
+     * Whether the call should say now that the connection is lost: what shows it, once, when the
+     * loss first shows; null otherwise. [silentMs]: how long nothing has arrived from the other
+     * phone; null when unknown.
      */
-    fun showsNow(now: Long, silentMs: Long?): Boolean {
-        if (suspectedAt == null || shown) return false
-        val silent = silentMs != null && silentMs >= LOSS_SHOWN_AFTER_SILENCE_MS
-        val iceLostLong = iceLostAt?.let { now - it >= LOSS_SHOWN_AFTER_ICE_MS } == true
-        shown = certain || silent || iceLostLong
-        return shown
+    fun showsNow(now: Long, silentMs: Long?): LossShown? {
+        if (suspectedAt == null || shown) return null
+        val by = when {
+            certain -> LossShown.CERTAIN
+            silentMs != null && silentMs >= LOSS_SHOWN_AFTER_SILENCE_MS -> LossShown.SILENCE
+            iceLostAt?.let { now - it >= LOSS_SHOWN_AFTER_ICE_MS } == true -> LossShown.ICE
+            else -> return null
+        }
+        shown = true
+        return by
     }
 
     /** The connection is back, or was never gone. Returns whether its loss had been said. */
