@@ -1068,6 +1068,24 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `an unsent unread message is no longer counted, while an older one still waits for its read receipt`() = runTest {
+        val id = fika()
+        // Cecilia has the chat open: the first message isn't counted, and stays unread to the table (no receipt yet).
+        cecilia.repo.setActiveGroup(id)
+        astrid.repo.sendText(id, "Ett")
+        cecilia.fetch()
+        cecilia.repo.setActiveGroup(null)
+        astrid.repo.sendText(id, "Två")
+        cecilia.fetch()
+        assertEquals(1, cecilia.group(id)!!.unreadCount)
+        // The one she hasn't seen is unsent: nothing is unread, though "Ett" is still 'DELIVERED'.
+        astrid.repo.unsend(cecilia.messageDao.messagesIn(id).single { it.plaintext == "Två" }.id)
+        cecilia.fetch()
+        assertEquals(MessageState.DELIVERED.name, cecilia.messageDao.messagesIn(id).single { it.plaintext == "Ett" }.state)
+        assertEquals(0, cecilia.group(id)!!.unreadCount)
+    }
+
+    @Test
     fun `receipts count per member, and one member's never marks the message for everyone`() = runTest {
         val id = fika()
         astrid.repo.sendText(id, "Hej")

@@ -47,8 +47,8 @@ class FakeGroupDao : GroupDao {
         groups[id]?.let { groups[id] = it.copy(lastMessagePreview = preview, lastMessageTimestamp = timestamp, unreadCount = it.unreadCount + unreadDelta) }
     }
     override suspend fun clearUnread(id: String) { groups[id]?.let { groups[id] = it.copy(unreadCount = 0) } }
-    override suspend fun capUnreadToUnseen(id: String) {
-        groups[id]?.let { groups[id] = it.copy(unreadCount = minOf(it.unreadCount, messages.countUnseenIncoming(id))) }
+    override suspend fun lowerUnread(id: String, by: Int) {
+        groups[id]?.let { groups[id] = it.copy(unreadCount = maxOf(it.unreadCount - by, 0)) }
     }
     override suspend fun clearPreviewsWithoutMessage() {
         groups.replaceAll { _, g ->
@@ -189,6 +189,10 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
             .sortedBy { it.timestamp }.take(limit).map { UnseenGroupMessage(it.id, it.senderId, it.relayId) }
     override suspend fun countUnseenIncoming(conversationId: String) =
         rows.values.count { it.conversationId == conversationId && !it.isOutgoing && it.state == "DELIVERED" }
+    // As the query: rows keeps the order the messages were stored in, as rowid does.
+    override suspend fun countsAsUnread(chatId: String, messageId: String, unread: Int) =
+        rows.values.filter { it.conversationId == chatId && !it.isOutgoing && it.state == "DELIVERED" }
+            .takeLast(unread.coerceAtLeast(0)).any { it.id == messageId }
     override suspend fun deleteExpired(now: Long): Int {
         val gone = rows.values.filter { it.expiresAt != null && it.expiresAt!! < now }
         gone.forEach { rows.remove(it.id) }

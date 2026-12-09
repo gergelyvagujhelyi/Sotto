@@ -1432,10 +1432,13 @@ class GroupRepositoryImpl @Inject constructor(
         val row = messageDao.getById(GroupIds.rowId(group.id, target.sender, target.id)) ?: return
         if (row.groupId != group.id || row.isOutgoing || row.senderId != packet.sender) return
         if (!receivedUnsendable(row.state)) return
+        // Asked while it still has its state. Not every message that isn't marked seen is counted:
+        // one that came while the chat was open isn't, nor one read while no receipt could go out.
+        val countedUnread = messageDao.countsAsUnread(group.id, row.id, group.unreadCount)
         wipeUnsent(messageDao, mediaStore, row, MessageState.UNSENT)
         groupDao.deleteReactionsFor(row.id)
         // Unread, it no longer counts as unread.
-        if (row.state == MessageState.DELIVERED.name) groupDao.capUnreadToUnseen(group.id)
+        if (countedUnread) groupDao.lowerUnread(group.id, 1)
         row.attachmentId?.let { id -> runCatching { transport.get().deleteAttachment(id) } }
         notePreviewUnsent(group.id, row, nameOf(group.id, row.senderId))
         if (activeGroupId != group.id) runCatching { env.refreshAfterUnsend(group, memberNames(group.id)) }
