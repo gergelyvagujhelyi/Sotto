@@ -1612,10 +1612,20 @@ class GroupRepositoryImpl @Inject constructor(
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
             val lowered = try {
                 groupDao.lowerCountsLeftTooHigh()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 emptyList()
             }
-            lowered.forEach { unreadMessagesGone(it) }
+            // One group failing doesn't stop the next.
+            lowered.forEach { id ->
+                try {
+                    unreadMessagesGone(id)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
         }
         groupDao.pruneOrphanCopies()
         groupDao.pruneOrphanReactions()
