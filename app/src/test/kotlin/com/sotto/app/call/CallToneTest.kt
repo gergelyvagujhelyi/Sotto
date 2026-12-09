@@ -72,6 +72,13 @@ class CallToneTest {
     }
 
     @Test
+    fun `the end tone plays softly, about as loud as the reconnecting beeps`() {
+        val peak = tones.getValue(CallTone.ENDED).maxOf { abs(it.toInt()) } * CallToneSynth.volume(CallTone.ENDED)
+        assertTrue("played peak $peak", peak in 4_500f..5_500f) // about -16 dBFS
+        assertEquals(1f, CallToneSynth.volume(CallTone.CONNECTED)) // the connected tone stays as it was
+    }
+
+    @Test
     fun `the end tone follows how the call ended`() {
         assertEquals(CallTone.ENDED, endTone(CallStatus.ENDED, hadCallAudio = true))
         assertEquals(CallTone.ENDED, endTone(CallStatus.FAILED, hadCallAudio = true))
