@@ -63,7 +63,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -404,11 +403,13 @@ private fun OnboardingPage(
     secondaryText: String? = null,
     onSecondary: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit = {},
-) {
+) = BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) {
+    // On a phone on its side the picture pushed the step's field (the invite link) below
+    // the fold. Judged from the page's height without the keyboard, so typing changes nothing.
+    val showHero = maxHeight >= HERO_MIN_HEIGHT
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .systemBarsPadding()
             // Keeps the buttons above the keyboard on the name step.
             .imePadding()
             .padding(horizontal = 24.dp),
@@ -426,9 +427,7 @@ private fun OnboardingPage(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                // On a phone on its side the picture pushed the step's field (the invite
-                // link) below the fold; the title says the same without it.
-                if (LocalConfiguration.current.screenHeightDp >= HERO_MIN_SCREEN_HEIGHT_DP) {
+                if (showHero) {
                     hero()
                     Spacer(Modifier.height(32.dp))
                 }
@@ -467,8 +466,8 @@ private fun OnboardingPage(
     }
 }
 
-/** A screen shorter than this (dp) leaves out the steps' picture. */
-private const val HERO_MIN_SCREEN_HEIGHT_DP = 480
+/** A page shorter than this (between the system bars) leaves out the steps' picture. */
+private val HERO_MIN_HEIGHT = 480.dp
 
 @Composable
 private fun StepIndicator(step: Int, total: Int, modifier: Modifier = Modifier) {

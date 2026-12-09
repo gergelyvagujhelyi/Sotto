@@ -340,7 +340,11 @@ fun CallContent(
                         ) {
                             CallInfo(callState, name, onVerify, Modifier.weight(1f).fillMaxHeight())
                             Spacer(Modifier.width(24.dp))
-                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { controls() }
+                            // Scrolls should the controls be taller than the row (a large font).
+                            Box(
+                                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                                contentAlignment = Alignment.Center,
+                            ) { controls() }
                         }
                     } else {
                         CallInfo(callState, name, onVerify, Modifier.weight(1f).fillMaxWidth())
