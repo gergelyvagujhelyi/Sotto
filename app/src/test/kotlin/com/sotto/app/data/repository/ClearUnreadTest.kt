@@ -17,6 +17,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClearUnreadTest {
@@ -82,7 +83,7 @@ class ClearUnreadTest {
     private fun requestWaits(unread: Int = 0) {
         coEvery { conversationDao.getByIdOnce("conv-1") } returns request()
         coEvery { messageDao.unreadToNotify("conv-1") } returns unread
-        every { notifications.isShowing("conv-1") } returns true
+        every { notifications.showsOrJustPosted("conv-1") } returns true
     }
 
     private fun nothingPosted() =
@@ -152,7 +153,7 @@ class ClearUnreadTest {
     fun `accepting a request in its open chat posts no notification for it`() = runTest {
         requestWaits()
         // The open chat shows no notification, and a message that comes now posts none.
-        every { notifications.isShowing("conv-1") } returns false
+        every { notifications.showsOrJustPosted("conv-1") } returns false
         coEvery { messageDao.unreadToNotify("conv-1") } returnsMany listOf(0, 1)
 
         repository.approveConversation("conv-1")
@@ -171,6 +172,18 @@ class ClearUnreadTest {
 
         coVerify { conversationDao.approve("conv-1") }
         coVerify { conversationDao.capUnreadToUnseen("conv-1") }
+    }
+
+    @Test
+    fun `an Accept that is stopped while its notification is settled stops there`() = runTest {
+        requestWaits()
+        every { notifications.showsOrJustPosted("conv-1") } throws kotlinx.coroutines.CancellationException("the screen went")
+
+        val result = runCatching { repository.approveConversation("conv-1") }
+
+        // Accepted all the same, but the stopped caller isn't carried on as if nothing happened.
+        coVerify { conversationDao.approve("conv-1") }
+        assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
     }
 
     @Test
@@ -193,7 +206,7 @@ class ClearUnreadTest {
         coEvery { conversationDao.getOrInsert(any()) } returns "conv-1"
         coEvery { conversationDao.getByIdOnce("conv-1") } returns request().copy(isApproved = true)
         coEvery { messageDao.unreadToNotify("conv-1") } returns 0
-        every { notifications.isShowing("conv-1") } returns true
+        every { notifications.showsOrJustPosted("conv-1") } returns true
 
         assertEquals("conv-1", repository.getOrCreateConversation("peer-1"))
 

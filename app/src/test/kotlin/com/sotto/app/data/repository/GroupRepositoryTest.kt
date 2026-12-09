@@ -111,7 +111,7 @@ class GroupRepositoryTest {
             override fun albumPreview(count: Int, caption: String) = "[album $count] $caption".trim()
             override fun reactionText(emoji: String, original: String) = "Reacted $emoji to \"$original\""
             override fun unknownPayloadNote() = "Needs a newer Sotto"
-            override suspend fun notifyMessage(group: GroupEntity, senderId: String, senderName: String, text: String, isReaction: Boolean, names: Map<String, String>) {
+            override suspend fun notifyMessage(group: GroupEntity, senderId: String, senderName: String, text: String, isReaction: Boolean, names: Map<String, String>, reactionTo: String?) {
                 notified += group.title to "$senderName: $text"
             }
             override suspend fun notifyInvitation(group: GroupEntity, inviterName: String) { invitations += group.title }
@@ -917,6 +917,21 @@ class GroupRepositoryTest {
         bjorn.repo.react(id, atBjorn.toMessage(), null)
         fetchAll()
         assertEquals(mapOf("cecilia" to "👍"), astrid.groupDao.getReactions(row).associate { it.reactorId to it.emoji })
+    }
+
+    @Test
+    fun `a reaction to a disappearing message is notified without its words`() = runTest {
+        // Nothing brings the reaction's notification up to date when the message disappears.
+        val id = fika()
+        astrid.repo.setTimer(id, 3_600_000)
+        fetchAll()
+        astrid.repo.sendText(id, "Hemligt")
+        fetchAll()
+        val atBjorn = bjorn.messageDao.messagesIn(id).single()
+        bjorn.repo.react(id, atBjorn.toMessage(), "❤️")
+        fetchAll()
+        val reaction = astrid.notified.single { it.second.contains("Reacted ❤️") }
+        assertFalse(reaction.second, reaction.second.contains("Hemligt"))
     }
 
     // ── Unsending (ADR-36) ─────────────────────────────────────────────────

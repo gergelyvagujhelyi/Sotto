@@ -132,16 +132,4 @@ interface ConversationDao {
 
     @Query("DELETE FROM conversations")
     suspend fun deleteAll()
-
-    /** Drop previews whose message no longer exists (e.g. it disappeared). */
-    // Exactly the previewed message: every preview update uses that message's own
-    // timestamp. ("Any message at least as new" kept the preview of a deleted
-    // message when a newer one existed, e.g. after a message delivered late.)
-    @Query(
-        "UPDATE conversations SET lastMessagePreview = NULL " +
-            "WHERE lastMessagePreview IS NOT NULL AND NOT EXISTS (" +
-            "SELECT 1 FROM messages WHERE messages.conversationId = conversations.id " +
-            "AND messages.timestamp = conversations.lastMessageTimestamp)"
-    )
-    suspend fun clearPreviewsWithoutMessage()
 }

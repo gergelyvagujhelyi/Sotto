@@ -1433,7 +1433,10 @@ class GroupRepositoryImpl @Inject constructor(
         // A reaction to the user's own message is notified, as in a 1:1 chat.
         if (targetRow.senderId == me && activeGroupId != group.id) {
             val name = nameOf(group.id, packet.sender)
-            env.notifyMessage(group, packet.sender, name, env.reactionText(emoji, env.preview(targetRow)), isReaction = true, names = memberNames(group.id))
+            env.notifyMessage(
+                group, packet.sender, name, env.reactionText(emoji, quotedInReaction(targetRow, env::preview)), isReaction = true, names = memberNames(group.id),
+                reactionTo = targetRow.id,
+            )
         }
     }
 
@@ -1455,7 +1458,7 @@ class GroupRepositoryImpl @Inject constructor(
         row.attachmentId?.let { id -> runCatching { transport.get().deleteAttachment(id) } }
         notePreviewUnsent(group.id, row, nameOf(group.id, row.senderId))
         // Whether it was counted or not: an unsent message's words mustn't stay in the shade.
-        if (activeGroupId != group.id) runCatching { env.refreshAfterUnsend(group, memberNames(group.id)) }
+        if (activeGroupId != group.id) refreshGroupNotification(group)
     }
 
     /** The group list shows the note when [row] (or for an album's photo, the album) was the group's latest message. */
@@ -1608,7 +1611,17 @@ class GroupRepositoryImpl @Inject constructor(
      */
     suspend fun unreadMessagesGone(groupId: String) {
         val group = groupDao.get(groupId) ?: return
-        if (activeGroupId != groupId) runCatching { env.refreshAfterUnsend(group, memberNames(groupId)) }
+        if (activeGroupId != groupId) refreshGroupNotification(group)
+    }
+
+    /** [group]'s notification is brought up to date; failing at that changes nothing else. A stopped caller is stopped here. */
+    private suspend fun refreshGroupNotification(group: GroupEntity) {
+        try {
+            env.refreshAfterUnsend(group, memberNames(group.id))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
     }
 
     /** No group's line in the chat list keeps the words of a message that is gone (deleted by the sweep). */

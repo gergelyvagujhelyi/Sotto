@@ -21,6 +21,12 @@ internal class SqlMessageDao(private val db: ScratchDb, rest: MessageDao = mockk
         count(UNREAD_EXPIRED_SQL, "chatId" to chatId, "unread" to unread, "now" to now)
     override suspend fun unreadOlderThanIn(chatId: String, unread: Int, beforeTimestamp: Long) =
         count(UNREAD_OLDER_THAN_SQL, "chatId" to chatId, "unread" to unread, "beforeTimestamp" to beforeTimestamp)
+    override suspend fun chatsWithExpired(now: Long) = db.query(CHATS_WITH_EXPIRED_SQL, "now" to now).map { it[0] as String }
+    override suspend fun chatsWithOlderThan(beforeTimestamp: Long) =
+        db.query(CHATS_WITH_OLDER_THAN_SQL, "beforeTimestamp" to beforeTimestamp).map { it[0] as String }
+    override suspend fun clearLinesWithoutMessageIn(ids: List<String>) { db.run(CLEAR_LINES_WITHOUT_MESSAGE_IN_SQL, "ids" to ids) }
+    override suspend fun reactionStands(messageId: String, reactorId: String) =
+        db.query(REACTION_STANDS_SQL, "messageId" to messageId, "reactorId" to reactorId).single().single() == 1L
     override suspend fun deleteExpired(now: Long) = db.run(DELETE_EXPIRED_SQL, "now" to now)
     override suspend fun deleteAllOlderThan(beforeTimestamp: Long) = db.run(DELETE_ALL_OLDER_THAN_SQL, "beforeTimestamp" to beforeTimestamp)
 

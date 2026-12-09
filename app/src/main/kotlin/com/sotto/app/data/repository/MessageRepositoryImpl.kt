@@ -214,8 +214,9 @@ class MessageRepositoryImpl @Inject constructor(
 
     /**
      * One delete of the sweep, whole: the delete, which takes the unread messages among what it
-     * deletes off their chats' counts in the same step ([MessageDao.sweepExpired]); then the chat
-     * list's lines, which mustn't keep the words of a deleted message; then the notifications
+     * deletes off their chats' counts in the same step, and the lines of the chats that lost
+     * their line's message off the chat list ([MessageDao.sweepExpired]); then the groups' lines,
+     * which mustn't keep the words of a deleted message either; then the notifications
      * of the chats that lost unread messages, which still list them. Not to be stopped between
      * them (a background job is, when the connection goes): which chats lost what is only known
      * here, and the next sweep deletes nothing and wouldn't look again. A delete that fails
@@ -228,10 +229,7 @@ class MessageRepositoryImpl @Inject constructor(
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
             val swept = runCatching { delete() }.getOrElse { return@withContext it }
-            if (swept.deleted > 0) {
-                runCatching { conversationDao.clearPreviewsWithoutMessage() }
-                runCatching { groups.get().dropLinesOfGoneMessages() }
-            }
+            if (swept.deleted > 0) runCatching { groups.get().dropLinesOfGoneMessages() }
             swept.lostUnread.forEach { chat -> runCatching { unreadMessagesGone(chat) } }
             null
         }
@@ -250,8 +248,11 @@ class MessageRepositoryImpl @Inject constructor(
         if (id == activeConversationId) return
         notificationManager.refreshAfterUnsend(
             id, chat.contactId, contactDao.getByUserId(chat.contactId)?.displayName ?: chat.contactId.take(8),
-        )
+        ) { isUnansweredRequest(id) }
     }
+
+    /** Whether the chat [id] is a request not answered yet, as it is now (Accept may have come since it was read). */
+    private suspend fun isUnansweredRequest(id: String): Boolean = conversationDao.getByIdOnce(id)?.isApproved == false
 
     /**
      * Removes media files whose message is gone. Messages go in bulk (disappearing,
@@ -1796,9 +1797,10 @@ class MessageRepositoryImpl @Inject constructor(
         notificationManager.showMessageNotification(
             senderId = senderId,
             senderName = contactDao.getByUserId(senderId)?.displayName ?: senderId.take(8),
-            messageBody = reactionNotificationText(emoji, target.preview(context)).resolve(context),
+            messageBody = reactionNotificationText(emoji, quotedInReaction(target) { it.preview(context) }).resolve(context),
             conversationId = conversation.id,
             isReaction = true,
+            reactionTo = target.id,
         )
     }
 
@@ -1823,8 +1825,14 @@ class MessageRepositoryImpl @Inject constructor(
         // cover (one that came as the chat was being closed), and an unsent message's words
         // mustn't stay in the shade.
         if (conversation.id != activeConversationId) {
-            runCatching {
-                notificationManager.refreshAfterUnsend(conversation.id, senderId, contactDao.getByUserId(senderId)?.displayName ?: senderId.take(8))
+            try {
+                notificationManager.refreshAfterUnsend(
+                    conversation.id, senderId, contactDao.getByUserId(senderId)?.displayName ?: senderId.take(8),
+                ) { isUnansweredRequest(conversation.id) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The message is unsent all the same.
             }
         }
     }
@@ -2201,6 +2209,14 @@ internal fun requestMediaNote(kind: MediaKind, caption: String): UiText {
     )
     return if (caption.isBlank()) note else UiText.res(R.string.chat_request_media_with_caption, note, caption.trim())
 }
+
+/**
+ * The words of [target] that a reaction's notification quotes: none for a disappearing message.
+ * Nothing brings a reaction's notification up to date when the user's message it quotes
+ * disappears, and its words stayed in the shade after it was gone.
+ */
+internal fun quotedInReaction(target: MessageEntity, preview: (MessageEntity) -> String): String =
+    if (target.expiresAt != null) "" else preview(target)
 
 /** What a reaction's notification says, e.g. `Reacted ❤️ to "See you at 6"`. */
 internal fun reactionNotificationText(emoji: String, original: String): UiText {

@@ -74,11 +74,21 @@ class UnreadSqlTest {
     }
 
     @Test
-    fun `the listed messages are in the order of their times`() {
+    fun `the listed messages are in the order they arrived, the last to arrive last`() {
+        // The last one is the line a folded notification shows: the one that just came, not
+        // one held back that came late with an earlier time.
         chat("c1", unread = 2)
         received("Sent", "c1", at = 30)
         received("Tidigt", "c1", at = 20)
-        assertEquals(listOf("Tidigt", "Sent"), listed("c1"))
+        assertEquals(listOf("Sent", "Tidigt"), listed("c1"))
+    }
+
+    @Test
+    fun `a group's listed messages are in the order they arrived too`() {
+        group("g1", unread = 2)
+        received("Sent", "g1", at = 30, from = "bjorn")
+        received("Tidigt", "g1", at = 20, from = "cecilia")
+        assertEquals(listOf("bjorn: Sent", "cecilia: Tidigt"), listedInGroup("g1"))
     }
 
     @Test
@@ -294,5 +304,37 @@ class UnreadSqlTest {
         assertEquals(0L, toNotify("nowhere"))
         assertEquals(emptyList<Any?>(), listed("nowhere"))
         assertEquals(emptyList<Any?>(), listedInGroup("nowhere"))
+    }
+
+    private fun stands(message: String, reactor: String) = kotlinx.coroutines.runBlocking { dao.reactionStands(message, reactor) }
+
+    @Test
+    fun `a reaction a notification keeps stands while it isn't taken back and its message is there`() {
+        chat("c1", unread = 0)
+        sent("Mitt", "c1", at = 10, state = "SEEN")
+        db.run("UPDATE messages SET theirReaction = '❤️' WHERE id = 'c1/Mitt'")
+        assertTrue(stands("c1/Mitt", "astrid"))
+        // Taken back, or the message unsent (which empties its reactions): it no longer stands.
+        db.run("UPDATE messages SET theirReaction = NULL WHERE id = 'c1/Mitt'")
+        assertFalse(stands("c1/Mitt", "astrid"))
+        // Deleted (its time ran out).
+        assertFalse(stands("c1/Borta", "astrid"))
+    }
+
+    @Test
+    fun `a group reaction stands for the member who made it, while its message is there`() {
+        group("g1", unread = 0)
+        db.insert(
+            "messages", "id" to "g1/Mitt", "conversationId" to "g1", "senderId" to "me", "recipientId" to "",
+            "plaintext" to "Mitt", "state" to "SEEN", "timestamp" to 10L, "isOutgoing" to 1, "groupId" to "g1",
+        )
+        db.insert("group_reactions", "messageId" to "g1/Mitt", "reactorId" to "bjorn", "emoji" to "👍")
+        assertTrue(stands("g1/Mitt", "bjorn"))
+        assertFalse(stands("g1/Mitt", "cecilia"))
+        db.run("DELETE FROM group_reactions WHERE reactorId = 'bjorn'")
+        assertFalse(stands("g1/Mitt", "bjorn"))
+        // A reaction left behind by a deleted message (until it is pruned) doesn't stand.
+        db.insert("group_reactions", "messageId" to "g1/Borta", "reactorId" to "bjorn", "emoji" to "👍")
+        assertFalse(stands("g1/Borta", "bjorn"))
     }
 }

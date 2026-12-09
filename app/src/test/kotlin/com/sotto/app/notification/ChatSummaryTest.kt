@@ -31,6 +31,13 @@ class ChatSummaryTest {
     }
 
     @Test
+    fun `notifications taken with a deleted channel don't keep the summary`() {
+        // A sound change deletes the old channel, and its notifications with it.
+        val onOld = ShownNotification(7, "chats", 1_000, channel = "messages_2")
+        assertEquals(true, alone(listOf(summary, onOld), gone = listOf(onOld)))
+    }
+
+    @Test
     fun `what isn't a chat's notification doesn't keep it`() {
         // The connection's own notification has no group.
         assertEquals(true, alone(listOf(summary, ShownNotification(99, null, 1_000), ShownNotification(98, "calls", 1_000))))

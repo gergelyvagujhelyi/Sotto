@@ -84,8 +84,14 @@ class ConversationRepositoryImpl @Inject constructor(
         // too; every sweep lowers that, and this puts it right for one accepted before a sweep ran.
         conversationDao.capUnreadToUnseen(conversationId)
         // Whatever becomes of the notification, the request is accepted: no failure here is
-        // passed on to the caller, which has the user's name still to send.
-        runCatching { settleRequestNotification(chat) }
+        // passed on to the caller, which has the user's name still to send. A caller that was
+        // stopped is stopped here, as it would be at its next step.
+        try {
+            settleRequestNotification(chat)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
     }
 
     /**
@@ -96,8 +102,8 @@ class ConversationRepositoryImpl @Inject constructor(
     private suspend fun settleRequestNotification(chat: ConversationEntity) {
         val notifications = notificationManager.get()
         // None in the shade (accepted in the open chat, or swiped away): nothing to take away,
-        // and nothing to put back below.
-        if (!notifications.isShowing(chat.id)) return
+        // and nothing to put back below. One posted a moment ago counts, though Android may not list it yet.
+        if (!notifications.showsOrJustPosted(chat.id)) return
         // What a notification lists: their messages that the chat counts as unread.
         if (messageDao.unreadToNotify(chat.id) > 0) return
         notifications.cancelNotification(chat.id)
