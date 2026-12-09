@@ -98,8 +98,10 @@
     <string name="diag_push_lowered_value">Priority lowered, %1$s</string>
     <!-- A call's offer reached this phone and it didn't ring (nor showed as missed); its value is one of the diag_call_not_rung_* below -->
     <string name="diag_call_not_rung">Last call that didn\'t ring (past week)</string>
-    <!-- The time the caller's phone put on the call; %1$s how far off (e.g. "14 min"), %2$s date and time -->
-    <string name="diag_call_not_rung_clock">The time on it was %1$s off this phone\'s clock, %2$s</string>
+    <!-- The time the caller's phone put on the call was behind this phone's clock (its clock is behind, or an old call was sent again); %1$s how far (e.g. "14 min"), %2$s date and time -->
+    <string name="diag_call_not_rung_behind">The time on it was %1$s behind this phone\'s clock, %2$s</string>
+    <!-- The same, ahead of this phone's clock -->
+    <string name="diag_call_not_rung_ahead">The time on it was %1$s ahead of this phone\'s clock, %2$s</string>
     <!-- %1$s date and time -->
     <string name="diag_call_not_rung_signature">Its signature didn\'t check out, %1$s</string>
     <!-- Someone not in the contacts called, and the relay couldn't be asked for their keys; %1$s date and time -->

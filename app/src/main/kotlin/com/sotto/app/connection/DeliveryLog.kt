@@ -28,7 +28,10 @@ data class DeliveryLogState(
     val latePushLowered: Boolean = false,
     /** Where the late push's time went and what the phone was like (null: not known, as for one kept before this was). */
     val latePushConditions: PushConditions? = null,
-    /** When a call's offer last reached this phone and didn't ring, and why; [callNotRungSkewMs] for [CallNotRung.CLOCK]. */
+    /**
+     * When a call's offer last reached this phone and didn't ring, and why; for [CallNotRung.CLOCK],
+     * [callNotRungSkewMs] is how far its time was behind this phone's clock (negative: ahead).
+     */
     val callNotRungAt: Long = 0,
     val callNotRung: CallNotRung? = null,
     val callNotRungSkewMs: Long = 0,
@@ -40,7 +43,7 @@ enum class CallNotRung {
     CLOCK,
     /** Unsigned, or a signature that didn't check out (or wasn't there). */
     SIGNATURE,
-    /** From someone who isn't a contact, whose keys the relay couldn't be asked for. */
+    /** The caller's keys (or the ML-DSA one) weren't on the phone and couldn't be looked up. */
     NO_KEYS,
     /** Checking it failed some other way. */
     ERROR,
@@ -140,7 +143,7 @@ class DeliveryLog @Inject constructor(@ApplicationContext private val context: C
 
     /**
      * A call's offer reached this phone now and doesn't ring, for [reason]; [skewMs]: how far the
-     * time in its call id was from this phone's clock (for [CallNotRung.CLOCK]).
+     * time in its call id was behind this phone's clock, negative if ahead (for [CallNotRung.CLOCK]).
      */
     @Synchronized
     fun callNotRung(reason: CallNotRung, skewMs: Long = 0, now: Long = System.currentTimeMillis()) {

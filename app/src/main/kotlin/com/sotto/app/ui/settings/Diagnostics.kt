@@ -106,7 +106,11 @@ fun deliveryLines(
 
 /** Why the last call that reached this phone didn't ring, and when ([at], written out). */
 private fun callNotRungValue(reason: com.sotto.app.connection.CallNotRung, skewMs: Long, at: String): UiText = when (reason) {
-    com.sotto.app.connection.CallNotRung.CLOCK -> UiText.res(com.sotto.app.R.string.diag_call_not_rung_clock, durationText(skewMs), at)
+    com.sotto.app.connection.CallNotRung.CLOCK -> UiText.res(
+        if (skewMs < 0) com.sotto.app.R.string.diag_call_not_rung_ahead else com.sotto.app.R.string.diag_call_not_rung_behind,
+        durationText(if (skewMs < 0) -skewMs else skewMs),
+        at,
+    )
     com.sotto.app.connection.CallNotRung.SIGNATURE -> UiText.res(com.sotto.app.R.string.diag_call_not_rung_signature, at)
     com.sotto.app.connection.CallNotRung.NO_KEYS -> UiText.res(com.sotto.app.R.string.diag_call_not_rung_keys, at)
     com.sotto.app.connection.CallNotRung.ERROR -> UiText.res(com.sotto.app.R.string.diag_call_not_rung_error, at)

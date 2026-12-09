@@ -35,7 +35,7 @@ class DeliveryLinesTest {
                 UiText.Plain("t${now - 2}"),
                 UiText.res(R.string.diag_push_value, UiText.res(R.string.diag_seconds, 1), "t${now - 3}"),
                 UiText.res(R.string.diag_push_value_lowered, UiText.res(R.string.diag_minutes, 12), "t${now - 4}"),
-                UiText.res(R.string.diag_call_not_rung_clock, UiText.res(R.string.diag_minutes, 14), "t${now - 5}"),
+                UiText.res(R.string.diag_call_not_rung_behind, UiText.res(R.string.diag_minutes, 14), "t${now - 5}"),
             ),
             lines(log),
         )
@@ -160,7 +160,12 @@ class DeliveryLinesTest {
 
     @Test
     fun `each reason a call didn't ring has its line`() {
-        fun shown(reason: CallNotRung) = lines(DeliveryLogState(callNotRungAt = now - 6, callNotRung = reason)).last()
+        fun shown(reason: CallNotRung, skewMs: Long = 0) =
+            lines(DeliveryLogState(callNotRungAt = now - 6, callNotRung = reason, callNotRungSkewMs = skewMs)).last()
+        assertEquals(
+            UiText.res(R.string.diag_call_not_rung_ahead, UiText.res(R.string.diag_minutes, 13), "t${now - 6}"),
+            shown(CallNotRung.CLOCK, skewMs = -13 * 60_000),
+        )
         assertEquals(UiText.res(R.string.diag_call_not_rung_signature, "t${now - 6}"), shown(CallNotRung.SIGNATURE))
         assertEquals(UiText.res(R.string.diag_call_not_rung_keys, "t${now - 6}"), shown(CallNotRung.NO_KEYS))
         assertEquals(UiText.res(R.string.diag_call_not_rung_error, "t${now - 6}"), shown(CallNotRung.ERROR))

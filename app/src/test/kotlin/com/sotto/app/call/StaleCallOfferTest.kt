@@ -14,6 +14,12 @@ class StaleCallOfferTest {
     }
 
     @Test
+    fun `a time too far off to subtract counts as far behind`() {
+        assertEquals(Long.MAX_VALUE, callOfferSkew("3f2b5c1e-1111-4222-8333-944455556666.${Long.MIN_VALUE}", now))
+        assertEquals(Long.MAX_VALUE, callOfferSkew("3f2b5c1e-1111-4222-8333-944455556666.${now - Long.MAX_VALUE - 1}", now))
+    }
+
+    @Test
     fun `call ids from older clients (plain uuid) have no time`() {
         assertNull(callOfferSkew("3f2b5c1e-1111-4222-8333-944455556666", now))
         assertNull(callOfferSkew("garbage.not-a-number", now))

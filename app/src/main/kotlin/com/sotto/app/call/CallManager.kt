@@ -436,7 +436,8 @@ class CallManager @Inject constructor(
         scope.launch {
             /** Why this offer doesn't ring, for Settings > Diagnostics (other signals ring nothing). */
             fun notRung(reason: com.sotto.app.connection.CallNotRung, skewMs: Long = 0) {
-                if (signal.signalType == "call_offer") deliveryLog.callNotRung(reason, skewMs)
+                // Written away from the main thread: the first write reads the log from storage.
+                if (signal.signalType == "call_offer") scope.launch(Dispatchers.IO) { deliveryLog.callNotRung(reason, skewMs) }
             }
             // --- Contact resolution + signature verification outside the mutex
             // so network requests don't block ICE candidate / hangup processing.
@@ -528,7 +529,11 @@ class CallManager @Inject constructor(
                 }
                 if (contact.pqcSigningKey.isEmpty() || signal.pqcSignature.isEmpty()) {
                     logWarn("Rejecting call signal from ${signal.senderId.take(8)} without ML-DSA")
-                    notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
+                    // No ML-DSA key for the caller: it couldn't be looked up.
+                    notRung(
+                        if (contact.pqcSigningKey.isEmpty()) com.sotto.app.connection.CallNotRung.NO_KEYS
+                        else com.sotto.app.connection.CallNotRung.SIGNATURE,
+                    )
                     return@launch
                 }
                 run {
@@ -551,12 +556,12 @@ class CallManager @Inject constructor(
                 }
                 logDebug("Signature verified for ${signal.signalType} from ${signal.senderId.take(8)}")
                 val offerSkew = if (signal.signalType == "call_offer") callOfferSkew(signal.callId, System.currentTimeMillis()) else null
-                if (offerSkew != null && kotlin.math.abs(offerSkew) > OFFER_MAX_SKEW_MS) {
+                if (offerSkew != null && offerSkew !in -OFFER_MAX_SKEW_MS..OFFER_MAX_SKEW_MS) {
                     // A replayed old offer (the relay can store and resend signed
                     // signals; the in-memory duplicate cache is gone after a restart),
                     // or the caller's clock is further off than the relay allows: don't ring for it.
                     logWarn("Rejecting stale call offer from ${signal.senderId.take(8)}")
-                    notRung(com.sotto.app.connection.CallNotRung.CLOCK, kotlin.math.abs(offerSkew))
+                    notRung(com.sotto.app.connection.CallNotRung.CLOCK, offerSkew)
                     return@launch
                 }
                 if (signal.signalType == "call_offer") {
@@ -2528,7 +2533,12 @@ class CallManager @Inject constructor(
         private const val SIGNATURE_TTL_MS = 2 * OFFER_MAX_SKEW_MS
         /** A contact stored without its ML-DSA key is looked up again at most this often. */
         private const val ML_DSA_LOOKUP_GAP_MS = 60_000L
-        private const val MAX_SEEN_SIGNATURES = 500
+        /**
+         * Seen signals kept at most: enough for [SIGNATURE_TTL_MS] of them, so an offer isn't
+         * pushed out by the signals after it while a repeat of it could still ring (the relay
+         * lets a phone send 100 call signals a minute, MAX_CALL_SIGNALS_PER_MINUTE).
+         */
+        private const val MAX_SEEN_SIGNATURES = 2_500
         /** Calls for which early candidates / early hangups are remembered. */
         private const val MAX_EARLY_CALLS = 8
         /** Early ICE candidates older than this are useless (offer never came). */
@@ -2590,10 +2600,17 @@ class CallManager @Inject constructor(
 
 /**
  * How far behind [nowMs] the time in a "<uuid>.<millis>" call id is (negative: ahead of it);
- * null for an id without one (older apps), which is never too old to ring for.
+ * null for an id without one (older apps), which is never too old to ring for. A time so far
+ * off that the difference doesn't fit in a Long counts as [Long.MAX_VALUE] behind.
  */
 internal fun callOfferSkew(callId: String, nowMs: Long): Long? =
-    callId.substringAfterLast('.', "").toLongOrNull()?.let { nowMs - it }
+    callId.substringAfterLast('.', "").toLongOrNull()?.let {
+        try {
+            Math.subtractExact(nowMs, it)
+        } catch (_: ArithmeticException) {
+            Long.MAX_VALUE
+        }
+    }
 
 /**
  * JSON of the encrypted call payloads. Defaults are left out and unknown keys ignored, so

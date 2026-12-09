@@ -64,6 +64,8 @@ class CallSignalChecksTest {
     private val checkThreads = CopyOnWriteArrayList<Thread>()
     /** Stand-in Ed25519 check, per signature (the text of the signal's signature). */
     private var ed25519: (String) -> Boolean = { true }
+    /** The caller's ML-DSA key as stored on the phone (empty: a contact stored without it). */
+    private var storedMlDsaKey = byteArrayOf(3)
     private var manager: CallManager? = null
 
     @Before
@@ -86,6 +88,9 @@ class CallSignalChecksTest {
     fun tearDown() {
         try {
             manager?.stop()
+            // What the main thread is in the middle of (the end of a call) finishes before
+            // Dispatchers.Main goes: a task queued behind it runs.
+            runBlocking(mainThread) {}
         } finally {
             Dispatchers.resetMain()
             mainThread.close()
@@ -102,7 +107,7 @@ class CallSignalChecksTest {
             displayName = "Astrid",
             publicIdentityKey = byteArrayOf(1),
             publicSigningKey = byteArrayOf(2),
-            pqcSigningKey = byteArrayOf(3),
+            pqcSigningKey = storedMlDsaKey,
         )
         val contacts = mockk<ContactDao>(relaxed = true) { coEvery { getByUserId(CALLER) } returns caller }
         val signatures = mockk<CryptoEngine>(relaxed = true) {
@@ -118,7 +123,8 @@ class CallSignalChecksTest {
             }
         }
         val socket = mockk<WebSocketClient>(relaxed = true) { every { incomingCallSignals } returns emptyFlow() }
-        return CallManager(
+        // Made on the main thread, as the app does: what it starts there runs once it is made.
+        return runBlocking(mainThread) { CallManager(
             context = context,
             apiService = mockk(relaxed = true),
             keyManager = mockk<KeyManager>(relaxed = true) { every { getUserId() } returns "me" },
@@ -130,7 +136,9 @@ class CallSignalChecksTest {
             messageDao = mockk(relaxed = true),
             conversationDao = mockk(relaxed = true),
             notificationManager = mockk(relaxed = true),
-            keyVerifier = mockk(relaxed = true),
+            keyVerifier = mockk<com.sotto.app.crypto.ContactKeyVerifier>(relaxed = true) {
+                coEvery { check(any()) } returns com.sotto.app.crypto.KeyCheck.Unavailable
+            },
             callNotifier = mockk(relaxed = true),
             blockedUserDao = mockk(relaxed = true),
             networkMonitor = mockk(relaxed = true),
@@ -138,7 +146,7 @@ class CallSignalChecksTest {
             ringer = ringer,
             inPersonVerifier = mockk(relaxed = true),
             deliveryLog = deliveryLog,
-        ).also { manager = it }
+        ) }.also { manager = it }
     }
 
     private fun signal(type: String, callId: String = CALL, signature: String = type) = CallSignalDto(
@@ -221,6 +229,25 @@ class CallSignalChecksTest {
         val made = callManager()
         made.handleIncomingSignal(signal("call_offer"))
         verify(timeout = WAIT_MS) { deliveryLog.callNotRung(CallNotRung.SIGNATURE, any(), any()) }
+        assertNull(made.callState.value)
+    }
+
+    @Test
+    fun `an offer 13 minutes ahead of the phone's clock doesn't ring, and Diagnostics says it was ahead`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", callId = "$UUID.${System.currentTimeMillis() + 13 * 60_000}"))
+        verify(timeout = WAIT_MS) {
+            deliveryLog.callNotRung(CallNotRung.CLOCK, match { it in -13 * 60_000L..-12 * 60_000L }, any())
+        }
+        assertNull(made.callState.value)
+    }
+
+    @Test
+    fun `an offer from a contact whose ML-DSA key can't be looked up is said to lack keys`() {
+        storedMlDsaKey = byteArrayOf()
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        verify(timeout = WAIT_MS) { deliveryLog.callNotRung(CallNotRung.NO_KEYS, any(), any()) }
         assertNull(made.callState.value)
     }
 
