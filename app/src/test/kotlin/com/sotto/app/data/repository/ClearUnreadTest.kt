@@ -52,7 +52,7 @@ class ClearUnreadTest {
     /** A request with its notification in the shade, and [unread] messages of theirs. */
     private fun requestWaits(unread: Int = 0) {
         coEvery { conversationDao.getByIdOnce("conv-1") } returns request()
-        coEvery { messageDao.countUnseenIncoming("conv-1") } returns unread
+        coEvery { messageDao.unreadToNotify("conv-1") } returns unread
         every { notifications.isShowing("conv-1") } returns true
     }
 
@@ -96,7 +96,7 @@ class ClearUnreadTest {
     fun `a message that comes while the request is accepted keeps its notification`() = runTest {
         requestWaits()
         // Nothing to read when Accept looks; the message is there once its notification was taken away.
-        coEvery { messageDao.countUnseenIncoming("conv-1") } returnsMany listOf(0, 1)
+        coEvery { messageDao.unreadToNotify("conv-1") } returnsMany listOf(0, 1)
 
         repository.approveConversation("conv-1")
 
@@ -106,11 +106,25 @@ class ClearUnreadTest {
     }
 
     @Test
+    fun `a message that is stored but not counted yet when the request is accepted gets no empty notification`() = runTest {
+        requestWaits()
+        // Their first message is being taken in: its row is there at the second look, but the chat
+        // doesn't count it yet, and a notification lists what the chat counts. Asked for now, it
+        // would have nothing to list and would sound; the message posts its own in a moment.
+        coEvery { messageDao.unreadToNotify("conv-1") } returns 0
+
+        repository.approveConversation("conv-1")
+
+        verify { notifications.cancelNotification("conv-1", null) }
+        nothingPosted()
+    }
+
+    @Test
     fun `accepting a request in its open chat posts no notification for it`() = runTest {
         requestWaits()
         // The open chat shows no notification, and a message that comes now posts none.
         every { notifications.isShowing("conv-1") } returns false
-        coEvery { messageDao.countUnseenIncoming("conv-1") } returnsMany listOf(0, 1)
+        coEvery { messageDao.unreadToNotify("conv-1") } returnsMany listOf(0, 1)
 
         repository.approveConversation("conv-1")
 
@@ -149,7 +163,7 @@ class ClearUnreadTest {
         coEvery { conversationDao.getByContactId("peer-1") } returns null
         coEvery { conversationDao.getOrInsert(any()) } returns "conv-1"
         coEvery { conversationDao.getByIdOnce("conv-1") } returns request().copy(isApproved = true)
-        coEvery { messageDao.countUnseenIncoming("conv-1") } returns 0
+        coEvery { messageDao.unreadToNotify("conv-1") } returns 0
         every { notifications.isShowing("conv-1") } returns true
 
         assertEquals("conv-1", repository.getOrCreateConversation("peer-1"))

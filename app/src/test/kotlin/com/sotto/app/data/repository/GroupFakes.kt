@@ -198,7 +198,8 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
     override suspend fun getRecentUnseenGroupMessages(groupId: String, since: Long, limit: Int) =
         rows.values.filter { it.conversationId == groupId && it.groupId != null && !it.isOutgoing && it.state == "DELIVERED" && it.timestamp >= since }
             .sortedBy { it.timestamp }.take(limit).map { UnseenGroupMessage(it.id, it.senderId, it.relayId) }
-    override suspend fun countUnseenIncoming(conversationId: String) =
+    /** The received messages of a chat that aren't marked seen: what the cap after an unsend counts. */
+    fun countUnseenIncoming(conversationId: String) =
         rows.values.count { it.conversationId == conversationId && !it.isOutgoing && it.state == "DELIVERED" }
     /** The groups whose unread counts the queries below read and lower. One-to-one chats' counts aren't kept here. */
     var groups: FakeGroupDao? = null

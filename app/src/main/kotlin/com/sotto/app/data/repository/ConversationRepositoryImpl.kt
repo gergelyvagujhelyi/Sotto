@@ -96,11 +96,14 @@ class ConversationRepositoryImpl @Inject constructor(
         // None in the shade (accepted in the open chat, or swiped away): nothing to take away,
         // and nothing to put back below.
         if (!notifications.isShowing(chat.id)) return
-        if (messageDao.countUnseenIncoming(chat.id) > 0) return
+        // What a notification lists: their messages that the chat counts as unread.
+        if (messageDao.unreadToNotify(chat.id) > 0) return
         notifications.cancelNotification(chat.id)
         // A message that came just now posted its notification under the same id, and it went
-        // too: it comes back, with its sound, which may have been cut off.
-        if (messageDao.countUnseenIncoming(chat.id) > 0) {
+        // too: it comes back, with its sound, which may have been cut off. Not for a message that
+        // is stored but not counted yet: a notification would have nothing to list for it, and
+        // it posts its own in a moment.
+        if (messageDao.unreadToNotify(chat.id) > 0) {
             notifications.showMessageNotification(chat.contactId, chat.contactDisplayName, "", chat.id)
         }
     }

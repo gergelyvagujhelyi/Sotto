@@ -157,9 +157,6 @@ interface MessageDao {
     @Query(UNSEEN_INCOMING_TEXTS_SQL)
     suspend fun getUnseenIncomingTexts(conversationId: String, limit: Int): List<UnseenText>
 
-    @Query("SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED'")
-    suspend fun countUnseenIncoming(conversationId: String): Int
-
     /**
      * How many unread messages the notification of a conversation or a group speaks of: what the
      * chat list counts as unread, and no more than there are messages for it (the count can
