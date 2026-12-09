@@ -195,20 +195,23 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
             .sortedBy { it.timestamp }.take(limit).map { UnseenGroupMessage(it.id, it.senderId, it.relayId) }
     override suspend fun countUnseenIncoming(conversationId: String) =
         rows.values.count { it.conversationId == conversationId && !it.isOutgoing && it.state == "DELIVERED" }
-    /** The groups whose unread counts the queries below read and lower. */
+    /** The groups whose unread counts the queries below read and lower. One-to-one chats' counts aren't kept here. */
     var groups: FakeGroupDao? = null
+    private fun unreadOf(groupId: String) =
+        (groups?.groups?.get(groupId) ?: error("FakeMessageDao keeps unread counts for groups only: $groupId is none")).unreadCount
 
     // As the queries: rows keeps the order the messages were stored in, as rowid does.
     private fun countedUnread(chatId: String, unread: Int) =
         rows.values.filter { it.conversationId == chatId && !it.isOutgoing && it.state == "DELIVERED" }.takeLast(unread.coerceAtLeast(0))
     override suspend fun countsAsUnread(chatId: String, messageId: String) =
-        countedUnread(chatId, groups?.groups?.get(chatId)?.unreadCount ?: 0).any { it.id == messageId }
+        countedUnread(chatId, unreadOf(chatId)).any { it.id == messageId }
     override suspend fun chatsCountingUnread() =
         groups?.groups?.values.orEmpty().filter { it.unreadCount > 0 }.map { UnreadCount(it.id, it.unreadCount) }
     override suspend fun unreadExpiredIn(chatId: String, unread: Int, now: Long) =
         countedUnread(chatId, unread).count { it.expiresAt != null && it.expiresAt!! < now }
     override suspend fun unreadOlderThanIn(chatId: String, unread: Int, beforeTimestamp: Long) =
         countedUnread(chatId, unread).count { it.timestamp < beforeTimestamp }
+    // The DAO runs both statements for an id, which is a chat's or a group's: for a group this one finds nothing.
     override suspend fun lowerChatUnread(conversationId: String, by: Int) {}
     override suspend fun lowerGroupUnread(id: String, by: Int) { groups?.lowerUnread(id, by) }
     // The interface's own steps, not the delegate's.

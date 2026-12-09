@@ -176,7 +176,8 @@ class UnreadSqlTest {
         received("Annat", "c2", at = 30)
         assertFalse(countsAsUnread("c1", "Läst"))
         assertFalse(countsAsUnread("c1", "Mitt"))
-        assertFalse(countsAsUnread("c1", "Annat"))
+        // The other chat's message, asked of this chat.
+        assertFalse(db.query(COUNTS_AS_UNREAD_SQL, "chatId" to "c1", "messageId" to "c2/Annat").single().single() == 1L)
         assertFalse(countsAsUnread("c1", "Finns inte"))
     }
 
