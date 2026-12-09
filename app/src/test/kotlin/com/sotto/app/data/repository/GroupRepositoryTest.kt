@@ -56,7 +56,7 @@ class GroupRepositoryTest {
     inner class Phone(val account: TestAccount) {
         val me = account.userId
         val groupDao = FakeGroupDao()
-        val messageDao = FakeMessageDao().also { groupDao.messages = it }
+        val messageDao = FakeMessageDao().also { groupDao.messages = it; it.groups = groupDao }
         val contactDao = FakeContactDao()
         val conversationDao = FakeConversationDao()
         val blocked = FakeBlockedUserDao()
@@ -1065,6 +1065,61 @@ class GroupRepositoryTest {
         astrid.repo.unsend(first.id)
         cecilia.fetch()
         assertEquals(unread, cecilia.group(id)!!.unreadCount)
+    }
+
+    @Test
+    fun `an unsent unread message is no longer counted, while an older one still waits for its read receipt`() = runTest {
+        val id = fika()
+        // Cecilia has the chat open: the first message isn't counted, and stays unread to the table (no receipt yet).
+        cecilia.repo.setActiveGroup(id)
+        astrid.repo.sendText(id, "Ett")
+        cecilia.fetch()
+        cecilia.repo.setActiveGroup(null)
+        astrid.repo.sendText(id, "Två")
+        cecilia.fetch()
+        assertEquals(1, cecilia.group(id)!!.unreadCount)
+        // The one she hasn't seen is unsent: nothing is unread, though "Ett" is still 'DELIVERED'.
+        astrid.repo.unsend(cecilia.messageDao.messagesIn(id).single { it.plaintext == "Två" }.id)
+        cecilia.fetch()
+        assertEquals(MessageState.DELIVERED.name, cecilia.messageDao.messagesIn(id).single { it.plaintext == "Ett" }.state)
+        assertEquals(0, cecilia.group(id)!!.unreadCount)
+    }
+
+    @Test
+    fun `a count left too high is put right when an unread message is unsent`() = runTest {
+        val id = fika()
+        astrid.repo.sendText(id, "Ett")
+        cecilia.fetch()
+        // As versions before this one left it: the message disappeared unread, and stayed in the count.
+        cecilia.messageDao.rows.remove(cecilia.messageDao.messagesIn(id).single().id)
+        astrid.repo.sendText(id, "Två")
+        cecilia.fetch()
+        assertEquals(2, cecilia.group(id)!!.unreadCount)
+
+        astrid.repo.unsend(cecilia.messageDao.messagesIn(id).single { it.plaintext == "Två" }.id)
+        cecilia.fetch()
+
+        // One fewer for the unsent one, and no more than there are messages: none.
+        assertEquals(0, cecilia.group(id)!!.unreadCount)
+    }
+
+    @Test
+    fun `an unsent message that wasn't counted as unread still has the group's notification brought up to date`() = runTest {
+        val id = fika()
+        // Cecilia has the chat open: the message isn't counted.
+        cecilia.repo.setActiveGroup(id)
+        astrid.repo.sendText(id, "Ett")
+        cecilia.fetch()
+        cecilia.repo.setActiveGroup(null)
+        cecilia.refreshed.clear()
+
+        astrid.repo.unsend(cecilia.messageDao.messagesIn(id).single().id)
+        cecilia.fetch()
+
+        // A notification can show a message the count doesn't cover: its words mustn't stay in the shade.
+        assertEquals(MessageState.UNSENT.name, cecilia.messageDao.messagesIn(id).single().state)
+        assertEquals(listOf("Fika"), cecilia.refreshed)
+        assertEquals(0, cecilia.group(id)!!.unreadCount)
     }
 
     @Test

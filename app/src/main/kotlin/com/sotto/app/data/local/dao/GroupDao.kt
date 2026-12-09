@@ -12,6 +12,11 @@ import com.sotto.app.data.local.entity.GroupOutboxEntity
 import com.sotto.app.data.local.entity.GroupReactionEntity
 import kotlinx.coroutines.flow.Flow
 
+/** In a constant for UnreadSqlTest, which runs it on SQLite. */
+internal const val CAP_GROUP_UNREAD_TO_UNSEEN_SQL =
+    "UPDATE groups SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id = :id"
+
 @Dao
 interface GroupDao {
 
@@ -51,14 +56,8 @@ interface GroupDao {
     @Query("UPDATE groups SET unreadCount = 0 WHERE id = :id")
     suspend fun clearUnread(id: String)
 
-    /**
-     * After an unread message was unsent: the count is no more than what's still unread. Not one
-     * fewer, as that one may never have been counted (it came while the chat was open).
-     */
-    @Query(
-        "UPDATE groups SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
-            "WHERE messages.conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id = :id",
-    )
+    /** As [ConversationDao.capUnreadToUnseen], for a group. */
+    @Query(CAP_GROUP_UNREAD_TO_UNSEEN_SQL)
     suspend fun capUnreadToUnseen(id: String)
 
     /** Drop previews whose message is gone (it disappeared): as for 1:1 chats, no plaintext stays in the list. */
