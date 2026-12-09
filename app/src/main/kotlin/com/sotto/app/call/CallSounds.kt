@@ -18,10 +18,10 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * The chime for a call whose lost connection is back: two clean notes a fifth apart, quick
- * and airy like glass, the second landing a little louder and ringing out. Synthesized (sine
- * tones with a touch of overtone and a faint glassy tick on the touch), so it's our own and
- * needs no sound file. Pure, for tests.
+ * The chime for a call whose lost connection is back: two soft, warm notes a fifth apart, the
+ * second ringing out gently. Pitched low and almost pure (no glassy tick, only a faint
+ * overtone), with a rounded touch and a quiet level, so it isn't harsh in the ear. Synthesized,
+ * so it's our own and needs no sound file. Pure, for tests.
  */
 internal object ReconnectChime {
     const val SAMPLE_RATE = 48_000
@@ -30,17 +30,17 @@ internal object ReconnectChime {
     private class Note(val startSec: Double, val freq: Double, val gain: Double, val decaySec: Double)
 
     private val NOTES = listOf(
-        Note(0.000, 783.99, 0.65, 0.16), // G5
-        Note(0.085, 1174.66, 1.00, 0.40), // D6, a fifth up: it resolves
+        Note(0.000, 440.00, 0.85, 0.18), // A4
+        Note(0.110, 659.25, 1.00, 0.35), // E5, a fifth up: it resolves
     )
 
-    /** (frequency ratio, amplitude, decay in s): the overtone and the glassy tick die away fast. */
-    private val PARTIALS = listOf(Triple(1.0, 1.0, 9.0), Triple(2.0, 0.07, 0.12), Triple(2.92, 0.05, 0.035))
-    private const val ATTACK_SEC = 0.004
-    private const val FADE_OUT_SEC = 0.12
-    private const val PEAK = 0.7
+    /** (frequency ratio, amplitude, decay in s): only a faint overtone, gone quickly. */
+    private val PARTIALS = listOf(Triple(1.0, 1.0, 9.0), Triple(2.0, 0.03, 0.08))
+    private const val ATTACK_SEC = 0.02
+    private const val FADE_OUT_SEC = 0.15
+    private const val PEAK = 0.5
 
-    /** 16-bit mono PCM at [SAMPLE_RATE], peaking at 70 % of full scale. */
+    /** 16-bit mono PCM at [SAMPLE_RATE], peaking at 50 % of full scale. */
     fun synthesize(sampleRate: Int = SAMPLE_RATE): ShortArray {
         val n = (DURATION_SEC * sampleRate).toInt()
         val mix = DoubleArray(n)
@@ -48,7 +48,7 @@ internal object ReconnectChime {
             val start = (note.startSec * sampleRate).toInt()
             for (i in start until n) {
                 val t = (i - start).toDouble() / sampleRate
-                // A raised-cosine touch: soft, without a click.
+                // A raised-cosine touch: rounded, without a click.
                 val attack = if (t < ATTACK_SEC) 0.5 - 0.5 * cos(PI * t / ATTACK_SEC) else 1.0
                 val envelope = attack * exp(-t / note.decaySec)
                 var sample = 0.0
@@ -294,6 +294,7 @@ class CallSounds(private val scope: CoroutineScope) {
 
     private companion object {
         const val TAG = "CallSounds"
-        const val CHIME_VOLUME = 0.7f
+        /** About as loud as the reconnecting beeps (ToneGenerator at 70, about -16 dBFS). */
+        const val CHIME_VOLUME = 0.3f
     }
 }
