@@ -43,9 +43,7 @@ class ConversationRepositoryImpl @Inject constructor(
         val existing = conversationDao.getByContactId(contactId)
         if (existing != null) {
             // Auto-approve if user explicitly adds this contact
-            if (!existing.isApproved) {
-                conversationDao.approve(existing.id)
-            }
+            if (!existing.isApproved) accept(existing.id)
             return existing.id
         }
 
@@ -65,14 +63,49 @@ class ConversationRepositoryImpl @Inject constructor(
         )
         // Another path (an incoming message request) created it first: the user
         // added this contact, so approve it as above.
-        if (actualId != id) conversationDao.approve(actualId)
+        if (actualId != id) accept(actualId)
         return actualId
     }
 
-    override suspend fun approveConversation(conversationId: String) {
+    override suspend fun approveConversation(conversationId: String) = accept(conversationId)
+
+    /** The user accepted this request: with Accept, or by adding the person themselves. */
+    private suspend fun accept(conversationId: String) {
+        val chat = conversationDao.getByIdOnce(conversationId)
         conversationDao.approve(conversationId)
+        chat ?: return
         // Accepting their request makes a group member known only through a group a contact.
-        conversationDao.getByIdOnce(conversationId)?.contactId?.let { contactDao.clearGroupOnly(it) }
+        contactDao.clearGroupOnly(chat.contactId)
+        // It was no request (a chat made as accepted a moment ago): nothing of one to settle.
+        if (chat.isApproved) return
+        // Unread is what they wrote. A request from before "Wants to connect" stopped being
+        // counted has one too many: it goes now, as the count first shows now.
+        conversationDao.capUnreadToUnseen(conversationId)
+        // Whatever becomes of the notification, the request is accepted: no failure here is
+        // passed on to the caller, which has the user's name still to send.
+        runCatching { settleRequestNotification(chat) }
+    }
+
+    /**
+     * An accepted request's notification. With nothing of theirs to read it only said that they
+     * want to connect, and accepting answers that: it goes. With unread messages it stays, as it
+     * lists them.
+     */
+    private suspend fun settleRequestNotification(chat: ConversationEntity) {
+        val notifications = notificationManager.get()
+        // None in the shade (accepted in the open chat, or swiped away): nothing to take away,
+        // and nothing to put back below.
+        if (!notifications.isShowing(chat.id)) return
+        // What a notification lists: their messages that the chat counts as unread.
+        if (messageDao.unreadToNotify(chat.id) > 0) return
+        notifications.cancelNotification(chat.id)
+        // A message that came just now posted its notification under the same id, and it went
+        // too: it comes back, with its sound, which may have been cut off. Not for a message that
+        // is stored but not counted yet: a notification would have nothing to list for it, and
+        // it posts its own in a moment.
+        if (messageDao.unreadToNotify(chat.id) > 0) {
+            notifications.showMessageNotification(chat.contactId, chat.contactDisplayName, "", chat.id)
+        }
     }
 
     override suspend fun clearUnread(conversationId: String) {

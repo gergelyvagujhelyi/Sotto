@@ -12,6 +12,17 @@ import com.sotto.app.data.local.entity.GroupOutboxEntity
 import com.sotto.app.data.local.entity.GroupReactionEntity
 import kotlinx.coroutines.flow.Flow
 
+/** In a constant for UnreadSqlTest, which runs it on SQLite. */
+internal const val CAP_GROUP_UNREAD_TO_UNSEEN_SQL =
+    "UPDATE groups SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id = :id"
+
+internal const val CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL =
+    "UPDATE groups SET unreadCount = (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = groups.id AND isOutgoing = 0 AND state = 'DELIVERED') " +
+        "WHERE unreadCount > (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = groups.id AND isOutgoing = 0 AND state = 'DELIVERED')"
+
 @Dao
 interface GroupDao {
 
@@ -36,6 +47,24 @@ interface GroupDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(group: GroupEntity)
 
+    /**
+     * [upsert] over a stored row, keeping that row's unread count and its line for the chat
+     * list as they are now. Those two change without the group's lock: opening the group
+     * clears the count, the sweep lowers it and drops the line of a message that is gone. A row
+     * read under the lock and written back later brought the old count and line back.
+     */
+    @Transaction
+    suspend fun upsertKeepingListState(group: GroupEntity) {
+        val stored = get(group.id)
+        upsert(
+            if (stored == null) group else group.copy(
+                lastMessagePreview = stored.lastMessagePreview,
+                lastMessageTimestamp = stored.lastMessageTimestamp,
+                unreadCount = stored.unreadCount,
+            ),
+        )
+    }
+
     @Query("UPDATE groups SET status = :status WHERE id = :id")
     suspend fun setStatus(id: String, status: String)
 
@@ -51,15 +80,18 @@ interface GroupDao {
     @Query("UPDATE groups SET unreadCount = 0 WHERE id = :id")
     suspend fun clearUnread(id: String)
 
-    /**
-     * After an unread message was unsent: the count is no more than what's still unread. Not one
-     * fewer, as that one may never have been counted (it came while the chat was open).
-     */
-    @Query(
-        "UPDATE groups SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
-            "WHERE messages.conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id = :id",
-    )
+    /** As [ConversationDao.capUnreadToUnseen], for a group. */
+    @Query(CAP_GROUP_UNREAD_TO_UNSEEN_SQL)
     suspend fun capUnreadToUnseen(id: String)
+
+    /**
+     * [capUnreadToUnseen] for every group whose count is higher than that: a version before
+     * this one left an unread message that disappeared in the count, and nothing took it out
+     * until the group was opened. (Not done for one-to-one chats: there a count can hold a
+     * "wants to connect", which is no message, and nothing tells the two apart.)
+     */
+    @Query(CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL)
+    suspend fun capAllUnreadToUnseen()
 
     /** Drop previews whose message is gone (it disappeared): as for 1:1 chats, no plaintext stays in the list. */
     @Query(

@@ -1,0 +1,182 @@
+package com.sotto.app.data.local.dao
+
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/**
+ * Messages deleted because their time ran out, or because the history limit took them: what
+ * that does to the unread counts, by the DAO's own SQL and its own sweep on a real database.
+ *
+ * A received message stays 'DELIVERED' until its read receipt has gone out, so one that was read
+ * without a connection is still 'DELIVERED': "read without a connection" below is such a row.
+ */
+class SweepSqlTest {
+    private val db = ScratchDb()
+    private val dao = SqlMessageDao(db)
+
+    @After
+    fun close() = db.close()
+
+    private fun chat(id: String, unread: Int) =
+        db.insert("conversations", "id" to id, "contactId" to "contact of $id", "unreadCount" to unread, "isApproved" to 1)
+
+    private fun group(id: String, unread: Int) = db.insert("groups", "id" to id, "unreadCount" to unread)
+
+    /** A received message, stored now (after every earlier one). */
+    private fun received(text: String, chat: String, at: Long = 10, expiresAt: Long? = null, state: String = "DELIVERED") = db.insert(
+        "messages", "id" to "$chat/$text", "conversationId" to chat, "senderId" to "astrid", "recipientId" to "me",
+        "plaintext" to text, "state" to state, "timestamp" to at, "expiresAt" to expiresAt, "isOutgoing" to 0,
+    )
+
+    private fun sent(text: String, chat: String, at: Long = 10, expiresAt: Long? = null) = db.insert(
+        "messages", "id" to "$chat/$text", "conversationId" to chat, "senderId" to "me", "recipientId" to "astrid",
+        "plaintext" to text, "state" to "DELIVERED", "timestamp" to at, "expiresAt" to expiresAt, "isOutgoing" to 1,
+    )
+
+    private fun unreadOf(table: String, id: String) = db.query("SELECT unreadCount FROM $table WHERE id = :id", "id" to id).single().single()
+
+    private fun left(chat: String) = db.query("SELECT plaintext FROM messages WHERE conversationId = :chat ORDER BY rowid", "chat" to chat).map { it[0] }
+
+    @Test
+    fun `an unread message whose time ran out goes, and its chat counts one fewer`() = runTest {
+        chat("c1", unread = 2)
+        received("Borta", "c1", expiresAt = 100)
+        received("Kvar", "c1", expiresAt = 900)
+
+        assertEquals(Swept(deleted = 1, lostUnread = listOf("c1")), dao.sweepExpired(now = 500))
+
+        assertEquals(listOf("Kvar"), left("c1"))
+        assertEquals(1L, unreadOf("conversations", "c1"))
+    }
+
+    @Test
+    fun `messages read without a connection go without a count changing or a chat being named`() = runTest {
+        // Nothing unread: both were read, and wait for their receipt.
+        chat("c1", unread = 0)
+        received("Ett", "c1", expiresAt = 100)
+        received("Två", "c1", expiresAt = 100)
+        // One unread, which stays; the one read before it goes.
+        chat("c2", unread = 1)
+        received("Läst", "c2", expiresAt = 100)
+        received("Oläst", "c2", expiresAt = 900)
+
+        assertEquals(Swept(deleted = 3, lostUnread = emptyList()), dao.sweepExpired(now = 500))
+
+        assertEquals(0L, unreadOf("conversations", "c1"))
+        assertEquals(1L, unreadOf("conversations", "c2"))
+    }
+
+    @Test
+    fun `only the unread ones among the messages that go come off the count`() = runTest {
+        chat("c1", unread = 2)
+        received("Läst", "c1", expiresAt = 100) // read without a connection
+        received("Oläst, borta", "c1", expiresAt = 100)
+        received("Oläst, kvar", "c1", expiresAt = 900)
+
+        assertEquals(Swept(deleted = 2, lostUnread = listOf("c1")), dao.sweepExpired(now = 500))
+
+        assertEquals(1L, unreadOf("conversations", "c1"))
+    }
+
+    @Test
+    fun `a new contact's request keeps the one it counts for wanting to connect`() = runTest {
+        // "Wants to connect" has been counted, and is no message; their first message was, too.
+        chat("c1", unread = 2)
+        received("Hej", "c1", expiresAt = 100)
+
+        assertEquals(Swept(deleted = 1, lostUnread = listOf("c1")), dao.sweepExpired(now = 500))
+
+        assertEquals(1L, unreadOf("conversations", "c1"))
+    }
+
+    @Test
+    fun `a group's unread messages come off the group's count`() = runTest {
+        group("g1", unread = 2)
+        received("Ett", "g1", expiresAt = 100)
+        received("Två", "g1", expiresAt = 100)
+        chat("c1", unread = 1)
+        received("Kvar", "c1", expiresAt = 900)
+
+        assertEquals(Swept(deleted = 2, lostUnread = listOf("g1")), dao.sweepExpired(now = 500))
+
+        assertEquals(0L, unreadOf("groups", "g1"))
+        assertEquals(1L, unreadOf("conversations", "c1"))
+    }
+
+    @Test
+    fun `seen messages and the user's own go without a count changing`() = runTest {
+        chat("c1", unread = 1)
+        received("Läst", "c1", expiresAt = 100, state = "SEEN")
+        sent("Mitt", "c1", expiresAt = 100)
+        received("Oläst", "c1", expiresAt = 900)
+
+        assertEquals(Swept(deleted = 2, lostUnread = emptyList()), dao.sweepExpired(now = 500))
+
+        assertEquals(listOf("Oläst"), left("c1"))
+        assertEquals(1L, unreadOf("conversations", "c1"))
+    }
+
+    @Test
+    fun `a sweep with nothing due changes nothing`() = runTest {
+        chat("c1", unread = 1)
+        received("Kvar", "c1", expiresAt = 900)
+        received("Utan tid", "c1")
+
+        assertEquals(Swept(deleted = 0, lostUnread = emptyList()), dao.sweepExpired(now = 500))
+
+        assertEquals(listOf("Kvar", "Utan tid"), left("c1"))
+        assertEquals(1L, unreadOf("conversations", "c1"))
+    }
+
+    @Test
+    fun `a group's count that is higher than the messages there are for it is put right`() {
+        // As versions before this one left it: an unread message disappeared and stayed in the count.
+        group("g1", unread = 3)
+        received("Oläst", "g1")
+        received("Sedd", "g1", state = "SEEN")
+        sent("Mitt", "g1")
+        group("tom", unread = 1)
+
+        assertEquals(2, db.run(CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL))
+
+        assertEquals(1L, unreadOf("groups", "g1"))
+        assertEquals(0L, unreadOf("groups", "tom"))
+    }
+
+    @Test
+    fun `a group's count that isn't too high is left as it is, and so is every chat's`() {
+        // The second message came while the group was open: one unread, two not marked seen.
+        group("g1", unread = 1)
+        received("Ett", "g1")
+        received("Två", "g1")
+        // A new contact's request counts its "wants to connect", which is no message.
+        chat("ny", unread = 1)
+
+        // Not a row touched: the chat list isn't told of a change that isn't one.
+        assertEquals(0, db.run(CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL))
+
+        assertEquals(1L, unreadOf("groups", "g1"))
+        assertEquals(1L, unreadOf("conversations", "ny"))
+    }
+
+    @Test
+    fun `the history limit takes unread messages off the count by their age`() = runTest {
+        chat("c1", unread = 2)
+        received("Läst, gammalt", "c1", at = 10) // read without a connection
+        received("Oläst, gammalt", "c1", at = 20)
+        received("Oläst, nytt", "c1", at = 900)
+        group("g1", unread = 1)
+        received("Gammalt i gruppen", "g1", at = 30)
+        chat("c2", unread = 0)
+        received("Läst", "c2", at = 40) // read without a connection
+
+        assertEquals(Swept(deleted = 4, lostUnread = listOf("c1", "g1")), dao.sweepOlderThan(beforeTimestamp = 500))
+
+        assertEquals(listOf("Oläst, nytt"), left("c1"))
+        assertEquals(1L, unreadOf("conversations", "c1"))
+        assertEquals(0L, unreadOf("groups", "g1"))
+        assertEquals(0L, unreadOf("conversations", "c2"))
+    }
+}

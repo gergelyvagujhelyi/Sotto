@@ -1,0 +1,290 @@
+package com.sotto.app.data.repository
+
+import android.content.Context
+import com.sotto.app.crypto.ContactKeyVerifier
+import com.sotto.app.crypto.KeyManager
+import com.sotto.app.crypto.PqcProvider
+import com.sotto.app.crypto.SessionResetSender
+import com.sotto.app.data.local.dao.BlockedUserDao
+import com.sotto.app.data.local.dao.ContactDao
+import com.sotto.app.data.local.dao.ConversationDao
+import com.sotto.app.data.local.dao.MessageDao
+import com.sotto.app.data.local.dao.Swept
+import com.sotto.app.data.local.entity.ContactEntity
+import com.sotto.app.data.local.entity.ConversationEntity
+import com.sotto.app.data.remote.ApiService
+import com.sotto.app.domain.model.PrivacySettings
+import com.sotto.app.domain.repository.CryptoEngine
+import com.sotto.app.domain.repository.SettingsRepository
+import com.sotto.app.notification.ChatNotificationManager
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkAll
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
+import org.junit.After
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * Unread messages that are deleted without being read: a disappearing message whose time ran
+ * out, or one the history limit took. Seen on the test phone: five minutes after a "5 minutes"
+ * message should have gone, its text was still in the notification shade, and the chat list
+ * counted it as unread for a chat with nothing in it.
+ */
+class ExpiredUnreadTest {
+    private val messageDao = mockk<MessageDao>(relaxed = true)
+    private val conversationDao = mockk<ConversationDao>(relaxed = true)
+    private val contactDao = mockk<ContactDao>(relaxed = true)
+    private val notifications = mockk<ChatNotificationManager>(relaxed = true)
+    private val groupRepo = mockk<GroupRepositoryImpl>(relaxed = true)
+    private val settings = mockk<SettingsRepository>(relaxed = true)
+    private lateinit var repo: MessageRepositoryImpl
+
+    private val conv = ConversationEntity(
+        id = "conv", contactId = "peer", contactDisplayName = "Astrid", lastMessagePreview = "Hemligt",
+        lastMessageTimestamp = 1_000L, unreadCount = 1, isEncrypted = true,
+    )
+    private val astrid = ContactEntity(
+        userId = "peer", displayName = "Astrid", publicIdentityKey = ByteArray(32), publicSigningKey = ByteArray(32),
+    )
+
+    @Before
+    fun setUp() {
+        mockkStatic(android.util.Log::class)
+        every { android.util.Log.w(any(), any<String>()) } returns 0
+
+        every { settings.getPrivacySettings() } returns flowOf(PrivacySettings())
+        coEvery { conversationDao.getByIdOnce("conv") } returns conv
+        // A group's id is no chat's.
+        coEvery { conversationDao.getByIdOnce("group") } returns null
+        coEvery { contactDao.getByUserId("peer") } returns astrid
+        // Nothing is due, unless a test says so.
+        coEvery { messageDao.sweepExpired(any()) } returns Swept(deleted = 0, lostUnread = emptyList())
+        coEvery { messageDao.sweepOlderThan(any()) } returns Swept(deleted = 0, lostUnread = emptyList())
+
+        repo = MessageRepositoryImpl(
+            messageDao = messageDao,
+            conversationDao = conversationDao,
+            contactDao = contactDao,
+            apiService = mockk<ApiService>(relaxed = true),
+            cryptoEngine = mockk<CryptoEngine>(relaxed = true),
+            keyManager = mockk<KeyManager>(relaxed = true),
+            pqcProvider = mockk<PqcProvider>(relaxed = true),
+            sessionResetSender = mockk<SessionResetSender>(relaxed = true),
+            notificationManager = notifications,
+            keyVerifier = mockk<ContactKeyVerifier>(relaxed = true),
+            settingsRepository = javax.inject.Provider { settings },
+            blockedUserDao = mockk<BlockedUserDao>(relaxed = true),
+            contactNames = mockk<ContactNameStore>(relaxed = true),
+            mediaStore = mockk<com.sotto.app.data.media.MediaStore>(relaxed = true),
+            fileDrop = mockk<com.sotto.app.data.media.FileDrop>(relaxed = true),
+            transfers = mockk<com.sotto.app.worker.FileTransfers>(relaxed = true),
+            context = mockk<Context>(relaxed = true),
+            groups = javax.inject.Provider { groupRepo },
+            resend = mockk<com.sotto.app.worker.ResendScheduler>(relaxed = true),
+            backgroundOffers = mockk<com.sotto.app.connection.BackgroundOfferStore>(relaxed = true),
+            receiveRetries = ReceiveRetries.inMemory(),
+            deliveryLog = mockk<com.sotto.app.connection.DeliveryLog>(relaxed = true),
+        )
+    }
+
+    @After
+    fun tearDown() = unmockkAll()
+
+    /**
+     * The sweep deletes unread messages whose time has run out in these chats. Their unread counts
+     * go down in the same step, inside the database (SweepSqlTest): what is left to do here is
+     * their notifications.
+     */
+    private fun expiredUnreadIn(vararg chats: String) {
+        coEvery { messageDao.sweepExpired(any()) } returns Swept(deleted = chats.size, lostUnread = chats.toList())
+    }
+
+    @Test
+    fun `an unread message that disappears takes its place in the notification with it`() = runTest {
+        expiredUnreadIn("conv")
+
+        repo.deleteExpiredMessages()
+
+        // Brought up to date: it lists what is still unread, and goes when nothing is.
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+        // No history limit is set: nothing is deleted by age.
+        coVerify(exactly = 0) { messageDao.sweepOlderThan(any()) }
+    }
+
+    @Test
+    fun `a group's notification is the group's to bring up to date`() = runTest {
+        expiredUnreadIn("group")
+
+        repo.deleteExpiredMessages()
+
+        coVerify { groupRepo.unreadMessagesGone("group") }
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+    }
+
+    @Test
+    fun `the history limit taking an unread message does the same`() = runTest {
+        every { settings.getPrivacySettings() } returns flowOf(PrivacySettings(localDataRetentionDays = 30))
+        coEvery { messageDao.sweepOlderThan(any()) } returns Swept(deleted = 1, lostUnread = listOf("conv"))
+
+        repo.deleteExpiredMessages()
+
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+    }
+
+    @Test
+    fun `no notification is touched for the open chat`() = runTest {
+        expiredUnreadIn("conv")
+        repo.setActiveConversation("conv")
+
+        repo.deleteExpiredMessages()
+
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+    }
+
+    @Test
+    fun `messages that were read, or sent, touch no notification when they go`() = runTest {
+        coEvery { messageDao.sweepExpired(any()) } returns Swept(deleted = 3, lostUnread = emptyList())
+
+        repo.deleteExpiredMessages()
+
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { groupRepo.unreadMessagesGone(any()) }
+        // Their words leave the chat list all the same.
+        coVerify { conversationDao.clearPreviewsWithoutMessage() }
+    }
+
+    @Test
+    fun `a sweep that fails after the messages are gone still brings their notifications up to date`() = runTest {
+        expiredUnreadIn("conv")
+        // The chat list's lines can't be cleared just now: the messages are deleted all the same.
+        coEvery { conversationDao.clearPreviewsWithoutMessage() } throws IllegalStateException("database is busy")
+
+        runCatching { repo.deleteExpiredMessages() }
+
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+    }
+
+    @Test
+    fun `a delete that fails touches no notification`() = runTest {
+        // Nothing was deleted: the message is still there, unread, and its notification is right as it is.
+        coEvery { messageDao.sweepExpired(any()) } throws IllegalStateException("database is busy")
+
+        runCatching { repo.deleteExpiredMessages() }
+
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { groupRepo.unreadMessagesGone(any()) }
+    }
+
+    @Test
+    fun `the history limit's delete failing doesn't keep back what the first delete took`() = runTest {
+        every { settings.getPrivacySettings() } returns flowOf(PrivacySettings(localDataRetentionDays = 30))
+        expiredUnreadIn("conv")
+        coEvery { messageDao.sweepOlderThan(any()) } throws IllegalStateException("database is busy")
+
+        runCatching { repo.deleteExpiredMessages() }
+
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+    }
+
+    @Test
+    fun `a sweep that is stopped once the messages are gone still brings their notifications up to date`() = runTest {
+        // Where a stopped job would notice and leave: each call to the database after it was stopped.
+        coEvery { conversationDao.clearPreviewsWithoutMessage() } coAnswers { yield() }
+        coEvery { conversationDao.getByIdOnce("conv") } coAnswers { yield(); conv }
+        coEvery { contactDao.getByUserId("peer") } coAnswers { yield(); astrid }
+        val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
+            // What stops a background job (no connection any more) lands in the middle of the sweep.
+            coEvery { messageDao.sweepExpired(any()) } coAnswers {
+                this@launch.cancel()
+                Swept(deleted = 1, lostUnread = listOf("conv"))
+            }
+            repo.deleteExpiredMessages()
+        }
+        sweep.join()
+
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+    }
+
+    @Test
+    fun `a sweep that is stopped during its first delete finishes that one, and leaves the rest`() = runTest {
+        // A background job that is told to stop isn't kept going through the whole sweep.
+        every { settings.getPrivacySettings() } returns flowOf(PrivacySettings(localDataRetentionDays = 30))
+        val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
+            coEvery { messageDao.sweepExpired(any()) } coAnswers {
+                this@launch.cancel()
+                Swept(deleted = 1, lostUnread = listOf("conv"))
+            }
+            repo.deleteExpiredMessages()
+        }
+        sweep.join()
+
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+        coVerify(exactly = 0) { messageDao.sweepOlderThan(any()) }
+    }
+
+    @Test
+    fun `a sweep that is stopped during its delete still takes the messages' words off the chat list`() = runTest {
+        // The next sweep deletes nothing, and so wouldn't look at the chat list's lines again.
+        var cleared = false
+        coEvery { conversationDao.clearPreviewsWithoutMessage() } coAnswers { yield(); cleared = true }
+        val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
+            coEvery { messageDao.sweepExpired(any()) } coAnswers {
+                this@launch.cancel()
+                Swept(deleted = 1, lostUnread = emptyList())
+            }
+            repo.deleteExpiredMessages()
+        }
+        sweep.join()
+
+        assertTrue(cleared)
+    }
+
+    @Test
+    fun `a delete that fails doesn't keep the rest of the sweep from being done, and is still passed on`() = runTest {
+        every { settings.getPrivacySettings() } returns flowOf(PrivacySettings(localDataRetentionDays = 30))
+        coEvery { messageDao.sweepExpired(any()) } throws IllegalStateException("database is busy")
+
+        val result = runCatching { repo.deleteExpiredMessages() }
+
+        coVerify { messageDao.sweepOlderThan(any()) }
+        coVerify { groupRepo.prune() }
+        // The background job that asked tries again.
+        assertTrue(result.isFailure)
+    }
+
+    @Test
+    fun `a sweep that is stopped during its delete still takes the messages' words off a group's line`() = runTest {
+        var cleared = false
+        coEvery { groupRepo.dropLinesOfGoneMessages() } coAnswers { yield(); cleared = true }
+        val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
+            coEvery { messageDao.sweepExpired(any()) } coAnswers {
+                this@launch.cancel()
+                Swept(deleted = 1, lostUnread = emptyList())
+            }
+            repo.deleteExpiredMessages()
+        }
+        sweep.join()
+
+        assertTrue(cleared)
+    }
+
+    @Test
+    fun `one chat whose notification can't be brought up to date doesn't stop the next`() = runTest {
+        expiredUnreadIn("conv", "group")
+        coEvery { notifications.refreshAfterUnsend("conv", any(), any()) } throws IllegalStateException("no such channel")
+
+        repo.deleteExpiredMessages()
+
+        coVerify { groupRepo.unreadMessagesGone("group") }
+    }
+}

@@ -28,6 +28,85 @@ data class UnseenGroupText(
     val albumIndex: Int = 0,
 )
 
+// The SQL of the queries that say what is unread, in constants: a unit test runs these very
+// strings on SQLite (UnreadSqlTest), which it can't do with Room's own code.
+
+internal const val UNSEEN_INCOMING_TEXTS_SQL =
+    "SELECT text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM messages " +
+        "WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED' " +
+        "ORDER BY rowid DESC " +
+        "LIMIT MAX(MIN(:limit, COALESCE((SELECT unreadCount FROM conversations WHERE id = :conversationId), 0)), 0)) ORDER BY timestamp ASC"
+
+internal const val UNSEEN_GROUP_TEXTS_SQL =
+    "SELECT senderId, plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT * FROM messages " +
+        "WHERE conversationId = :groupId AND isOutgoing = 0 AND state = 'DELIVERED' ORDER BY rowid DESC " +
+        "LIMIT MAX(MIN(:limit, COALESCE((SELECT unreadCount FROM groups WHERE id = :groupId), 0)), 0)) " +
+        "ORDER BY timestamp ASC"
+
+internal const val UNREAD_TO_NOTIFY_SQL =
+    "SELECT MIN(COALESCE((SELECT unreadCount FROM conversations WHERE id = :id), " +
+        "(SELECT unreadCount FROM groups WHERE id = :id), 0), " +
+        "(SELECT COUNT(*) FROM messages WHERE conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED'))"
+
+internal const val COUNTS_AS_UNREAD_SQL =
+    "SELECT EXISTS (SELECT 1 FROM (SELECT id FROM messages WHERE conversationId = :chatId AND isOutgoing = 0 " +
+        "AND state = 'DELIVERED' ORDER BY rowid DESC LIMIT MAX(COALESCE(" +
+        "(SELECT unreadCount FROM conversations WHERE id = :chatId), (SELECT unreadCount FROM groups WHERE id = :chatId), 0), 0)) " +
+        "WHERE id = :messageId)"
+
+internal const val LOWER_UNREAD_SQL = "UPDATE conversations SET unreadCount = MAX(unreadCount - :by, 0) WHERE id = :conversationId"
+
+internal const val LOWER_GROUP_UNREAD_SQL = "UPDATE groups SET unreadCount = MAX(unreadCount - :by, 0) WHERE id = :id"
+
+internal const val WIPE_UNSENT_SQL =
+    "UPDATE messages SET state = :state, plaintext = '', encryptedBody = X'', nonce = X'', " +
+        "replyToId = NULL, replyQuote = NULL, replyToOwn = 0, myReaction = NULL, theirReaction = NULL, " +
+        "mediaKind = NULL, mediaMime = NULL, mediaKey = NULL, mediaDurationMs = 0, mediaWidth = 0, mediaHeight = 0, " +
+        "mediaName = NULL, mediaSize = 0, mediaState = NULL, attachmentId = NULL, hdKey = NULL, thumbnail = NULL " +
+        "WHERE id = :messageId"
+
+internal const val DELETE_ALL_OLDER_THAN_SQL = "DELETE FROM messages WHERE timestamp < :beforeTimestamp"
+
+internal const val DELETE_EXPIRED_SQL = "DELETE FROM messages WHERE expiresAt IS NOT NULL AND expiresAt < :now"
+
+internal const val CHATS_COUNTING_UNREAD_SQL =
+    "SELECT id, unreadCount AS unread FROM conversations WHERE unreadCount > 0 " +
+        "UNION ALL SELECT id, unreadCount AS unread FROM groups WHERE unreadCount > 0"
+
+internal const val UNREAD_EXPIRED_SQL =
+    "SELECT COUNT(*) FROM (SELECT expiresAt FROM messages WHERE conversationId = :chatId AND isOutgoing = 0 " +
+        "AND state = 'DELIVERED' ORDER BY rowid DESC LIMIT MAX(:unread, 0)) WHERE expiresAt IS NOT NULL AND expiresAt < :now"
+
+internal const val UNREAD_OLDER_THAN_SQL =
+    "SELECT COUNT(*) FROM (SELECT timestamp FROM messages WHERE conversationId = :chatId AND isOutgoing = 0 " +
+        "AND state = 'DELIVERED' ORDER BY rowid DESC LIMIT MAX(:unread, 0)) WHERE timestamp < :beforeTimestamp"
+
+/** A chat or group that counts unread messages, and how many. */
+data class UnreadCount(val id: String, val unread: Int)
+
+/** What a sweep took: how many messages, and the chats and groups that lost unread ones. */
+data class Swept(val deleted: Int, val lostUnread: List<String>)
+
+/**
+ * One sweep: what [delete] deletes, with the unread messages among it taken off the count of
+ * their chat or group. [unreadGoing] says how many of a chat's unread messages [delete] takes,
+ * asked before it does. An unread message is one of the last to arrive, as many as the chat
+ * counts ([MessageDao.countsAsUnread]): one that was read while no receipt could go out is not
+ * marked seen either, and its going changes no count and no notification.
+ */
+private suspend fun MessageDao.sweep(unreadGoing: suspend (UnreadCount) -> Int, delete: suspend () -> Int): Swept {
+    val losing = chatsCountingUnread().mapNotNull { chat ->
+        unreadGoing(chat).takeIf { it > 0 }?.let { chat.id to it }
+    }
+    val deleted = delete()
+    // The id is a chat's or a group's: the other statement finds nothing.
+    losing.forEach { (id, gone) ->
+        lowerChatUnread(id, gone)
+        lowerGroupUnread(id, gone)
+    }
+    return Swept(deleted, losing.map { it.first })
+}
+
 @Dao
 interface MessageDao {
 
@@ -65,18 +144,63 @@ interface MessageDao {
     suspend fun markIncomingSeen(conversationId: String, before: Long)
 
     /**
-     * The newest [limit] received messages of a conversation not seen yet, oldest first:
-     * what its notification lists.
+     * The received messages of a conversation that the user hasn't read, oldest first: what its
+     * notification lists. They are the last to have arrived, as many as the chat list counts as
+     * unread, and no more than [limit]. Not every 'DELIVERED' one: a message read while its read
+     * receipt couldn't go out (no connection) stays 'DELIVERED' until it can (ReceiptManager), and
+     * the notification for the next message listed those again.
+     *
+     * Last to arrive is by rowid, not by the relay's time: a message that was held back reaches
+     * the table late with an early time. A received message is stored once and never stored
+     * again, so its rowid is its place in the order of arrival.
      */
-    @Query(
-        "SELECT text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM messages " +
-            "WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED' " +
-            "ORDER BY timestamp DESC LIMIT :limit) ORDER BY timestamp ASC"
-    )
+    @Query(UNSEEN_INCOMING_TEXTS_SQL)
     suspend fun getUnseenIncomingTexts(conversationId: String, limit: Int): List<UnseenText>
 
-    @Query("SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED'")
-    suspend fun countUnseenIncoming(conversationId: String): Int
+    /**
+     * How many unread messages the notification of a conversation or a group speaks of: what the
+     * chat list counts as unread, and no more than there are messages for it (the count can
+     * hold a "wants to connect" line, which is no message).
+     */
+    @Query(UNREAD_TO_NOTIFY_SQL)
+    suspend fun unreadToNotify(id: String): Int
+
+    /**
+     * Whether the received message [messageId] is one of the messages that its chat or group
+     * [chatId] counts as unread: one of the last to arrive that aren't marked seen, as many as
+     * its unread count ([getUnseenIncomingTexts]). Not every message that isn't marked seen is:
+     * one that came while the chat was open isn't counted, nor is one that was read while no
+     * receipt could go out.
+     */
+    @Query(COUNTS_AS_UNREAD_SQL)
+    suspend fun countsAsUnread(chatId: String, messageId: String): Boolean
+
+    /** [by] fewer unread messages in a chat, and never fewer than none. */
+    @Query(LOWER_UNREAD_SQL)
+    suspend fun lowerChatUnread(conversationId: String, by: Int)
+
+    /** [by] fewer unread messages in a group, and never fewer than none. */
+    @Query(LOWER_GROUP_UNREAD_SQL)
+    suspend fun lowerGroupUnread(id: String, by: Int)
+
+    /**
+     * A received message was unsent by its sender: it is emptied ([wipeUnsent]), and its chat or
+     * group [chatId] counts one unread message fewer if it was one of those it counts
+     * ([countsAsUnread]). One step of the database: with the asking and the counting apart, a
+     * message that disappeared in between (its time ran out) came off the count twice.
+     * Returns whether it was counted.
+     */
+    @Transaction
+    suspend fun wipeReceivedUnsent(chatId: String, messageId: String): Boolean {
+        // Asked while it still has its state: emptied, it never counts.
+        val counted = countsAsUnread(chatId, messageId)
+        val emptied = wipeUnsent(messageId, "UNSENT") > 0
+        if (!counted || !emptied) return false
+        // The id is a chat's or a group's: the other statement finds nothing.
+        lowerChatUnread(chatId, 1)
+        lowerGroupUnread(chatId, 1)
+        return true
+    }
 
     /** A group's received messages not seen yet since [since], oldest first. */
     @Query(
@@ -85,12 +209,12 @@ interface MessageDao {
     )
     suspend fun getRecentUnseenGroupMessages(groupId: String, since: Long, limit: Int): List<UnseenGroupMessage>
 
-    /** The newest [limit] received group messages not seen yet, oldest first, with their senders. */
-    @Query(
-        "SELECT senderId, plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT * FROM messages " +
-            "WHERE conversationId = :groupId AND isOutgoing = 0 AND state = 'DELIVERED' ORDER BY timestamp DESC LIMIT :limit) " +
-            "ORDER BY timestamp ASC"
-    )
+    /**
+     * The received group messages that the user hasn't read, oldest first, with their senders:
+     * the last to have arrived, as many as the group counts as unread, and no more than [limit]
+     * ([getUnseenIncomingTexts]).
+     */
+    @Query(UNSEEN_GROUP_TEXTS_SQL)
     suspend fun getUnseenGroupTexts(groupId: String, limit: Int): List<UnseenGroupText>
 
     /**
@@ -190,14 +314,8 @@ interface MessageDao {
      * its text, media, file, reply, reactions and ciphertext. Its place in the chat (time,
      * sender, disappearing timer) stays, for the note that it was unsent.
      */
-    @Query(
-        "UPDATE messages SET state = :state, plaintext = '', encryptedBody = X'', nonce = X'', " +
-            "replyToId = NULL, replyQuote = NULL, replyToOwn = 0, myReaction = NULL, theirReaction = NULL, " +
-            "mediaKind = NULL, mediaMime = NULL, mediaKey = NULL, mediaDurationMs = 0, mediaWidth = 0, mediaHeight = 0, " +
-            "mediaName = NULL, mediaSize = 0, mediaState = NULL, attachmentId = NULL, hdKey = NULL, thumbnail = NULL " +
-            "WHERE id = :messageId"
-    )
-    suspend fun wipeUnsent(messageId: String, state: String)
+    @Query(WIPE_UNSENT_SQL)
+    suspend fun wipeUnsent(messageId: String, state: String): Int
 
     /** Replies in [conversationId] quoting the unsent [messageId] no longer show its words. */
     @Query("UPDATE messages SET replyQuote = :quote WHERE conversationId = :conversationId AND replyToId = :messageId")
@@ -236,8 +354,8 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE conversationId = :conversationId")
     suspend fun deleteAllForConversation(conversationId: String)
 
-    /** Message-history retention: delete every message older than [beforeTimestamp]. */
-    @Query("DELETE FROM messages WHERE timestamp < :beforeTimestamp")
+    /** Message-history retention: delete every message older than [beforeTimestamp]. Unread ones still count: [sweepOlderThan]. */
+    @Query(DELETE_ALL_OLDER_THAN_SQL)
     suspend fun deleteAllOlderThan(beforeTimestamp: Long): Int
 
     /** When the next disappearing message is due (the earliest expiresAt), or null if none is waiting. */
@@ -247,8 +365,36 @@ interface MessageDao {
     @Query("SELECT MIN(expiresAt) FROM messages WHERE expiresAt IS NOT NULL")
     suspend fun nextExpiry(): Long?
 
-    @Query("DELETE FROM messages WHERE expiresAt IS NOT NULL AND expiresAt < :now")
+    /** The disappearing messages whose time ran out before [now]. Unread ones still count: [sweepExpired]. */
+    @Query(DELETE_EXPIRED_SQL)
     suspend fun deleteExpired(now: Long): Int
+
+    /** Every chat and group that counts unread messages. */
+    @Query(CHATS_COUNTING_UNREAD_SQL)
+    suspend fun chatsCountingUnread(): List<UnreadCount>
+
+    /** How many of the [unread] messages that [chatId] counts as unread ([countsAsUnread]) ran out of time before [now]. */
+    @Query(UNREAD_EXPIRED_SQL)
+    suspend fun unreadExpiredIn(chatId: String, unread: Int, now: Long): Int
+
+    /** How many of the [unread] messages that [chatId] counts as unread are older than [beforeTimestamp]. */
+    @Query(UNREAD_OLDER_THAN_SQL)
+    suspend fun unreadOlderThanIn(chatId: String, unread: Int, beforeTimestamp: Long): Int
+
+    /**
+     * Deletes the disappearing messages whose time ran out before [now]. The unread ones among
+     * them come off the unread count of their chat or group in the same step, so a count never
+     * names a message that is gone, whatever stops the app in between. The chats and groups
+     * that lost unread messages are returned: their notifications still list them.
+     */
+    @Transaction
+    suspend fun sweepExpired(now: Long): Swept =
+        sweep({ unreadExpiredIn(it.id, it.unread, now) }) { deleteExpired(now) }
+
+    /** As [sweepExpired], for the history limit: every message older than [beforeTimestamp]. */
+    @Transaction
+    suspend fun sweepOlderThan(beforeTimestamp: Long): Swept =
+        sweep({ unreadOlderThanIn(it.id, it.unread, beforeTimestamp) }) { deleteAllOlderThan(beforeTimestamp) }
 
     /** Every message that has media on disk, for sweeping the files of deleted ones. */
     @Query("SELECT id FROM messages WHERE mediaKind IS NOT NULL")

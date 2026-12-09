@@ -80,6 +80,7 @@ import com.sotto.app.ui.components.IconDisc
 import com.sotto.app.ui.components.PrimaryButton
 import com.sotto.app.ui.components.SoftButton
 import com.sotto.app.ui.components.blockTouches
+import com.sotto.app.ui.components.codeKeyboardOptions
 import com.sotto.app.ui.components.isSettled
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.asString
@@ -245,7 +246,7 @@ private fun RelayChoiceStep(
                 onValueChange = { text = it },
                 placeholder = stringResource(R.string.onboarding_invite_placeholder),
                 maxLines = 4,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                keyboardOptions = codeKeyboardOptions(KeyboardType.Uri, ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { if (text.isNotBlank()) onSubmit(text) }),
                 errorMessage = state.error?.asString(),
                 modifier = Modifier.fillMaxWidth(),

@@ -1007,23 +1007,26 @@ class GroupRepositoryImpl @Inject constructor(
             else -> GroupStatus.REMOVED
         }
         val now = env.now()
-        groupDao.upsert(
-            GroupEntity(
-                id = roster.groupId,
-                title = roster.title,
-                adminId = roster.admin,
-                epoch = roster.epoch,
-                timerMs = roster.timerMs,
-                status = newStatus.wire,
-                roster = json.encodeToString(GroupRoster.serializer(), roster),
-                invitedBy = if (newStatus == GroupStatus.INVITED || newStatus == GroupStatus.JOINING) invitedBy ?: previousGroup?.invitedBy else null,
-                frozen = previousGroup?.frozen ?: false,
-                lastMessagePreview = previousGroup?.lastMessagePreview,
-                lastMessageTimestamp = previousGroup?.lastMessageTimestamp,
-                unreadCount = previousGroup?.unreadCount ?: 0,
-                createdAt = previousGroup?.createdAt ?: now,
-            ),
+        val entity = GroupEntity(
+            id = roster.groupId,
+            title = roster.title,
+            adminId = roster.admin,
+            epoch = roster.epoch,
+            timerMs = roster.timerMs,
+            status = newStatus.wire,
+            roster = json.encodeToString(GroupRoster.serializer(), roster),
+            invitedBy = if (newStatus == GroupStatus.INVITED || newStatus == GroupStatus.JOINING) invitedBy ?: previousGroup?.invitedBy else null,
+            frozen = previousGroup?.frozen ?: false,
+            lastMessagePreview = previousGroup?.lastMessagePreview,
+            lastMessageTimestamp = previousGroup?.lastMessageTimestamp,
+            unreadCount = previousGroup?.unreadCount ?: 0,
+            createdAt = previousGroup?.createdAt ?: now,
         )
+        // An invitation or a new group starts with no line and nothing unread. A stored group
+        // keeps its line and its unread count as they are now, not as [previousGroup] had them:
+        // it was read a while ago (keys may have been fetched since), and both change outside
+        // the group's lock.
+        if (previousGroup == null) groupDao.upsert(entity) else groupDao.upsertKeepingListState(entity)
         val oldMembers = groupDao.getMembers(roster.groupId).associateBy { it.userId }
         val members = roster.members.map { m ->
             val old = oldMembers[m.userId]
@@ -1432,12 +1435,14 @@ class GroupRepositoryImpl @Inject constructor(
         val row = messageDao.getById(GroupIds.rowId(group.id, target.sender, target.id)) ?: return
         if (row.groupId != group.id || row.isOutgoing || row.senderId != packet.sender) return
         if (!receivedUnsendable(row.state)) return
-        wipeUnsent(messageDao, mediaStore, row, MessageState.UNSENT)
+        // Emptied, and one fewer unread if the group counted it.
+        wipeReceivedUnsent(messageDao, mediaStore, row)
         groupDao.deleteReactionsFor(row.id)
-        // Unread, it no longer counts as unread.
+        // Nor more unread than there are messages for it: a count left too high is put right here.
         if (row.state == MessageState.DELIVERED.name) groupDao.capUnreadToUnseen(group.id)
         row.attachmentId?.let { id -> runCatching { transport.get().deleteAttachment(id) } }
         notePreviewUnsent(group.id, row, nameOf(group.id, row.senderId))
+        // Whether it was counted or not: an unsent message's words mustn't stay in the shade.
         if (activeGroupId != group.id) runCatching { env.refreshAfterUnsend(group, memberNames(group.id)) }
     }
 
@@ -1584,9 +1589,23 @@ class GroupRepositoryImpl @Inject constructor(
         touched.forEach { refreshState(it) }
     }
 
+    /**
+     * Unread messages of [groupId] were deleted (their time ran out, or the history limit took
+     * them), and its unread count lowered with them: its notification no longer lists them.
+     */
+    suspend fun unreadMessagesGone(groupId: String) {
+        val group = groupDao.get(groupId) ?: return
+        if (activeGroupId != groupId) runCatching { env.refreshAfterUnsend(group, memberNames(groupId)) }
+    }
+
+    /** No group's line in the chat list keeps the words of a message that is gone (deleted by the sweep). */
+    suspend fun dropLinesOfGoneMessages() = groupDao.clearPreviewsWithoutMessage()
+
     /** Drops what belongs to messages that are gone, and held packets nobody came for. */
     suspend fun prune() {
         groupDao.clearPreviewsWithoutMessage()
+        // No group counts more unread than there are messages for it.
+        groupDao.capAllUnreadToUnseen()
         groupDao.pruneOrphanCopies()
         groupDao.pruneOrphanReactions()
         groupDao.pruneHeld(env.now() - HELD_KEEP_MS)

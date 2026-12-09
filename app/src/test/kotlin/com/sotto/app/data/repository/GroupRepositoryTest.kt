@@ -56,7 +56,7 @@ class GroupRepositoryTest {
     inner class Phone(val account: TestAccount) {
         val me = account.userId
         val groupDao = FakeGroupDao()
-        val messageDao = FakeMessageDao().also { groupDao.messages = it }
+        val messageDao = FakeMessageDao().also { groupDao.messages = it; it.groups = groupDao }
         val contactDao = FakeContactDao()
         val conversationDao = FakeConversationDao()
         val blocked = FakeBlockedUserDao()
@@ -1068,6 +1068,61 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `an unsent unread message is no longer counted, while an older one still waits for its read receipt`() = runTest {
+        val id = fika()
+        // Cecilia has the chat open: the first message isn't counted, and stays unread to the table (no receipt yet).
+        cecilia.repo.setActiveGroup(id)
+        astrid.repo.sendText(id, "Ett")
+        cecilia.fetch()
+        cecilia.repo.setActiveGroup(null)
+        astrid.repo.sendText(id, "Två")
+        cecilia.fetch()
+        assertEquals(1, cecilia.group(id)!!.unreadCount)
+        // The one she hasn't seen is unsent: nothing is unread, though "Ett" is still 'DELIVERED'.
+        astrid.repo.unsend(cecilia.messageDao.messagesIn(id).single { it.plaintext == "Två" }.id)
+        cecilia.fetch()
+        assertEquals(MessageState.DELIVERED.name, cecilia.messageDao.messagesIn(id).single { it.plaintext == "Ett" }.state)
+        assertEquals(0, cecilia.group(id)!!.unreadCount)
+    }
+
+    @Test
+    fun `a count left too high is put right when an unread message is unsent`() = runTest {
+        val id = fika()
+        astrid.repo.sendText(id, "Ett")
+        cecilia.fetch()
+        // As versions before this one left it: the message disappeared unread, and stayed in the count.
+        cecilia.messageDao.rows.remove(cecilia.messageDao.messagesIn(id).single().id)
+        astrid.repo.sendText(id, "Två")
+        cecilia.fetch()
+        assertEquals(2, cecilia.group(id)!!.unreadCount)
+
+        astrid.repo.unsend(cecilia.messageDao.messagesIn(id).single { it.plaintext == "Två" }.id)
+        cecilia.fetch()
+
+        // One fewer for the unsent one, and no more than there are messages: none.
+        assertEquals(0, cecilia.group(id)!!.unreadCount)
+    }
+
+    @Test
+    fun `an unsent message that wasn't counted as unread still has the group's notification brought up to date`() = runTest {
+        val id = fika()
+        // Cecilia has the chat open: the message isn't counted.
+        cecilia.repo.setActiveGroup(id)
+        astrid.repo.sendText(id, "Ett")
+        cecilia.fetch()
+        cecilia.repo.setActiveGroup(null)
+        cecilia.refreshed.clear()
+
+        astrid.repo.unsend(cecilia.messageDao.messagesIn(id).single().id)
+        cecilia.fetch()
+
+        // A notification can show a message the count doesn't cover: its words mustn't stay in the shade.
+        assertEquals(MessageState.UNSENT.name, cecilia.messageDao.messagesIn(id).single().state)
+        assertEquals(listOf("Fika"), cecilia.refreshed)
+        assertEquals(0, cecilia.group(id)!!.unreadCount)
+    }
+
+    @Test
     fun `receipts count per member, and one member's never marks the message for everyone`() = runTest {
         val id = fika()
         astrid.repo.sendText(id, "Hej")
@@ -1124,6 +1179,79 @@ class GroupRepositoryTest {
         // Its text doesn't stay behind in the chat list.
         bjorn.repo.prune()
         assertNull(bjorn.group(id)!!.lastMessagePreview)
+    }
+
+    @Test
+    fun `an unread message that disappears no longer counts as unread, and the notification is brought up to date`() = runTest {
+        val id = fika()
+        astrid.repo.setTimer(id, 3_600_000)
+        fetchAll()
+        bjorn.repo.markRead(id)
+        cecilia.repo.sendText(id, "Snart borta")
+        fetchAll()
+        assertEquals(1, bjorn.group(id)!!.unreadCount)
+        assertEquals(listOf("Fika" to "Cecilia: Snart borta"), bjorn.notified)
+
+        // The sweep (MessageRepositoryImpl.deleteExpiredMessages): the delete, which takes the unread
+        // ones off the count, then the notification of each chat that lost some.
+        relay.clock += 3_600_001
+        val swept = bjorn.messageDao.sweepExpired(relay.clock)
+        assertEquals(listOf(id), swept.lostUnread)
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
+        swept.lostUnread.forEach { bjorn.repo.unreadMessagesGone(it) }
+        assertTrue("Fika" in bjorn.refreshed)
+    }
+
+    @Test
+    fun `a change to the group that is taken in while its unread count goes down doesn't bring the old count back`() = runTest {
+        val id = fika()
+        astrid.repo.sendText(id, "Ett")
+        fetchAll()
+        assertEquals(1, bjorn.group(id)!!.unreadCount)
+        // Astrid sets a timer. While Bjorn's phone takes the change in, the count goes to nothing:
+        // he opens the group, or its unread message disappears. Neither waits for the group's lock.
+        astrid.repo.setTimer(id, 3_600_000)
+        bjorn.groupDao.beforeWrite = { bjorn.groupDao.groups[id] = bjorn.groupDao.groups[id]!!.copy(unreadCount = 0, lastMessagePreview = null) }
+        bjorn.fetch()
+
+        assertEquals(3_600_000, bjorn.group(id)!!.timerMs)
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
+        assertNull(bjorn.group(id)!!.lastMessagePreview)
+    }
+
+    @Test
+    fun `the sweep puts right a group's count that is higher than the messages there are for it`() = runTest {
+        val id = fika()
+        astrid.repo.sendText(id, "Ett")
+        fetchAll()
+        // As versions before this one left it: the message disappeared unread, and stayed in the count.
+        bjorn.messageDao.rows.remove(bjorn.messageDao.messagesIn(id).single().id)
+        assertEquals(1, bjorn.group(id)!!.unreadCount)
+
+        bjorn.repo.prune()
+
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
+    }
+
+    @Test
+    fun `a message that was read while no receipt could go out disappears without the group's notification being touched`() = runTest {
+        val id = fika()
+        astrid.repo.setTimer(id, 3_600_000)
+        fetchAll()
+        // Bjorn has the chat open: the message isn't counted, and stays unread to the table (no receipt yet).
+        bjorn.repo.setActiveGroup(id)
+        cecilia.repo.sendText(id, "Läst")
+        fetchAll()
+        bjorn.repo.setActiveGroup(null)
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
+        assertEquals(MessageState.DELIVERED.name, bjorn.messageDao.messagesIn(id).single { it.plaintext == "Läst" }.state)
+
+        relay.clock += 3_600_001
+        val swept = bjorn.messageDao.sweepExpired(relay.clock)
+
+        assertEquals(1, swept.deleted)
+        assertEquals(emptyList<String>(), swept.lostUnread)
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
     }
 
     @Test

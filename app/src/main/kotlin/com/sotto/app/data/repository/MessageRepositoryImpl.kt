@@ -134,22 +134,60 @@ class MessageRepositoryImpl @Inject constructor(
 
     override suspend fun deleteExpiredMessages() {
         val now = System.currentTimeMillis()
-        var deleted = messageDao.deleteExpired(now)
         // Message-history retention (Settings → Message history).
         val retentionDays = try {
             settingsRepository.get().getPrivacySettings().first().localDataRetentionDays
         } catch (e: Exception) {
-            0 // settings unreadable: skip retention, but still clear expired previews below
+            0 // settings unreadable: skip retention, but still do the rest
         }
-        if (retentionDays > 0) {
-            deleted += messageDao.deleteAllOlderThan(now - retentionDays * DAY_MS)
-        }
-        if (deleted > 0) {
-            // Don't keep the plaintext of a deleted message in the conversation list.
-            conversationDao.clearPreviewsWithoutMessage()
-        }
+        val failed = listOfNotNull(
+            sweepWhole { messageDao.sweepExpired(now) },
+            if (retentionDays > 0) sweepWhole { messageDao.sweepOlderThan(now - retentionDays * DAY_MS) } else null,
+        ).firstOrNull()
         runCatching { groups.get().prune() }
         sweepMedia()
+        // Passed on once the rest is done: a background job that asked tries again.
+        failed?.let { throw it }
+    }
+
+    /**
+     * One delete of the sweep, whole: the delete, which takes the unread messages among what it
+     * deletes off their chats' counts in the same step ([MessageDao.sweepExpired]); then the chat
+     * list's lines, which mustn't keep the words of a deleted message; then the notifications
+     * of the chats that lost unread messages, which still list them. Not to be stopped between
+     * them (a background job is, when the connection goes): which chats lost what is only known
+     * here, and the next sweep deletes nothing and wouldn't look again. A delete that fails
+     * names no chat and is returned, for the rest of the sweep to be done first; a step after
+     * it that fails doesn't stop the next.
+     */
+    private suspend fun sweepWhole(delete: suspend () -> com.sotto.app.data.local.dao.Swept): Throwable? {
+        // A job that was told to stop goes no further than the delete it was in: coming out of
+        // the block below doesn't notice by itself.
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val swept = runCatching { delete() }.getOrElse { return@withContext it }
+            if (swept.deleted > 0) {
+                runCatching { conversationDao.clearPreviewsWithoutMessage() }
+                runCatching { groups.get().dropLinesOfGoneMessages() }
+            }
+            swept.lostUnread.forEach { chat -> runCatching { unreadMessagesGone(chat) } }
+            null
+        }
+    }
+
+    /**
+     * Unread messages of the chat or group [id] were deleted: a disappearing message whose time
+     * ran out, or one the history limit took. Its notification, if it shows, no longer lists
+     * them, and goes when nothing unread is left. Until this, the text of a message that had
+     * disappeared stayed in the notification shade for as long as the chat wasn't opened.
+     */
+    private suspend fun unreadMessagesGone(id: String) {
+        val chat = conversationDao.getByIdOnce(id) ?: return groups.get().unreadMessagesGone(id)
+        // The open chat shows no notification.
+        if (id == activeConversationId) return
+        notificationManager.refreshAfterUnsend(
+            id, chat.contactId, contactDao.getByUserId(chat.contactId)?.displayName ?: chat.contactId.take(8),
+        )
     }
 
     /**
@@ -1652,7 +1690,9 @@ class MessageRepositoryImpl @Inject constructor(
         val conversationId = getOrCreateConversationId(senderId)
         val isActive = conversationId == activeConversationId
         val wantsToConnect = context.getString(R.string.chat_preview_wants_to_connect)
-        updateConversationPreview(conversationId, senderId, wantsToConnect, timestamp, incrementUnread = !isActive)
+        // A line for the chat list, not a message: it isn't counted as unread. What they write
+        // counts itself, so their first message is one unread message, not two.
+        updateConversationPreview(conversationId, senderId, wantsToConnect, timestamp)
         if (!isActive) {
             notificationManager.showMessageNotification(
                 senderId = senderId,
@@ -1705,12 +1745,17 @@ class MessageRepositoryImpl @Inject constructor(
         val conversation = conversationDao.getByContactId(senderId) ?: return
         if (target.isOutgoing || target.senderId != senderId || target.groupId != null || target.conversationId != conversation.id) return
         if (!receivedUnsendable(target.state)) return
-        wipeUnsent(messageDao, mediaStore, target, MessageState.UNSENT)
-        // Unread, it no longer counts as unread.
-        if (target.state == MessageState.DELIVERED.name) conversationDao.capUnreadToUnseen(conversation.id)
+        // Emptied, and one fewer unread if the chat counted it.
+        wipeReceivedUnsent(messageDao, mediaStore, target)
+        // Nor more unread than there are messages for it: a count left too high is put right here.
+        // Not for a request, which counts its "wants to connect": that is no message.
+        if (conversation.isApproved && target.state == MessageState.DELIVERED.name) conversationDao.capUnreadToUnseen(conversation.id)
         // Its file is no longer anyone's to fetch (the sender drops it from the store too).
         target.attachmentId?.let { id -> runCatching { apiService.deleteAttachment(id) } }
         notePreviewUnsent(target)
+        // Whether it was counted or not: a notification can show a message the count doesn't
+        // cover (one that came as the chat was being closed), and an unsent message's words
+        // mustn't stay in the shade.
         if (conversation.id != activeConversationId) {
             runCatching {
                 notificationManager.refreshAfterUnsend(conversation.id, senderId, contactDao.getByUserId(senderId)?.displayName ?: senderId.take(8))
