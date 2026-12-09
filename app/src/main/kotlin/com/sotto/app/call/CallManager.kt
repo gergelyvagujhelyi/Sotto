@@ -468,6 +468,12 @@ class CallManager @Inject constructor(
 
     fun handleIncomingSignal(signal: CallSignalDto) {
         logDebug("Incoming signal: ${signal.signalType}")
+        // Anything about our call from the phone we call: it had the offer. Marked as it comes, on
+        // the main thread, before its checks: a call ended while its ringing is still being checked
+        // did ring there. It only keeps the missed-call notice (#126) from going, so a signal that
+        // later fails its checks costs no more than that notice.
+        link?.takeIf { it.isCaller && it.callId == signal.callId && _callState.value?.peerId == signal.senderId }
+            ?.peerReached = true
         // Signals are checked side by side, but applied in the order they came: each waits for
         // the one before it ([lastSignalTurn]).
         val turn = CompletableDeferred<Unit>()
@@ -678,9 +684,6 @@ class CallManager @Inject constructor(
                 while (seenSignalSignatures.size > MAX_SEEN_SIGNATURES) {
                     seenSignalSignatures.remove(seenSignalSignatures.keys.first())
                 }
-                // Anything about our call from the phone we call: it had the offer.
-                link?.takeIf { it.isCaller && it.callId == signal.callId && _callState.value?.peerId == signal.senderId }
-                    ?.peerReached = true
                 earlyIceCandidates.entries.removeAll { now - it.value.first > EARLY_SIGNAL_TTL_MS }
                 callsEndedBeforeOffer.entries.removeAll { now - it.value > EARLY_HANGUP_TTL_MS }
                 callsToldMissed.entries.removeAll { now - it.value > EARLY_HANGUP_TTL_MS }

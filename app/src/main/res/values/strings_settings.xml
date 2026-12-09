@@ -96,7 +96,7 @@
     <string name="diag_push_value_lowered">%1$s on the way, priority lowered, %2$s</string>
     <!-- %1$s date and time -->
     <string name="diag_push_lowered_value">Priority lowered, %1$s</string>
-    <!-- A call's offer reached this phone and it didn't ring (nor showed as missed); its value is one of the diag_call_not_rung_* below -->
+    <!-- A call's offer reached this phone and it didn't ring (nor showed as missed then; a caller on 0.7.52 or later sends a note that shows it as missed later); its value is one of the diag_call_not_rung_* below -->
     <string name="diag_call_not_rung">Last call that didn\'t ring (past week)</string>
     <!-- The time the caller's phone put on the call was behind this phone's clock (its clock is behind, or an old call was sent again); %1$s how far (e.g. "14 min"), %2$s date and time -->
     <string name="diag_call_not_rung_behind">The time on it was %1$s behind this phone\'s clock, %2$s</string>

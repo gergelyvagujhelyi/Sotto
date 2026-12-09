@@ -437,6 +437,23 @@ class CallSignalChecksTest {
     }
 
     @Test
+    fun `a call of ours ended while the other phone's ringing is still being checked tells it nothing`() {
+        val hungUp = CountDownLatch(1)
+        ed25519 = { signature ->
+            // The ringing's check is held until the user has hung up.
+            if (signature == "call_ringing") hungUp.await(WAIT_MS, TimeUnit.MILLISECONDS)
+            true
+        }
+        val made = callManager()
+        made.calling()
+        made.handleIncomingSignal(signal("call_ringing", callId = OUR_CALL))
+        made.hangUp()
+        hungUp.countDown()
+        assertNotNull(awaitRecorded(OUR_CALL))
+        coVerify(exactly = 0) { messages.sendMissedCallNotice(any(), any()) }
+    }
+
+    @Test
     fun `a call of ours the other phone was busy for tells it nothing`() {
         val made = callManager()
         made.calling()

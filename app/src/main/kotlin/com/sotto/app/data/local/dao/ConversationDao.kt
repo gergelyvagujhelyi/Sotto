@@ -35,10 +35,14 @@ internal const val UPDATE_PREVIEW_SQL =
         "WHERE messages.conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED'))) " +
         "ELSE unreadCount + :unreadDelta END WHERE id = :conversationId"
 
-/** [ConversationDao.updatePreviewIfLatest]'s update. */
+/**
+ * [ConversationDao.updatePreviewIfLatest]'s update: only over a line that isn't later, or over an
+ * empty one (the sweep empties the line of a message it deleted and leaves its time).
+ */
 internal const val UPDATE_PREVIEW_IF_LATEST_SQL =
     "UPDATE conversations SET lastMessagePreview = :preview, lastMessageTimestamp = :timestamp " +
-        "WHERE id = :conversationId AND (lastMessageTimestamp IS NULL OR lastMessageTimestamp <= :timestamp)"
+        "WHERE id = :conversationId AND (lastMessageTimestamp IS NULL OR lastMessagePreview IS NULL " +
+        "OR lastMessageTimestamp <= :timestamp)"
 
 @Dao
 interface ConversationDao {

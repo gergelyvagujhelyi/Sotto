@@ -42,4 +42,12 @@ class PreviewIfLatestSqlTest {
         update("c1", 2_000)
         assertEquals(listOf("Ring me back", 3_000L, 2L), line("c1"))
     }
+
+    @Test
+    fun `it fills a line the sweep emptied, whatever time that line had`() {
+        // A disappearing message at 3 000 was the line; the sweep deleted it, emptied the line and kept its time.
+        chat("c1", null, 3_000)
+        update("c1", 2_000)
+        assertEquals(listOf("Missed call", 2_000L, 2L), line("c1"))
+    }
 }
