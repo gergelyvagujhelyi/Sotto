@@ -1677,6 +1677,9 @@ private fun ChatRowItem(
                         timestamp = time,
                         isOutgoing = message.isOutgoing,
                         state = ticks.first,
+                        // Our message still on its way keeps the time it was written (the relay's
+                        // replaces it once sent): its clock waits until the send has taken a second.
+                        writtenAt = status.timestamp.toEpochMilliseconds(),
                         stateNote = ticks.second,
                         waiting = waiting,
                         // A group message some members got says so, not a blanket "not sent"; a tap on

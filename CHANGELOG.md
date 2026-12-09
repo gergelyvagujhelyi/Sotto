@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **A quick send goes straight to its tick** — Since 0.7.43 took out the send animation, a message has shown a clock from the moment it was sent until the relay had it, and then one tick. Most sends take a few tenths of a second, so the clock showed for a moment on each message; the animation used to cover that moment, and the tick seemed to come at once. The clock now shows only once a send has taken a second. Until then its place stays empty, so nothing moves when the tick comes. A send still going after 3 seconds says "Sending…" under the bubble, as before, and a message waiting to go again shows its clock at once.
+
 ## 0.7.49 — 2026-12-09
 
 - **The share code field no longer asks the keyboard to auto-correct** — A field for ordinary writing asks the keyboard to correct what is typed, and the field for a share code did too. A share code is 16 letters, digits, "-" and "_" that mean nothing, and a keyboard that corrects words changes them: on the test phone, "teh_" typed into the field became "the_". A changed code finds nobody, and all Sotto can say is "Couldn't add them. Check the share code and try again." The field no longer asks for corrections, and neither does the one for an invite link or a relay's address when you set Sotto up. On the test phone's keyboard "teh_" now stays as typed. Its suggestions still show above the keys, and tapping one still replaces what was typed. Other keyboards weren't tried.

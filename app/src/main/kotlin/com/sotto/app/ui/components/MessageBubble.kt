@@ -108,10 +108,28 @@ fun MessageBubble(
     stateNote: String? = null,
     /** Under a failed (or waiting) message instead of the usual words, e.g. "Sent to 1 of 2 · …". */
     failedNote: String? = null,
+    /**
+     * When our message was written, in ms on this phone's clock: while it is on its way
+     * ([MessageState.SENDING]) its clock shows only once the send has taken [CLOCK_AFTER_MS].
+     */
+    writtenAt: Long? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val waitingToSend = waiting && isOutgoing && state == MessageState.FAILED
     val failed = isOutgoing && state == MessageState.FAILED && !waitingToSend
+    // Most sends are over in a few tenths of a second: until one has taken a second, the clock's
+    // place stays empty, so a quick send goes straight to its tick. A message waiting to go
+    // again (waitingToSend) shows its clock at once.
+    val sending = isOutgoing && state == MessageState.SENDING
+    var clockShows by remember(sending, writtenAt) {
+        mutableStateOf(!sending || clockDue(writtenAt, System.currentTimeMillis()))
+    }
+    LaunchedEffect(sending, writtenAt) {
+        if (!clockShows && writtenAt != null) {
+            kotlinx.coroutines.delay(clockWait(writtenAt, System.currentTimeMillis()))
+            clockShows = true
+        }
+    }
     // A send that takes a while says so (a slow or stalled connection), not only a small clock.
     // Not for a file: its own progress shows.
     var slowSend by remember { mutableStateOf(false) }
@@ -132,6 +150,7 @@ fun MessageBubble(
             timestamp = timestamp,
             isOutgoing = isOutgoing,
             state = if (waitingToSend) MessageState.SENDING else state,
+            clockShows = clockShows,
             stateNote = stateNote,
             groupedWithPrevious = groupedWithPrevious,
             onClick = onClick,
@@ -192,6 +211,15 @@ fun MessageBubble(
 /** A send still going after this long shows "Sending…" under the bubble. */
 private const val SLOW_SEND_MS = 3_000L
 
+/** A send shows its clock only once it has taken this long: most are over in a few tenths of a second. */
+internal const val CLOCK_AFTER_MS = 1_000L
+
+/** Whether a send written at [writtenAt] (ms, this phone's clock) has taken long enough by [now] to show its clock; unknown: yes. */
+internal fun clockDue(writtenAt: Long?, now: Long): Boolean = writtenAt == null || now - writtenAt >= CLOCK_AFTER_MS
+
+/** How long a send written at [writtenAt] waits before its clock shows: never more than [CLOCK_AFTER_MS], even if the phone's clock went back. */
+internal fun clockWait(writtenAt: Long, now: Long): Long = (CLOCK_AFTER_MS - (now - writtenAt)).coerceIn(0L, CLOCK_AFTER_MS)
+
 /** How far a bubble's text sits from its top-left corner. */
 private val BubbleTextInsetStart = 14.dp
 private val BubbleTextInsetTop = 9.dp
@@ -214,6 +242,8 @@ private fun BubbleSurface(
     media: (@Composable (Color) -> Unit)? = null,
     /** After the ticks, e.g. a group message's "1/2". */
     stateNote: String? = null,
+    /** False while a send is too new to show its clock (see [CLOCK_AFTER_MS]). */
+    clockShows: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
     val sotto = SottoTheme.colors
@@ -311,7 +341,7 @@ private fun BubbleSurface(
                     Text(text = timestamp, style = MaterialTheme.typography.labelSmall, color = metaColor)
                     // Ticks sit dimmer than the time so the bright read tick stands out.
                     // An unsent message has no ticks: nobody has it any more (a clock while that's on its way).
-                    if (isOutgoing && state != MessageState.UNSENT) MessageStateIcon(state, if (failed) metaColor else sotto.bubbleOutgoingTick)
+                    if (isOutgoing && state != MessageState.UNSENT) MessageStateIcon(state, if (failed) metaColor else sotto.bubbleOutgoingTick, clockShows)
                     if (isOutgoing && stateNote != null) {
                         Text(text = stateNote, style = MaterialTheme.typography.labelSmall, color = metaColor)
                     }
@@ -528,7 +558,12 @@ private fun TextWithTrailingMeta(
 }
 
 @Composable
-private fun MessageStateIcon(state: MessageState, baseTint: Color) {
+private fun MessageStateIcon(state: MessageState, baseTint: Color, clockShows: Boolean = true) {
+    if (state == MessageState.SENDING && !clockShows) {
+        // Its place is kept, so the time doesn't move when the tick comes.
+        Spacer(Modifier.size(StateIconSize))
+        return
+    }
     val (icon, tint) = when (state) {
         MessageState.SENDING, MessageState.UNSENDING -> Icons.Rounded.Schedule to baseTint
         MessageState.SENT -> Icons.Rounded.Done to baseTint
@@ -559,9 +594,12 @@ private fun MessageStateIcon(state: MessageState, baseTint: Color) {
             },
         ),
         tint = tint,
-        modifier = Modifier.size(15.dp),
+        modifier = Modifier.size(StateIconSize),
     )
 }
+
+/** The delivery state's icon after the time. */
+private val StateIconSize = 15.dp
 
 
 /**
