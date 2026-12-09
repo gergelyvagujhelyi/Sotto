@@ -104,7 +104,7 @@ class ExpirySweeperTest {
             runCurrent()
             io.mockk.coVerify(exactly = 2) { repo.deleteExpiredMessages() }
 
-            // Unlocked a moment later, with nothing new due by then: no second sweep.
+            // Unlocked a moment later: swept a moment ago (within the retry wait), not again.
             monoNow += 1_000
             screenOn.value++
             runCurrent()
@@ -114,4 +114,3 @@ class ExpirySweeperTest {
         }
     }
 }
-

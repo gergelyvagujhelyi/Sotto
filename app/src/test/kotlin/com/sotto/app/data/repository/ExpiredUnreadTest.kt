@@ -438,4 +438,3 @@ class ExpiredUnreadTest {
         coVerify(exactly = 0) { messageDao.chatIds() }
     }
 }
-
