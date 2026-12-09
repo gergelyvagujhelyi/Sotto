@@ -702,7 +702,7 @@ fun ChatContent(
     var pickedPhotos by rememberSaveable(stateSaver = UriListSaver) { mutableStateOf(emptyList<android.net.Uri>()) }
     var lastHd by rememberSaveable { mutableStateOf(false) }
     val photoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM),
+        PickPhotosInOrder(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM),
     ) { uris ->
         // Older phones' pickers don't enforce the limit: the first ones are kept, and the user hears it.
         if (uris.distinct().size > com.sotto.app.domain.model.MediaPayload.MAX_ALBUM) {

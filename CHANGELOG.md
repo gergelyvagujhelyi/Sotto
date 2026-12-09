@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Album photos keep the order you tap them in, where the phone's photo picker can do it** — The system photo picker gave the chosen photos back in its own order, so an album wasn't in the order you picked them (seen on the Android 13 test phone). Sotto now asks the picker for them in the order they were tapped. Newer pickers do that; older ones ignore the request and keep their own order, as before. The test phone's picker is an older one, so the change could not be seen there (#128).
+
 ## 0.7.51 — 2026-12-09
 
 - **A quick send goes straight to its tick** — Since 0.7.43 took out the send animation, a message has shown a clock from the moment it was sent until the relay had it, and then one tick. Most sends take a few tenths of a second, so the clock showed for a moment on each message; the animation used to cover that moment, and the tick seemed to come at once. The clock now shows only once a second has passed since the message was written (each photo of an album has its own second). Until then its place stays empty, so nothing moves when the tick comes. A send still going after 3 seconds says "Sending…" under the bubble, as before. A message that goes again after failing (a retry, or one waiting to go again), and a file still going up after its message went, show their clock at once.
