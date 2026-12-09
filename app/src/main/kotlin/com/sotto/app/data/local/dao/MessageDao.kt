@@ -18,7 +18,7 @@ data class UnseenText(
 )
 
 
-/** A received group message not seen yet: whose it is, and the relay's id for our copy (for a read receipt). */
+/** A received group message whose read receipt is owed: whose it is, and the relay's id for our copy (which the receipt names). */
 data class UnseenGroupMessage(val id: String, val senderId: String, val relayId: String?)
 
 /** A received group message for a notification: who wrote it, and what. */
@@ -29,30 +29,27 @@ data class UnseenGroupText(
 )
 
 // The SQL of the queries that say what is unread, in constants: a unit test runs these very
-// strings on SQLite (UnreadSqlTest), which it can't do with Room's own code.
+// strings on SQLite (UnreadSqlTest, SweepSqlTest, ReadReceiptSqlTest), which it can't do with
+// Room's own code.
+//
+// A received message is unread while its state is 'DELIVERED'. Reading it marks it 'SEEN' at
+// once, with or without a connection; the read receipt it may still owe is a column of its own
+// (receiptOwed, ReceiptManager).
 
 internal const val UNSEEN_INCOMING_TEXTS_SQL =
     "SELECT text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT rowid AS seq, plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM messages " +
         "WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED' " +
-        "ORDER BY rowid DESC " +
-        "LIMIT MAX(MIN(:limit, COALESCE((SELECT unreadCount FROM conversations WHERE id = :conversationId), 0)), 0)) ORDER BY seq ASC"
+        "ORDER BY rowid DESC LIMIT MAX(:limit, 0)) ORDER BY seq ASC"
 
 internal const val UNSEEN_GROUP_TEXTS_SQL =
     "SELECT senderId, plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT *, rowid AS seq FROM messages " +
         "WHERE conversationId = :groupId AND isOutgoing = 0 AND state = 'DELIVERED' ORDER BY rowid DESC " +
-        "LIMIT MAX(MIN(:limit, COALESCE((SELECT unreadCount FROM groups WHERE id = :groupId), 0)), 0)) " +
-        "ORDER BY seq ASC"
+        "LIMIT MAX(:limit, 0)) ORDER BY seq ASC"
 
 internal const val UNREAD_TO_NOTIFY_SQL =
     "SELECT MIN(COALESCE((SELECT unreadCount FROM conversations WHERE id = :id), " +
         "(SELECT unreadCount FROM groups WHERE id = :id), 0), " +
         "(SELECT COUNT(*) FROM messages WHERE conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED'))"
-
-internal const val COUNTS_AS_UNREAD_SQL =
-    "SELECT EXISTS (SELECT 1 FROM (SELECT id FROM messages WHERE conversationId = :chatId AND isOutgoing = 0 " +
-        "AND state = 'DELIVERED' ORDER BY rowid DESC LIMIT MAX(COALESCE(" +
-        "(SELECT unreadCount FROM conversations WHERE id = :chatId), (SELECT unreadCount FROM groups WHERE id = :chatId), 0), 0)) " +
-        "WHERE id = :messageId)"
 
 internal const val LOWER_UNREAD_SQL = "UPDATE conversations SET unreadCount = MAX(unreadCount - :by, 0) WHERE id = :conversationId"
 
@@ -97,12 +94,36 @@ internal const val CHATS_COUNTING_UNREAD_SQL =
         "UNION ALL SELECT id, unreadCount AS unread FROM groups WHERE unreadCount > 0"
 
 internal const val UNREAD_EXPIRED_SQL =
-    "SELECT COUNT(*) FROM (SELECT expiresAt FROM messages WHERE conversationId = :chatId AND isOutgoing = 0 " +
-        "AND state = 'DELIVERED' ORDER BY rowid DESC LIMIT MAX(:unread, 0)) WHERE expiresAt IS NOT NULL AND expiresAt < :now"
+    "SELECT COUNT(*) FROM messages WHERE conversationId = :chatId AND isOutgoing = 0 " +
+        "AND state = 'DELIVERED' AND expiresAt IS NOT NULL AND expiresAt < :now"
 
 internal const val UNREAD_OLDER_THAN_SQL =
-    "SELECT COUNT(*) FROM (SELECT timestamp FROM messages WHERE conversationId = :chatId AND isOutgoing = 0 " +
-        "AND state = 'DELIVERED' ORDER BY rowid DESC LIMIT MAX(:unread, 0)) WHERE timestamp < :beforeTimestamp"
+    "SELECT COUNT(*) FROM messages WHERE conversationId = :chatId AND isOutgoing = 0 " +
+        "AND state = 'DELIVERED' AND timestamp < :beforeTimestamp"
+
+/**
+ * The received messages of a chat or group older than [before]: marked seen, and no receipt owed
+ * any more (one that was owed is dropped). Not a message unsent, or of another state.
+ */
+internal const val MARK_INCOMING_SEEN_SQL =
+    "UPDATE messages SET state = CASE WHEN state = 'DELIVERED' THEN 'SEEN' ELSE state END, receiptOwed = 0 " +
+        "WHERE conversationId = :conversationId AND isOutgoing = 0 AND (state = 'DELIVERED' OR receiptOwed = 1) " +
+        "AND timestamp < :before"
+
+/** The unread received messages of a chat or group since [since]: marked seen, their read receipt owed. */
+internal const val MARK_INCOMING_READ_RECEIPT_OWED_SQL =
+    "UPDATE messages SET state = 'SEEN', receiptOwed = 1 " +
+        "WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED' AND timestamp >= :since"
+
+internal const val RECEIPTS_OWED_SQL =
+    "SELECT id FROM messages WHERE conversationId = :conversationId AND isOutgoing = 0 " +
+        "AND state = 'SEEN' AND receiptOwed = 1 AND timestamp >= :since ORDER BY timestamp DESC LIMIT :limit"
+
+internal const val GROUP_RECEIPTS_OWED_SQL =
+    "SELECT id, senderId, relayId FROM messages WHERE conversationId = :groupId AND groupId IS NOT NULL " +
+        "AND isOutgoing = 0 AND state = 'SEEN' AND receiptOwed = 1 AND timestamp >= :since ORDER BY timestamp ASC LIMIT :limit"
+
+internal const val RECEIPTS_SENT_SQL = "UPDATE messages SET receiptOwed = 0 WHERE id IN (:ids)"
 
 /** A chat or group that counts unread messages, and how many. */
 data class UnreadCount(val id: String, val unread: Int)
@@ -112,10 +133,9 @@ data class Swept(val deleted: Int, val lostUnread: List<String>)
 
 /**
  * One sweep: what [delete] deletes, with the unread messages among it taken off the count of
- * their chat or group. [unreadGoing] says how many of a chat's unread messages [delete] takes,
- * asked before it does. An unread message is one of the last to arrive, as many as the chat
- * counts ([MessageDao.countsAsUnread]): one that was read while no receipt could go out is not
- * marked seen either, and its going changes no count and no notification.
+ * their chat or group. [unreadGoing] says how many of a chat's unread messages (received, not
+ * marked seen) [delete] takes, asked before it does. A message that was read changes no count
+ * and no notification by going, whether its read receipt went out or not.
  *
  * The chats that lose messages ([losing], asked before) lose their line in the chat list too
  * when it was one of those messages, so that no deleted message's words stay there. Only
@@ -165,28 +185,27 @@ interface MessageDao {
     )
     suspend fun updateState(messageId: String, state: String)
 
-    /** Received messages of a conversation not seen yet and newer than [since], newest first. */
-    @Query(
-        "SELECT id FROM messages WHERE conversationId = :conversationId AND isOutgoing = 0 " +
-            "AND state = 'DELIVERED' AND timestamp >= :since ORDER BY timestamp DESC LIMIT :limit"
-    )
-    suspend fun getRecentUnseenIncomingIds(conversationId: String, since: Long, limit: Int): List<String>
-
-    /** Mark received messages of a conversation older than [before] as seen. */
-    @Query(
-        "UPDATE messages SET state = 'SEEN' WHERE conversationId = :conversationId AND isOutgoing = 0 " +
-            "AND state = 'DELIVERED' AND timestamp < :before"
-    )
+    /** Received messages of a chat or group older than [before]: seen, without a read receipt (one owed is dropped). */
+    @Query(MARK_INCOMING_SEEN_SQL)
     suspend fun markIncomingSeen(conversationId: String, before: Long)
+
+    /** Unread received messages of a chat or group since [since]: seen now, their read receipt owed until it goes out. */
+    @Query(MARK_INCOMING_READ_RECEIPT_OWED_SQL)
+    suspend fun markIncomingReadReceiptOwed(conversationId: String, since: Long)
+
+    /** Received messages of a chat read since [since] whose read receipt hasn't gone out, newest first. */
+    @Query(RECEIPTS_OWED_SQL)
+    suspend fun getReceiptsOwed(conversationId: String, since: Long, limit: Int): List<String>
+
+    /** The read receipts of these received messages went out (or none is to go): nothing owed. */
+    @Query(RECEIPTS_SENT_SQL)
+    suspend fun receiptsSent(ids: List<String>)
 
     /**
      * The received messages of a conversation that the user hasn't read, in the order they
      * arrived: what its notification lists, the last to arrive last, as the line it shows folded
      * (by the relay's time, one that was held back and came late was listed above the one before
-     * it, and the line was that one). They are the last to have arrived, as many as the chat list counts as
-     * unread, and no more than [limit]. Not every 'DELIVERED' one: a message read while its read
-     * receipt couldn't go out (no connection) stays 'DELIVERED' until it can (ReceiptManager), and
-     * the notification for the next message listed those again.
+     * it, and the line was that one). The last [limit] to have arrived, when there are more.
      *
      * Last to arrive is by rowid, not by the relay's time: a message that was held back reaches
      * the table late with an early time. A received message is stored once and never stored
@@ -204,16 +223,6 @@ interface MessageDao {
     @Query(UNREAD_TO_NOTIFY_SQL)
     suspend fun unreadToNotify(id: String): Int
 
-    /**
-     * Whether the received message [messageId] is one of the messages that its chat or group
-     * [chatId] counts as unread: one of the last to arrive that aren't marked seen, as many as
-     * its unread count ([getUnseenIncomingTexts]). Not every message that isn't marked seen is:
-     * one that came while the chat was open isn't counted, nor is one that was read while no
-     * receipt could go out.
-     */
-    @Query(COUNTS_AS_UNREAD_SQL)
-    suspend fun countsAsUnread(chatId: String, messageId: String): Boolean
-
     /** [by] fewer unread messages in a chat, and never fewer than none. */
     @Query(LOWER_UNREAD_SQL)
     suspend fun lowerChatUnread(conversationId: String, by: Int)
@@ -222,36 +231,36 @@ interface MessageDao {
     @Query(LOWER_GROUP_UNREAD_SQL)
     suspend fun lowerGroupUnread(id: String, by: Int)
 
+    /** A chat counts no more unread messages than it has received and not marked seen. */
+    @Query(CAP_UNREAD_TO_UNSEEN_SQL)
+    suspend fun capChatUnreadToUnseen(conversationId: String)
+
+    /** A group counts no more unread messages than it has received and not marked seen. */
+    @Query(CAP_GROUP_UNREAD_TO_UNSEEN_SQL)
+    suspend fun capGroupUnreadToUnseen(id: String)
+
     /**
      * A received message was unsent by its sender: it is emptied ([wipeUnsent]), and its chat or
-     * group [chatId] counts one unread message fewer if it was one of those it counts
-     * ([countsAsUnread]). One step of the database: with the asking and the counting apart, a
-     * message that disappeared in between (its time ran out) came off the count twice.
-     * Returns whether it was counted.
+     * group [chatId] then counts no more unread messages than are left: one fewer if it was
+     * unread and counted, and a count left too high is put right. One step of the database. A
+     * message that came while the chat was open isn't counted, though it isn't marked seen for a
+     * moment: unsent then, it takes nothing off the count.
      */
     @Transaction
-    suspend fun wipeReceivedUnsent(chatId: String, messageId: String): Boolean {
-        // Asked while it still has its state: emptied, it never counts.
-        val counted = countsAsUnread(chatId, messageId)
-        val emptied = wipeUnsent(messageId, "UNSENT") > 0
-        if (!counted || !emptied) return false
+    suspend fun wipeReceivedUnsent(chatId: String, messageId: String) {
+        wipeUnsent(messageId, "UNSENT")
         // The id is a chat's or a group's: the other statement finds nothing.
-        lowerChatUnread(chatId, 1)
-        lowerGroupUnread(chatId, 1)
-        return true
+        capChatUnreadToUnseen(chatId)
+        capGroupUnreadToUnseen(chatId)
     }
 
-    /** A group's received messages not seen yet since [since], oldest first. */
-    @Query(
-        "SELECT id, senderId, relayId FROM messages WHERE conversationId = :groupId AND groupId IS NOT NULL " +
-            "AND isOutgoing = 0 AND state = 'DELIVERED' AND timestamp >= :since ORDER BY timestamp ASC LIMIT :limit"
-    )
-    suspend fun getRecentUnseenGroupMessages(groupId: String, since: Long, limit: Int): List<UnseenGroupMessage>
+    /** A group's received messages read since [since] whose read receipt hasn't gone out, oldest first. */
+    @Query(GROUP_RECEIPTS_OWED_SQL)
+    suspend fun getGroupReceiptsOwed(groupId: String, since: Long, limit: Int): List<UnseenGroupMessage>
 
     /**
-     * The received group messages that the user hasn't read, in the order they arrived, with their senders:
-     * the last to have arrived, as many as the group counts as unread, and no more than [limit]
-     * ([getUnseenIncomingTexts]).
+     * The received group messages that the user hasn't read, in the order they arrived, with
+     * their senders: the last [limit] to have arrived, when there are more ([getUnseenIncomingTexts]).
      */
     @Query(UNSEEN_GROUP_TEXTS_SQL)
     suspend fun getUnseenGroupTexts(groupId: String, limit: Int): List<UnseenGroupText>
@@ -435,13 +444,13 @@ interface MessageDao {
     @Query(CHATS_COUNTING_UNREAD_SQL)
     suspend fun chatsCountingUnread(): List<UnreadCount>
 
-    /** How many of the [unread] messages that [chatId] counts as unread ([countsAsUnread]) ran out of time before [now]. */
+    /** How many of the unread messages of [chatId] (received, not marked seen) ran out of time before [now]. */
     @Query(UNREAD_EXPIRED_SQL)
-    suspend fun unreadExpiredIn(chatId: String, unread: Int, now: Long): Int
+    suspend fun unreadExpiredIn(chatId: String, now: Long): Int
 
-    /** How many of the [unread] messages that [chatId] counts as unread are older than [beforeTimestamp]. */
+    /** How many of the unread messages of [chatId] are older than [beforeTimestamp]. */
     @Query(UNREAD_OLDER_THAN_SQL)
-    suspend fun unreadOlderThanIn(chatId: String, unread: Int, beforeTimestamp: Long): Int
+    suspend fun unreadOlderThanIn(chatId: String, beforeTimestamp: Long): Int
 
     /**
      * Deletes the disappearing messages whose time ran out before [now]. The unread ones among
@@ -452,12 +461,12 @@ interface MessageDao {
      */
     @Transaction
     suspend fun sweepExpired(now: Long): Swept =
-        sweep({ unreadExpiredIn(it.id, it.unread, now) }, { chatsWithExpired(now) }) { deleteExpired(now) }
+        sweep({ unreadExpiredIn(it.id, now) }, { chatsWithExpired(now) }) { deleteExpired(now) }
 
     /** As [sweepExpired], for the history limit: every message older than [beforeTimestamp]. */
     @Transaction
     suspend fun sweepOlderThan(beforeTimestamp: Long): Swept =
-        sweep({ unreadOlderThanIn(it.id, it.unread, beforeTimestamp) }, { chatsWithOlderThan(beforeTimestamp) }) { deleteAllOlderThan(beforeTimestamp) }
+        sweep({ unreadOlderThanIn(it.id, beforeTimestamp) }, { chatsWithOlderThan(beforeTimestamp) }) { deleteAllOlderThan(beforeTimestamp) }
 
     /** Every message that has media on disk, for sweeping the files of deleted ones. */
     @Query("SELECT id FROM messages WHERE mediaKind IS NOT NULL")

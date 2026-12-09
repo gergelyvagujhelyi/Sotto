@@ -444,6 +444,34 @@ object DatabaseModule {
         }
     }
 
+    /**
+     * Up to version 21 a received message stayed DELIVERED until its read receipt had gone out, so
+     * one read without a connection wasn't marked seen, and a chat's unread messages were the last
+     * to arrive not marked seen, as many as its unread count (#113). From 22 a message is marked
+     * seen when it is read, and the receipt it still owes is a column of its own. So the others not
+     * marked seen, older than those last ones in their chat or group, were read: they are marked
+     * seen, with their receipt owed (not in a request, which gets no receipt). Afterwards a
+     * received message not marked seen is an unread one.
+     */
+    internal val MIGRATION_21_22 = object : Migration(21, 22) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `receiptOwed` INTEGER NOT NULL DEFAULT 0")
+            // The state isn't changed here, so the messages this counts stay the same throughout.
+            db.execSQL(
+                "UPDATE `messages` SET `receiptOwed` = 1 WHERE `isOutgoing` = 0 AND `state` = 'DELIVERED' " +
+                    "AND (SELECT COUNT(*) FROM `messages` AS `later` WHERE `later`.`conversationId` = `messages`.`conversationId` " +
+                    "AND `later`.`isOutgoing` = 0 AND `later`.`state` = 'DELIVERED' AND `later`.`rowid` > `messages`.`rowid`) >= " +
+                    "MAX(COALESCE((SELECT `unreadCount` FROM `conversations` WHERE `id` = `messages`.`conversationId`), " +
+                    "(SELECT `unreadCount` FROM `groups` WHERE `id` = `messages`.`conversationId`), 0), 0)",
+            )
+            db.execSQL("UPDATE `messages` SET `state` = 'SEEN' WHERE `receiptOwed` = 1")
+            db.execSQL(
+                "UPDATE `messages` SET `receiptOwed` = 0 WHERE `receiptOwed` = 1 " +
+                    "AND `conversationId` IN (SELECT `id` FROM `conversations` WHERE `isApproved` = 0)",
+            )
+        }
+    }
+
     /** The group tables as Room creates them at version 17 (schemas/17.json). */
     internal val GROUP_TABLES_17 = listOf(
         "CREATE TABLE IF NOT EXISTS `groups` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `adminId` TEXT NOT NULL, " +
@@ -504,17 +532,19 @@ object DatabaseModule {
     /**
      * Every schema step, oldest first; a test checks they lead from version 1 to the newest.
      *
-     * The rowid of a row in `messages` is its place in the order of arrival, which says what is
-     * unread (MessageDao.getUnseenIncomingTexts). A step that rebuilds that table has to copy its
-     * rows `ORDER BY rowid`, and nothing may run VACUUM, which renumbers the rows of a table
-     * whose key is a text.
+     * The rowid of a row in `messages` is its place in the order of arrival: a notification lists
+     * a chat's unread messages in that order, the last to arrive last, and the last ones when there
+     * are more than it shows (MessageDao.getUnseenIncomingTexts). Which messages are unread doesn't
+     * depend on it since version 22 (their state says). A step that rebuilds that table should
+     * still copy its rows `ORDER BY rowid`, and VACUUM, which can renumber the rows of a table
+     * whose key is a text, could put a notification's lines out of order.
      */
     internal val MIGRATIONS: Array<Migration>
         get() = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
             MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
             MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17,
-            MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21,
+            MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22,
         )
 
     @Provides

@@ -1085,18 +1085,20 @@ class GroupRepositoryTest {
     @Test
     fun `an unsent unread message is no longer counted, while an older one still waits for its read receipt`() = runTest {
         val id = fika()
-        // Cecilia has the chat open: the first message isn't counted, and stays unread to the table (no receipt yet).
+        // Cecilia has the chat open: the first message isn't counted, and is read while its receipt
+        // can't go out (ReceiptManager, a mock here, marks it so).
         cecilia.repo.setActiveGroup(id)
         astrid.repo.sendText(id, "Ett")
         cecilia.fetch()
+        readWithoutConnection(cecilia, id, "Ett")
         cecilia.repo.setActiveGroup(null)
         astrid.repo.sendText(id, "Två")
         cecilia.fetch()
         assertEquals(1, cecilia.group(id)!!.unreadCount)
-        // The one she hasn't seen is unsent: nothing is unread, though "Ett" is still 'DELIVERED'.
+        // The one she hasn't seen is unsent: nothing is unread, though "Ett" still owes its receipt.
         astrid.repo.unsend(cecilia.messageDao.messagesIn(id).single { it.plaintext == "Två" }.id)
         cecilia.fetch()
-        assertEquals(MessageState.DELIVERED.name, cecilia.messageDao.messagesIn(id).single { it.plaintext == "Ett" }.state)
+        assertTrue(cecilia.messageDao.messagesIn(id).single { it.plaintext == "Ett" }.receiptOwed)
         assertEquals(0, cecilia.group(id)!!.unreadCount)
     }
 
@@ -1305,13 +1307,13 @@ class GroupRepositoryTest {
         val id = fika()
         astrid.repo.setTimer(id, 3_600_000)
         fetchAll()
-        // Bjorn has the chat open: the message isn't counted, and stays unread to the table (no receipt yet).
+        // Bjorn has the chat open: the message isn't counted, and is read while no receipt can go out.
         bjorn.repo.setActiveGroup(id)
         cecilia.repo.sendText(id, "Läst")
         fetchAll()
+        readWithoutConnection(bjorn, id, "Läst")
         bjorn.repo.setActiveGroup(null)
         assertEquals(0, bjorn.group(id)!!.unreadCount)
-        assertEquals(MessageState.DELIVERED.name, bjorn.messageDao.messagesIn(id).single { it.plaintext == "Läst" }.state)
 
         relay.clock += 3_600_001
         val swept = bjorn.messageDao.sweepExpired(relay.clock)
@@ -1356,6 +1358,12 @@ class GroupRepositoryTest {
      * group is marked open, and its clear asks for its turn before this returns. In [scope], the
      * screen's: the clear may have to wait.
      */
+    /** What ReceiptManager (a mock here) does when [phone] reads [text] while no receipt can go out: seen, its receipt owed. */
+    private fun readWithoutConnection(phone: Phone, id: String, text: String) {
+        val row = phone.messageDao.messagesIn(id).single { it.plaintext == text }
+        phone.messageDao.rows[row.id] = row.copy(state = MessageState.SEEN.name, receiptOwed = true)
+    }
+
     private fun kotlinx.coroutines.CoroutineScope.open(phone: Phone, id: String): kotlinx.coroutines.Job {
         phone.repo.setActiveGroup(id)
         return launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { phone.repo.markRead(id) }

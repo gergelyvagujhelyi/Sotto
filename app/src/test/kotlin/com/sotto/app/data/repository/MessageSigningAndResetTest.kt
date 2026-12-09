@@ -24,7 +24,6 @@ import com.sotto.app.domain.repository.EncryptedEnvelope
 import com.sotto.app.notification.ChatNotificationManager
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -743,7 +742,6 @@ class MessageSigningAndResetTest {
         // A notification can show a message the count doesn't cover (one that came as the chat was
         // being closed): the words of an unsent message mustn't stay in the shade either way.
         coEvery { messageDao.getById("m1") } returns received("m1")
-        coEvery { messageDao.wipeReceivedUnsent("conv", "m1") } returns false
         receiveUnsend("m1")
         coVerify { messageDao.wipeReceivedUnsent("conv", "m1") }
         coVerify { notifications.refreshAfterUnsend("conv", "peer", any(), any()) }
@@ -758,17 +756,6 @@ class MessageSigningAndResetTest {
     }
 
     @Test
-    fun `after an unsend the chat counts no more unread than there are messages for it`() = runTest {
-        // A count left too high (an unread message that disappeared stayed in it) is put right here.
-        coEvery { messageDao.getById("m1") } returns received("m1")
-        receiveUnsend("m1")
-        coVerifyOrder {
-            messageDao.wipeReceivedUnsent("conv", "m1")
-            conversationDao.capUnreadToUnseen("conv")
-        }
-    }
-
-    @Test
     fun `a request's count is capped after an unsend, like any chat's`() = runTest {
         // Since 0.7.49 a request doesn't count its "Wants to connect": its count is its messages,
         // and one left too high (a request from before) is put right here as anywhere else.
@@ -780,8 +767,8 @@ class MessageSigningAndResetTest {
 
         repo.fetchPendingAndWait()
 
+        // Emptied, and its count capped there (UnreadSqlTest).
         coVerify { messageDao.wipeReceivedUnsent("conv", "m1") }
-        coVerify { conversationDao.capUnreadToUnseen("conv") }
         // Its notification is brought up to date as a request's: with nothing of theirs left, it
         // still says they want to connect, and doesn't go.
         val isRequest = io.mockk.slot<suspend () -> Boolean>()

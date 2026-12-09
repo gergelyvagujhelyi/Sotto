@@ -94,10 +94,9 @@ interface ConversationDao {
     suspend fun clearUnread(conversationId: String)
 
     /**
-     * The count is no more than the received messages that aren't marked seen. After an unread
-     * message was unsent ([MessageDao.wipeReceivedUnsent] took it off the count): a count that
-     * was left too high is put right here. It isn't a way to count one fewer: messages read
-     * while no receipt could go out aren't marked seen either, and with those the count stays.
+     * The count is no more than the received messages that aren't marked seen (the unread ones):
+     * a count that was left too high is put right here. It never raises a count: a message that
+     * came while the chat was open isn't counted, though for a moment it isn't marked seen yet.
      */
     @Query(CAP_UNREAD_TO_UNSEEN_SQL)
     suspend fun capUnreadToUnseen(conversationId: String)
