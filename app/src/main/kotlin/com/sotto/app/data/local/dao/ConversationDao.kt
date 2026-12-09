@@ -8,7 +8,9 @@ import com.sotto.app.data.local.entity.ConversationEntity
 import kotlinx.coroutines.flow.Flow
 
 /** In a constant for UnreadSqlTest, which runs it on SQLite. */
-internal const val LOWER_UNREAD_SQL = "UPDATE conversations SET unreadCount = MAX(unreadCount - :by, 0) WHERE id = :conversationId"
+internal const val CAP_UNREAD_TO_UNSEEN_SQL =
+    "UPDATE conversations SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id = :conversationId"
 
 @Dao
 interface ConversationDao {
@@ -62,15 +64,13 @@ interface ConversationDao {
     @Query("UPDATE conversations SET unreadCount = 0 WHERE id = :conversationId")
     suspend fun clearUnread(conversationId: String)
 
-    /** [by] fewer unread messages (unread ones were unsent), and never fewer than none. */
-    @Query(LOWER_UNREAD_SQL)
-    suspend fun lowerUnread(conversationId: String, by: Int)
-
-    /** The count is no more than the received messages that aren't marked seen. */
-    @Query(
-        "UPDATE conversations SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
-            "WHERE messages.conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id = :conversationId",
-    )
+    /**
+     * The count is no more than the received messages that aren't marked seen. After an unread
+     * message was unsent ([MessageDao.wipeReceivedUnsent] took it off the count): a count that
+     * was left too high is put right here. It isn't a way to count one fewer: messages read
+     * while no receipt could go out aren't marked seen either, and with those the count stays.
+     */
+    @Query(CAP_UNREAD_TO_UNSEEN_SQL)
     suspend fun capUnreadToUnseen(conversationId: String)
 
     @Query("UPDATE conversations SET needsSessionReset = :needsReset WHERE contactId = :contactId")

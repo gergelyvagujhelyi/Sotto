@@ -56,7 +56,7 @@ class GroupRepositoryTest {
     inner class Phone(val account: TestAccount) {
         val me = account.userId
         val groupDao = FakeGroupDao()
-        val messageDao = FakeMessageDao().also { groupDao.messages = it }
+        val messageDao = FakeMessageDao().also { groupDao.messages = it; it.groups = groupDao }
         val contactDao = FakeContactDao()
         val conversationDao = FakeConversationDao()
         val blocked = FakeBlockedUserDao()
@@ -1083,6 +1083,42 @@ class GroupRepositoryTest {
         cecilia.fetch()
         assertEquals(MessageState.DELIVERED.name, cecilia.messageDao.messagesIn(id).single { it.plaintext == "Ett" }.state)
         assertEquals(0, cecilia.group(id)!!.unreadCount)
+    }
+
+    @Test
+    fun `a count left too high is put right when an unread message is unsent`() = runTest {
+        val id = fika()
+        astrid.repo.sendText(id, "Ett")
+        cecilia.fetch()
+        // As versions before this one left it: the message disappeared unread, and stayed in the count.
+        cecilia.messageDao.rows.remove(cecilia.messageDao.messagesIn(id).single().id)
+        astrid.repo.sendText(id, "Två")
+        cecilia.fetch()
+        assertEquals(2, cecilia.group(id)!!.unreadCount)
+
+        astrid.repo.unsend(cecilia.messageDao.messagesIn(id).single { it.plaintext == "Två" }.id)
+        cecilia.fetch()
+
+        // One fewer for the unsent one, and no more than there are messages: none.
+        assertEquals(0, cecilia.group(id)!!.unreadCount)
+    }
+
+    @Test
+    fun `an unsent message that wasn't counted as unread leaves the group's notification alone`() = runTest {
+        val id = fika()
+        // Cecilia has the chat open: the message isn't counted, and no notification lists it.
+        cecilia.repo.setActiveGroup(id)
+        astrid.repo.sendText(id, "Ett")
+        cecilia.fetch()
+        cecilia.repo.setActiveGroup(null)
+        cecilia.refreshed.clear()
+
+        astrid.repo.unsend(cecilia.messageDao.messagesIn(id).single().id)
+        cecilia.fetch()
+
+        // Whatever the group's notification shows now (a reaction, say), this message wasn't in it.
+        assertEquals(MessageState.UNSENT.name, cecilia.messageDao.messagesIn(id).single().state)
+        assertEquals(emptyList<String>(), cecilia.refreshed)
     }
 
     @Test

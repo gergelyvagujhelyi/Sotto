@@ -47,8 +47,12 @@ class FakeGroupDao : GroupDao {
         groups[id]?.let { groups[id] = it.copy(lastMessagePreview = preview, lastMessageTimestamp = timestamp, unreadCount = it.unreadCount + unreadDelta) }
     }
     override suspend fun clearUnread(id: String) { groups[id]?.let { groups[id] = it.copy(unreadCount = 0) } }
-    override suspend fun lowerUnread(id: String, by: Int) {
+    /** As MessageDao.lowerGroupUnread, which [FakeMessageDao] passes on to here. */
+    fun lowerUnread(id: String, by: Int) {
         groups[id]?.let { groups[id] = it.copy(unreadCount = maxOf(it.unreadCount - by, 0)) }
+    }
+    override suspend fun capUnreadToUnseen(id: String) {
+        groups[id]?.let { groups[id] = it.copy(unreadCount = minOf(it.unreadCount, messages.countUnseenIncoming(id))) }
     }
     override suspend fun clearPreviewsWithoutMessage() {
         groups.replaceAll { _, g ->
@@ -160,15 +164,15 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
         rows[messageId] = row.copy(state = to)
         return 1
     }
-    override suspend fun wipeUnsent(messageId: String, state: String) {
-        rows[messageId]?.let {
-            rows[messageId] = it.copy(
-                state = state, plaintext = "", encryptedBody = ByteArray(0), nonce = ByteArray(0),
-                replyToId = null, replyQuote = null, replyToOwn = false, myReaction = null, theirReaction = null,
-                mediaKind = null, mediaMime = null, mediaKey = null, mediaDurationMs = 0, mediaWidth = 0, mediaHeight = 0,
-                mediaName = null, mediaSize = 0, mediaState = null, attachmentId = null, hdKey = null, thumbnail = null,
-            )
-        }
+    override suspend fun wipeUnsent(messageId: String, state: String): Int {
+        val row = rows[messageId] ?: return 0
+        rows[messageId] = row.copy(
+            state = state, plaintext = "", encryptedBody = ByteArray(0), nonce = ByteArray(0),
+            replyToId = null, replyQuote = null, replyToOwn = false, myReaction = null, theirReaction = null,
+            mediaKind = null, mediaMime = null, mediaKey = null, mediaDurationMs = 0, mediaWidth = 0, mediaHeight = 0,
+            mediaName = null, mediaSize = 0, mediaState = null, attachmentId = null, hdKey = null, thumbnail = null,
+        )
+        return 1
     }
     override suspend fun setQuotesOf(conversationId: String, messageId: String, quote: String) {
         rows.replaceAll { _, m -> if (m.conversationId == conversationId && m.replyToId == messageId) m.copy(replyQuote = quote) else m }
@@ -189,10 +193,18 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
             .sortedBy { it.timestamp }.take(limit).map { UnseenGroupMessage(it.id, it.senderId, it.relayId) }
     override suspend fun countUnseenIncoming(conversationId: String) =
         rows.values.count { it.conversationId == conversationId && !it.isOutgoing && it.state == "DELIVERED" }
-    // As the query: rows keeps the order the messages were stored in, as rowid does.
-    override suspend fun countsAsUnread(chatId: String, messageId: String, unread: Int) =
-        rows.values.filter { it.conversationId == chatId && !it.isOutgoing && it.state == "DELIVERED" }
-            .takeLast(unread.coerceAtLeast(0)).any { it.id == messageId }
+    /** The groups whose unread counts the queries below read and lower. */
+    var groups: FakeGroupDao? = null
+
+    // As the queries: rows keeps the order the messages were stored in, as rowid does.
+    private fun countedUnread(chatId: String, unread: Int) =
+        rows.values.filter { it.conversationId == chatId && !it.isOutgoing && it.state == "DELIVERED" }.takeLast(unread.coerceAtLeast(0))
+    override suspend fun countsAsUnread(chatId: String, messageId: String) =
+        countedUnread(chatId, groups?.groups?.get(chatId)?.unreadCount ?: 0).any { it.id == messageId }
+    override suspend fun lowerChatUnread(conversationId: String, by: Int) {}
+    override suspend fun lowerGroupUnread(id: String, by: Int) { groups?.lowerUnread(id, by) }
+    // The interface's own steps, not the delegate's.
+    override suspend fun wipeReceivedUnsent(chatId: String, messageId: String) = super.wipeReceivedUnsent(chatId, messageId)
     override suspend fun deleteExpired(now: Long): Int {
         val gone = rows.values.filter { it.expiresAt != null && it.expiresAt!! < now }
         gone.forEach { rows.remove(it.id) }
