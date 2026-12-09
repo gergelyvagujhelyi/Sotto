@@ -130,45 +130,73 @@ class SweepSqlTest {
         assertEquals(1L, unreadOf("conversations", "c1"))
     }
 
+    private fun arriving(text: String, chat: String, expiresAt: Long? = null) = com.sotto.app.data.local.entity.MessageEntity(
+        id = "$chat/$text", conversationId = chat, senderId = "astrid", recipientId = "me",
+        encryptedBody = ByteArray(0), nonce = ByteArray(0), plaintext = text, state = "DELIVERED",
+        timestamp = 20, expiresAt = expiresAt, isOutgoing = false,
+    )
+
     @Test
-    fun `a count that is higher than the messages there are for it is put right`() {
-        // As versions before this one left it: an unread message disappeared and stayed in the count.
-        chat("c1", unread = 2)
-        received("Oläst", "c1")
-        received("Sedd", "c1", state = "SEEN")
-        sent("Mitt", "c1")
-        chat("tom", unread = 1)
-        group("g1", unread = 3)
-        received("I gruppen", "g1")
+    fun `a received message is stored and counted as unread in one step`() = runTest {
+        chat("c1", unread = 1)
+        group("g1", unread = 0)
+        chat("open", unread = 0)
 
-        db.run(CAP_ALL_UNREAD_TO_UNSEEN_SQL)
-        db.run(CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL)
+        dao.insertReceived(arriving("Hej", "c1"), countUnread = true)
+        dao.insertReceived(arriving("Hej", "g1"), countUnread = true)
+        // Its chat is open: stored, and not counted.
+        dao.insertReceived(arriving("Hej", "open"), countUnread = false)
 
-        assertEquals(1L, unreadOf("conversations", "c1"))
-        assertEquals(0L, unreadOf("conversations", "tom"))
+        assertEquals(listOf("Hej"), left("c1"))
+        assertEquals(2L, unreadOf("conversations", "c1"))
         assertEquals(1L, unreadOf("groups", "g1"))
+        assertEquals(listOf("Hej"), left("open"))
+        assertEquals(0L, unreadOf("conversations", "open"))
     }
 
     @Test
-    fun `a count that isn't too high is left as it is, and so is a request's`() {
-        // The second message came while the chat was open: one unread, two not marked seen.
+    fun `a message that arrives as an older unread one disappears leaves the chat counting just itself`() = runTest {
         chat("c1", unread = 1)
-        received("Ett", "c1")
-        received("Två", "c1")
-        // A new contact's request counts its "wants to connect", which is no message.
-        db.insert("conversations", "id" to "ny", "contactId" to "contact of ny", "unreadCount" to 2, "isApproved" to 0)
-        received("Hej", "ny")
+        received("Borta", "c1", expiresAt = 100)
+
+        // Stored and counted together: the sweep can't come between the two, where the new
+        // message looked like the one unread message, and the one disappearing stayed in the count.
+        dao.insertReceived(arriving("Ny", "c1", expiresAt = 900), countUnread = true)
+        assertEquals(Swept(deleted = 1, lostUnread = listOf("c1")), dao.sweepExpired(now = 500))
+
+        assertEquals(listOf("Ny"), left("c1"))
+        assertEquals(1L, unreadOf("conversations", "c1"))
+    }
+
+    @Test
+    fun `a group's count that is higher than the messages there are for it is put right`() {
+        // As versions before this one left it: an unread message disappeared and stayed in the count.
+        group("g1", unread = 3)
+        received("Oläst", "g1")
+        received("Sedd", "g1", state = "SEEN")
+        sent("Mitt", "g1")
+        group("tom", unread = 1)
+
+        assertEquals(2, db.run(CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL))
+
+        assertEquals(1L, unreadOf("groups", "g1"))
+        assertEquals(0L, unreadOf("groups", "tom"))
+    }
+
+    @Test
+    fun `a group's count that isn't too high is left as it is, and so is every chat's`() {
+        // The second message came while the group was open: one unread, two not marked seen.
         group("g1", unread = 1)
         received("Ett", "g1")
         received("Två", "g1")
+        // A new contact's request counts its "wants to connect", which is no message.
+        chat("ny", unread = 1)
 
         // Not a row touched: the chat list isn't told of a change that isn't one.
-        assertEquals(0, db.run(CAP_ALL_UNREAD_TO_UNSEEN_SQL))
         assertEquals(0, db.run(CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL))
 
-        assertEquals(1L, unreadOf("conversations", "c1"))
-        assertEquals(2L, unreadOf("conversations", "ny"))
         assertEquals(1L, unreadOf("groups", "g1"))
+        assertEquals(1L, unreadOf("conversations", "ny"))
     }
 
     @Test

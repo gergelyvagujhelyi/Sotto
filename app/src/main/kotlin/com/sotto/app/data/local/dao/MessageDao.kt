@@ -54,6 +54,10 @@ internal const val COUNTS_AS_UNREAD_SQL =
         "(SELECT unreadCount FROM conversations WHERE id = :chatId), (SELECT unreadCount FROM groups WHERE id = :chatId), 0), 0)) " +
         "WHERE id = :messageId)"
 
+internal const val RAISE_UNREAD_SQL = "UPDATE conversations SET unreadCount = unreadCount + 1 WHERE id = :conversationId"
+
+internal const val RAISE_GROUP_UNREAD_SQL = "UPDATE groups SET unreadCount = unreadCount + 1 WHERE id = :id"
+
 internal const val LOWER_UNREAD_SQL = "UPDATE conversations SET unreadCount = MAX(unreadCount - :by, 0) WHERE id = :conversationId"
 
 internal const val LOWER_GROUP_UNREAD_SQL = "UPDATE groups SET unreadCount = MAX(unreadCount - :by, 0) WHERE id = :id"
@@ -115,6 +119,30 @@ interface MessageDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(message: MessageEntity)
+
+    /** One more unread message in a chat. */
+    @Query(RAISE_UNREAD_SQL)
+    suspend fun raiseChatUnread(conversationId: String)
+
+    /** One more unread message in a group. */
+    @Query(RAISE_GROUP_UNREAD_SQL)
+    suspend fun raiseGroupUnread(id: String)
+
+    /**
+     * Stores a received message, and with [countUnread] (its chat isn't open) counts it as
+     * unread in the same step. What is unread is the last messages to arrive, as many as the
+     * count ([countsAsUnread]): with the two apart, a sweep running in between took the new
+     * message for the place in the count of an older one that was just disappearing, and that
+     * one stayed in the count.
+     */
+    @Transaction
+    suspend fun insertReceived(message: MessageEntity, countUnread: Boolean) {
+        insert(message)
+        if (!countUnread) return
+        // The id is a chat's or a group's: the other statement finds nothing.
+        raiseChatUnread(message.conversationId)
+        raiseGroupUnread(message.conversationId)
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(messages: List<MessageEntity>)

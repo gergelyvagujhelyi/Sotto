@@ -12,12 +12,6 @@ internal const val CAP_UNREAD_TO_UNSEEN_SQL =
     "UPDATE conversations SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
         "WHERE messages.conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id = :conversationId"
 
-internal const val CAP_ALL_UNREAD_TO_UNSEEN_SQL =
-    "UPDATE conversations SET unreadCount = (SELECT COUNT(*) FROM messages " +
-        "WHERE messages.conversationId = conversations.id AND isOutgoing = 0 AND state = 'DELIVERED') " +
-        "WHERE isApproved = 1 AND unreadCount > (SELECT COUNT(*) FROM messages " +
-        "WHERE messages.conversationId = conversations.id AND isOutgoing = 0 AND state = 'DELIVERED')"
-
 @Dao
 interface ConversationDao {
 
@@ -78,15 +72,6 @@ interface ConversationDao {
      */
     @Query(CAP_UNREAD_TO_UNSEEN_SQL)
     suspend fun capUnreadToUnseen(conversationId: String)
-
-    /**
-     * [capUnreadToUnseen] for every chat whose count is higher than that: a version before
-     * this one left an unread message that disappeared in the count, and nothing took it out
-     * until the chat was opened. Not for a request, which counts its "wants to connect": that
-     * is no message.
-     */
-    @Query(CAP_ALL_UNREAD_TO_UNSEEN_SQL)
-    suspend fun capAllUnreadToUnseen()
 
     @Query("UPDATE conversations SET needsSessionReset = :needsReset WHERE contactId = :contactId")
     suspend fun setNeedsSessionReset(contactId: String, needsReset: Boolean)

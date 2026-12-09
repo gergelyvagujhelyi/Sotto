@@ -146,9 +146,6 @@ class MessageRepositoryImpl @Inject constructor(
             // Don't keep the plaintext of a deleted message in the conversation list.
             conversationDao.clearPreviewsWithoutMessage()
         }
-        // No chat counts more unread than there are messages for it. A version before this one
-        // left a message that disappeared unread in the count until the chat was opened.
-        runCatching { conversationDao.capAllUnreadToUnseen() }
         runCatching { groups.get().prune() }
         sweepMedia()
     }
@@ -1636,7 +1633,9 @@ class MessageRepositoryImpl @Inject constructor(
             albumId = media?.media?.album,
             albumIndex = media?.media?.albumIndex ?: 0,
         )
-        messageDao.insert(entity)
+        // Counted as unread in the step that stores it, unless its chat is open (MessageDao.insertReceived).
+        val activeWhenStored = conversationId == activeConversationId
+        messageDao.insertReceived(entity, countUnread = !activeWhenStored)
         receivedIds.add(dto.messageId)
         if (entity.mediaState == com.sotto.app.domain.model.FileState.DIRECT.wire) {
             // Offered phone to phone: take it when we may (our own consent, Wi-Fi); else
@@ -1657,7 +1656,9 @@ class MessageRepositoryImpl @Inject constructor(
             dto.senderId,
             shownText,
             dto.timestamp,
-            incrementUnread = !isActive,
+            // Counted when it was stored. Only a chat that was open then and has been closed
+            // since (declining a file offer above takes a moment) counts it here.
+            incrementUnread = activeWhenStored && !isActive,
         )
 
         // Show notification for messages outside the active conversation

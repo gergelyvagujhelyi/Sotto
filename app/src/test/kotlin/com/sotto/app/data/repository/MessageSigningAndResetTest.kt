@@ -518,6 +518,7 @@ class MessageSigningAndResetTest {
         coVerify { messageDao.setMediaState("f4", "received") }
         coVerify(exactly = 0) { messageDao.setMediaState("other", any()) }
         coVerify(exactly = 0) { messageDao.insert(any()) }
+        coVerify(exactly = 0) { messageDao.insertReceived(any(), any()) }
     }
 
     // ── The pending queue ───────────────────────────────────────────────────
@@ -671,6 +672,7 @@ class MessageSigningAndResetTest {
         coVerify { messageDao.wipeReceivedUnsent("conv", "m1") }
         coVerify { messageDao.setQuotesOf("conv", "m1", com.sotto.app.domain.model.UnsendPayload.UNSENT_QUOTE) }
         coVerify(exactly = 0) { messageDao.insert(any()) }
+        coVerify(exactly = 0) { messageDao.insertReceived(any(), any()) }
         coVerify { apiService.acknowledgeMessages(AckRequest(listOf("u1"))) }
     }
 
@@ -788,10 +790,13 @@ class MessageSigningAndResetTest {
         receivePhoto(approved = false)
         coVerify(exactly = 0) { mediaStore.save(any(), any()) }
         coVerify {
-            messageDao.insert(match<MessageEntity> {
-                it.id == "p1" && it.mediaKind == null && it.mediaKey == null &&
-                    it.plaintext.startsWith("📷 A photo was sent before you accepted") && it.plaintext.endsWith("Titta")
-            })
+            messageDao.insertReceived(
+                match<MessageEntity> {
+                    it.id == "p1" && it.mediaKind == null && it.mediaKey == null &&
+                        it.plaintext.startsWith("📷 A photo was sent before you accepted") && it.plaintext.endsWith("Titta")
+                },
+                any(),
+            )
         }
     }
 
@@ -799,14 +804,31 @@ class MessageSigningAndResetTest {
     fun `once accepted, a photo arrives as a photo`() = runTest {
         receivePhoto(approved = true)
         coVerify { mediaStore.save("p1", byteArrayOf(9, 9, 9)) }
-        coVerify { messageDao.insert(match<MessageEntity> { it.id == "p1" && it.mediaKind == "photo" && it.plaintext == "Titta" }) }
+        coVerify { messageDao.insertReceived(match<MessageEntity> { it.id == "p1" && it.mediaKind == "photo" && it.plaintext == "Titta" }, any()) }
     }
 
     @Test
     fun `a photo of an album keeps its album`() = runTest {
         val album = com.sotto.app.domain.model.MediaPayload.newAlbumId()
         receivePhoto(approved = true, album = album)
-        coVerify { messageDao.insert(match<MessageEntity> { it.id == "p1" && it.albumId == album }) }
+        coVerify { messageDao.insertReceived(match<MessageEntity> { it.id == "p1" && it.albumId == album }, any()) }
+    }
+
+    @Test
+    fun `a received message is counted as unread in the step that stores it`() = runTest {
+        receivePhoto(approved = true)
+        coVerify { messageDao.insertReceived(match<MessageEntity> { it.id == "p1" }, countUnread = true) }
+        // The chat list's line is written after; the count isn't raised a second time.
+        coVerify { conversationDao.updatePreview("conv", any(), any(), 0) }
+        coVerify(exactly = 0) { conversationDao.updatePreview("conv", any(), any(), 1) }
+    }
+
+    @Test
+    fun `a message for the open chat is stored without being counted`() = runTest {
+        repo.setActiveConversation("conv")
+        receivePhoto(approved = true)
+        coVerify { messageDao.insertReceived(match<MessageEntity> { it.id == "p1" }, countUnread = false) }
+        coVerify(exactly = 0) { conversationDao.updatePreview("conv", any(), any(), 1) }
     }
 
     @Test

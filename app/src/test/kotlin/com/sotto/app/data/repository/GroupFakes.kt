@@ -48,6 +48,9 @@ class FakeGroupDao : GroupDao {
         groups[id]?.let { groups[id] = it.copy(lastMessagePreview = preview, lastMessageTimestamp = timestamp, unreadCount = it.unreadCount + unreadDelta) }
     }
     override suspend fun clearUnread(id: String) { groups[id]?.let { groups[id] = it.copy(unreadCount = 0) } }
+    /** As MessageDao.raiseGroupUnread, which [FakeMessageDao] passes on to here. */
+    fun raiseUnread(id: String) { groups[id]?.let { groups[id] = it.copy(unreadCount = it.unreadCount + 1) } }
+
     /** As MessageDao.lowerGroupUnread, which [FakeMessageDao] passes on to here. */
     fun lowerUnread(id: String, by: Int) {
         groups[id]?.let { groups[id] = it.copy(unreadCount = maxOf(it.unreadCount - by, 0)) }
@@ -214,7 +217,10 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
     // The DAO runs both statements for an id, which is a chat's or a group's: for a group this one finds nothing.
     override suspend fun lowerChatUnread(conversationId: String, by: Int) {}
     override suspend fun lowerGroupUnread(id: String, by: Int) { groups?.lowerUnread(id, by) }
+    override suspend fun raiseChatUnread(conversationId: String) {}
+    override suspend fun raiseGroupUnread(id: String) { groups?.raiseUnread(id) }
     // The interface's own steps, not the delegate's.
+    override suspend fun insertReceived(message: MessageEntity, countUnread: Boolean) = super.insertReceived(message, countUnread)
     override suspend fun wipeReceivedUnsent(chatId: String, messageId: String) = super.wipeReceivedUnsent(chatId, messageId)
     override suspend fun sweepExpired(now: Long) = super.sweepExpired(now)
     override suspend fun sweepOlderThan(beforeTimestamp: Long) = super.sweepOlderThan(beforeTimestamp)

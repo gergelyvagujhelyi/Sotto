@@ -1394,11 +1394,12 @@ class GroupRepositoryImpl @Inject constructor(
             groupMessageId = packet.id,
             relayId = inbound.relayId,
         )
-        messageDao.insert(entity)
-        val senderName = nameOf(group.id, packet.sender)
+        // Counted as unread in the step that stores it, unless the group is open (MessageDao.insertReceived).
         val active = activeGroupId == group.id
+        messageDao.insertReceived(entity, countUnread = !active)
+        val senderName = nameOf(group.id, packet.sender)
         val shown = shownText(entity)
-        groupDao.updatePreview(group.id, withSender(shown, senderName), inbound.timestamp, if (active) 0 else 1)
+        groupDao.updatePreview(group.id, withSender(shown, senderName), inbound.timestamp, 0)
         if (!active) env.notifyMessage(group, packet.sender, senderName, shown, isReaction = false, names = memberNames(group.id))
     }
 
@@ -1598,7 +1599,7 @@ class GroupRepositoryImpl @Inject constructor(
     /** Drops what belongs to messages that are gone, and held packets nobody came for. */
     suspend fun prune() {
         groupDao.clearPreviewsWithoutMessage()
-        // No group counts more unread than there are messages for it (ConversationDao.capAllUnreadToUnseen).
+        // No group counts more unread than there are messages for it.
         groupDao.capAllUnreadToUnseen()
         groupDao.pruneOrphanCopies()
         groupDao.pruneOrphanReactions()
