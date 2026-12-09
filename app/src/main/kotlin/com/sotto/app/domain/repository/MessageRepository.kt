@@ -39,6 +39,11 @@ interface MessageRepository {
      * Nothing is stored or shown on this side.
      */
     suspend fun sendProfile(recipientId: String, name: String)
+    /**
+     * Tell [recipientId] that our call [callId] never rang on their phone (#126), end-to-end
+     * encrypted like a message: their phone records it as a missed call. Nothing is stored here.
+     */
+    suspend fun sendMissedCallNotice(recipientId: String, callId: String)
     suspend fun markDelivered(messageId: String)
     suspend fun markSeen(messageId: String)
     suspend fun retryFailed(messageId: String)

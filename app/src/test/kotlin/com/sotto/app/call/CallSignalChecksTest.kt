@@ -16,13 +16,22 @@ import com.sotto.app.data.remote.dto.CallSignalDto
 import com.sotto.app.domain.model.CallDirection
 import com.sotto.app.domain.model.CallStatus
 import com.sotto.app.domain.repository.CryptoEngine
+import com.sotto.app.data.local.dao.ConversationDao
+import com.sotto.app.data.local.dao.MessageDao
+import com.sotto.app.data.local.entity.MessageEntity
+import com.sotto.app.domain.model.MessageState
+import com.sotto.app.domain.repository.MessageRepository
+import com.sotto.app.notification.ChatNotificationManager
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import io.mockk.verify
 import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -40,6 +49,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -48,7 +58,8 @@ import java.util.concurrent.TimeUnit
  * How the call manager checks an incoming call's signals: their signatures away from the main
  * thread (#123), a call's signals applied in the order they came all the same, and an offer
  * from a phone whose clock is as far off as the relay allows ringing (#124), with Diagnostics
- * saying why one that doesn't ring didn't.
+ * saying why one that doesn't ring didn't. And a call that never rang on the other phone: the
+ * caller tells it, and the phone told puts it in its call history once (#126).
  *
  * The real call manager, with a main thread of its own (a single thread, as on the phone) and
  * stand-ins for the rest. The caller is a contact; its signatures are plain text, and the
@@ -72,6 +83,15 @@ class CallSignalChecksTest {
     private val strangerLookup = kotlinx.coroutines.CompletableDeferred<com.sotto.app.crypto.KeyCheck>()
     private val strangerAsked = CountDownLatch(1)
     private var manager: CallManager? = null
+    /** Where the notice of a call that didn't ring goes. */
+    private val messages = mockk<MessageRepository>(relaxed = true)
+    /** The chats' messages as the database holds them, by id: what the call history has. */
+    private val history = ConcurrentHashMap<String, MessageEntity>()
+    private val messageDao = mockk<MessageDao>(relaxed = true) {
+        coEvery { getById(any()) } answers { history[firstArg()] }
+        coEvery { insert(any()) } answers { firstArg<MessageEntity>().let { history[it.id] = it } }
+    }
+    private val notifications = mockk<ChatNotificationManager>(relaxed = true)
 
     @Before
     fun setUp() {
@@ -143,9 +163,13 @@ class CallSignalChecksTest {
             pqcProvider = pqcSignatures,
             webSocketClient = socket,
             contactDao = contacts,
-            messageDao = mockk(relaxed = true),
-            conversationDao = mockk(relaxed = true),
-            notificationManager = mockk(relaxed = true),
+            messageDao = messageDao,
+            conversationDao = mockk<ConversationDao>(relaxed = true) {
+                coEvery { getByContactId(any()) } returns null
+                coEvery { getOrInsert(any()) } returns CHAT
+                coEvery { getByIdOnce(any()) } returns null
+            },
+            notificationManager = notifications,
             keyVerifier = mockk<com.sotto.app.crypto.ContactKeyVerifier>(relaxed = true) {
                 coEvery { check(any()) } answers { keyLookup }
                 coEvery { check(STRANGER) } coAnswers {
@@ -160,6 +184,7 @@ class CallSignalChecksTest {
             ringer = ringer,
             inPersonVerifier = mockk(relaxed = true),
             deliveryLog = deliveryLog,
+            messages = javax.inject.Provider { messages },
         ) }.also { manager = it }
     }
 
@@ -369,6 +394,114 @@ class CallSignalChecksTest {
         verify(exactly = 0) { deliveryLog.callNotRung(any(), any(), any()) }
     }
 
+    // --- A call that never rang on the other phone (#126)
+
+    /** Our call [OUR_CALL] to [CALLER], its offer out, as the call screen starts it. */
+    private fun CallManager.calling() = runBlocking(mainThread) { offerSentForTest(OUR_CALL, CALLER, "Astrid") }
+
+    /** The user hangs up, on the main thread as the call screen does. */
+    private fun CallManager.hangUp() = runBlocking(mainThread) { hangup() }
+
+    /** Waits until the call is in its chat's history: what is decided as it ends has been, by then. */
+    private fun awaitRecorded(callId: String): MessageEntity? = runBlocking {
+        withTimeoutOrNull(WAIT_MS) {
+            while (history["call-$callId"] == null) kotlinx.coroutines.delay(5)
+            history["call-$callId"]
+        }
+    }
+
+    @Test
+    fun `a call of ours that nothing came back for tells the other phone it was missed`() {
+        val made = callManager()
+        made.calling()
+        made.hangUp()
+        coVerify(timeout = WAIT_MS) { messages.sendMissedCallNotice(CALLER, OUR_CALL) }
+    }
+
+    @Test
+    fun `a call of ours that rang on the other phone tells it nothing`() {
+        val made = callManager()
+        made.calling()
+        made.handleIncomingSignal(signal("call_ringing", callId = OUR_CALL))
+        assertNotNull("The other phone should ring", made.awaitCall(CallStatus.RINGING))
+        made.hangUp()
+        assertNotNull(awaitRecorded(OUR_CALL))
+        coVerify(exactly = 0) { messages.sendMissedCallNotice(any(), any()) }
+    }
+
+    @Test
+    fun `a call of ours the other phone was busy for tells it nothing`() {
+        val made = callManager()
+        made.calling()
+        made.handleIncomingSignal(signal("call_busy", callId = OUR_CALL))
+        assertEquals(MessageState.CALL_OUTGOING_MISSED.name, awaitRecorded(OUR_CALL)?.state)
+        coVerify(exactly = 0) { messages.sendMissedCallNotice(any(), any()) }
+    }
+
+    @Test
+    fun `a call told of goes in the history as missed, at the time it started, with a notification`() {
+        val made = callManager()
+        val started = System.currentTimeMillis() - 90_000
+        val callId = "$UUID.$started"
+        runBlocking { made.recordMissedCallNotice(CALLER, callId, sentAt = started + 61_000) }
+        val row = history["call-$callId"]
+        assertEquals(MessageState.CALL_MISSED.name, row?.state)
+        assertEquals(started, row?.timestamp)
+        assertEquals(CALLER, row?.senderId)
+        coVerify { notifications.showMissedCallNotification(CALLER, "Astrid", CHAT) }
+    }
+
+    @Test
+    fun `a call told of twice is in the history once`() {
+        val made = callManager()
+        val callId = "$UUID.${System.currentTimeMillis()}"
+        runBlocking {
+            listOf(
+                async(Dispatchers.Default) { made.recordMissedCallNotice(CALLER, callId, System.currentTimeMillis()) },
+                async(Dispatchers.Default) { made.recordMissedCallNotice(CALLER, callId, System.currentTimeMillis()) },
+            ).awaitAll()
+        }
+        coVerify(exactly = 1) { messageDao.insert(match { it.id == "call-$callId" }) }
+        coVerify(exactly = 1) { notifications.showMissedCallNotification(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a call told of that is in the history already adds nothing`() {
+        val made = callManager()
+        val callId = "$UUID.${System.currentTimeMillis()}"
+        // It rang here, and was answered.
+        history["call-$callId"] = MessageEntity(
+            id = "call-$callId", conversationId = CHAT, senderId = CALLER, recipientId = "me",
+            encryptedBody = ByteArray(0), nonce = ByteArray(0), plaintext = "42",
+            state = MessageState.CALL_INCOMING.name, timestamp = 1L, expiresAt = null, isOutgoing = false,
+        )
+        runBlocking { made.recordMissedCallNotice(CALLER, callId, System.currentTimeMillis()) }
+        assertEquals(MessageState.CALL_INCOMING.name, history["call-$callId"]?.state)
+        coVerify(exactly = 0) { messageDao.insert(any()) }
+        coVerify(exactly = 0) { notifications.showMissedCallNotification(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a call told of while it rings here is left to the call`() {
+        val made = callManager()
+        val callId = "$UUID.${System.currentTimeMillis()}"
+        made.handleIncomingSignal(signal("call_offer", callId = callId))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+        runBlocking { made.recordMissedCallNotice(CALLER, callId, System.currentTimeMillis()) }
+        assertNull(history["call-$callId"])
+        coVerify(exactly = 0) { notifications.showMissedCallNotification(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a call told of has the time in its id, unless that time can't be the call's`() {
+        val sentAt = 1_765_300_000_000L
+        assertEquals(sentAt - 70_000, missedCallTime("$UUID.${sentAt - 70_000}", sentAt))
+        // The caller's clock ahead of the relay's.
+        assertEquals(sentAt, missedCallTime("$UUID.${sentAt + 60_000}", sentAt))
+        assertEquals(sentAt, missedCallTime("$UUID.${sentAt - MISSED_CALL_NOTICE_WINDOW_MS - 1}", sentAt))
+        assertEquals(sentAt, missedCallTime("call-1", sentAt))
+    }
+
     private companion object {
         const val CALLER = "caller"
         const val OTHER_CALLER = "other-caller"
@@ -379,5 +512,8 @@ class CallSignalChecksTest {
         const val REDIAL = "call-2"
         const val UUID = "3f2b5c1e-1111-4222-8333-944455556666"
         const val WAIT_MS = 10_000L
+        /** A call of ours. */
+        const val OUR_CALL = "$UUID.1765300000000"
+        const val CHAT = "chat"
     }
 }

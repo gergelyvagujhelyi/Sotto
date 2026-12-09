@@ -23,6 +23,7 @@ import com.sotto.app.domain.model.MediaPayload
 import com.sotto.app.domain.model.Message
 import com.sotto.app.domain.model.MessageMedia
 import com.sotto.app.domain.model.MessageState
+import com.sotto.app.domain.model.MissedCallPayload
 import com.sotto.app.domain.model.ProfilePayload
 import com.sotto.app.domain.model.ReactionPayload
 import com.sotto.app.domain.model.ReplyPayload
@@ -86,6 +87,8 @@ class MessageRepositoryImpl @Inject constructor(
     private val backgroundOffers: com.sotto.app.connection.BackgroundOfferStore,
     /** Settings > Diagnostics notes a message that took long to reach the relay. */
     private val deliveryLog: com.sotto.app.connection.DeliveryLog,
+    /** A call that never rang here, told of by its caller (MissedCallPayload), goes in the call history. */
+    private val calls: javax.inject.Provider<com.sotto.app.call.CallManager>,
 ) : MessageRepository, GroupTransport {
 
     override val fileProgress: kotlinx.coroutines.flow.StateFlow<Map<String, Float>> get() = fileDrop.progress
@@ -904,6 +907,16 @@ class MessageRepositoryImpl @Inject constructor(
         }
 
     /**
+     * Sent like a profile: a [MissedCallPayload] in an ordinary envelope, stored as no message.
+     * One try, as the call ends; its fixed id keeps a repeat to one copy on the relay. Not
+     * cancellable once started: the ratchet has advanced by then.
+     */
+    override suspend fun sendMissedCallNotice(recipientId: String, callId: String) =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            sendUnstored(recipientId, MissedCallPayload.encode(callId), "missed:$callId")
+        }
+
+    /**
      * Shown at once, then sent like a profile: a [ReactionPayload] in an ordinary envelope,
      * stored as no message on either side. If it can't be sent, the reaction goes back to
      * what it was (unless the user changed it again meanwhile). Not cancellable once
@@ -1568,6 +1581,18 @@ class MessageRepositoryImpl @Inject constructor(
                 if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.e("MessageRepo", "Group packet failed: ${e.message}", e)
             }
             if (contactDao.getByUserId(dto.senderId) != null) recordSessionPqcStatus(dto.senderId)
+            receivedIds.add(dto.messageId)
+            return
+        }
+
+        // A call of theirs that never rang here: it goes in the call history as missed. Not from
+        // someone who isn't a contact yet (a stranger's missed call leaves no trace, as when it
+        // rings): they don't become one through it.
+        if (MissedCallPayload.isMissedCall(plaintextStr)) {
+            if (newSenderKeys == null) {
+                recordSessionPqcStatus(dto.senderId)
+                MissedCallPayload.decode(plaintextStr)?.let { calls.get().recordMissedCallNotice(dto.senderId, it, dto.timestamp) }
+            }
             receivedIds.add(dto.messageId)
             return
         }
