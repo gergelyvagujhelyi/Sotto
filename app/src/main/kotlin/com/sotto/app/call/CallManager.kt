@@ -46,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -572,7 +573,7 @@ class CallManager @Inject constructor(
                         }
                         logDebug("ML-DSA signature verified for ${signal.signalType} from ${signal.senderId.take(8)}")
                     } catch (e: Exception) {
-                        if (e is CancellationException) throw e
+                        ensureActive() // This handling was cancelled: no note. (A timeout inside it is an ERROR.)
                         logWarn("ML-DSA verification error for ${signal.senderId.take(8)}: ${e.message}")
                         notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
                         return@launch
@@ -598,7 +599,7 @@ class CallManager @Inject constructor(
                 }
                 verifiedContact = contact
             } catch (e: Exception) {
-                if (e is CancellationException) throw e
+                ensureActive() // This handling was cancelled: no note. (A timeout inside it is an ERROR.)
                 logError("Failed to verify signal: ${signal.signalType}", e)
                 notRung(com.sotto.app.connection.CallNotRung.ERROR)
                 return@launch
