@@ -323,10 +323,12 @@ class CallManager @Inject constructor(
     /** One such lookup at a time per sender (see handleIncomingSignal). */
     private val mlDsaLookupLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
     /**
-     * Per call ("sender|callId"), the turn of its last signal to come: done once that signal is
-     * applied, or dropped, and the ones before it are done. The next signal of the call waits
-     * for it, so the call's signals are applied in the order they came although their
-     * signatures are checked side by side, away from the main thread (handleIncomingSignal).
+     * Per sender, the turn of their last signal to come: done once that signal is applied, or
+     * dropped, and the ones before it are done. The sender's next signal waits for it, so their
+     * signals are applied in the order they came although the signatures are checked side by
+     * side, away from the main thread (handleIncomingSignal). Per sender, not per call: a
+     * hangup and the call right after it (a redial) must keep their order too, or the redial
+     * finds the first call still ringing and gets "busy".
      */
     private val signalTurns = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
     /** Guards [endCall] against concurrent invocation — only the first caller proceeds. */
@@ -427,9 +429,9 @@ class CallManager @Inject constructor(
 
     fun handleIncomingSignal(signal: CallSignalDto) {
         logDebug("Incoming signal: ${signal.signalType}")
-        // A call's signals are checked side by side, but applied in the order they came: each
-        // waits for the one before it of the same call ([signalTurns]).
-        val turnKey = "${signal.senderId}|${signal.callId}"
+        // A sender's signals are checked side by side, but applied in the order they came: each
+        // waits for the one before it from the same sender ([signalTurns]).
+        val turnKey = signal.senderId
         val turn = CompletableDeferred<Unit>()
         val previousTurn = signalTurns.put(turnKey, turn)
         turn.invokeOnCompletion { signalTurns.remove(turnKey, turn) }
@@ -483,10 +485,12 @@ class CallManager @Inject constructor(
                 val sig = Base64.decode(signal.signature, Base64.NO_WRAP)
                 // The checks take tens of milliseconds: not on the main thread (#123).
                 var valid = withContext(Dispatchers.Default) { cryptoEngine.verify(sigPayload, sig, contact.publicSigningKey) }
+                var newKeysUnavailable = false
                 if (!valid && !needsPersist) {
                     // Known contact: the peer may have rotated keys. Accept the new
                     // keys only if they are endorsed by the ones we trust.
                     val check = keyVerifier.check(signal.senderId)
+                    newKeysUnavailable = check is com.sotto.app.crypto.KeyCheck.Unavailable
                     if (check is com.sotto.app.crypto.KeyCheck.Known && check.rotated) {
                         contact = check.contact
                         val rotated = contact
@@ -495,7 +499,10 @@ class CallManager @Inject constructor(
                 }
                 if (!valid) {
                     logWarn("Call signal signature verification failed for ${signal.senderId.take(8)}")
-                    notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
+                    notRung(
+                        if (newKeysUnavailable) com.sotto.app.connection.CallNotRung.NO_KEYS
+                        else com.sotto.app.connection.CallNotRung.SIGNATURE,
+                    )
                     return@launch
                 }
                 // ML-DSA-65 post-quantum signature verification: REQUIRED, as for messages
@@ -529,7 +536,7 @@ class CallManager @Inject constructor(
                 }
                 if (contact.pqcSigningKey.isEmpty() || signal.pqcSignature.isEmpty()) {
                     logWarn("Rejecting call signal from ${signal.senderId.take(8)} without ML-DSA")
-                    // No ML-DSA key for the caller: it couldn't be looked up.
+                    // No ML-DSA key for the caller: not on the phone, and not found (or not asked for again yet).
                     notRung(
                         if (contact.pqcSigningKey.isEmpty()) com.sotto.app.connection.CallNotRung.NO_KEYS
                         else com.sotto.app.connection.CallNotRung.SIGNATURE,
@@ -580,7 +587,7 @@ class CallManager @Inject constructor(
                 return@launch
             }
 
-            // Applied in the order the call's signals came: an offer's ICE candidates and hangup
+            // Applied in the order the sender's signals came: an offer's ICE candidates and hangup
             // are checked alongside it and may be done first.
             previousTurn?.join()
 
@@ -804,7 +811,7 @@ class CallManager @Inject constructor(
                 }
             }
         }.invokeOnCompletion {
-            // Dropped, or ended early: the call's next signal may go once the ones before it have.
+            // Dropped, or ended early: the sender's next signal may go once the ones before it have.
             if (previousTurn == null) turn.complete(Unit) else previousTurn.invokeOnCompletion { turn.complete(Unit) }
         }
     }

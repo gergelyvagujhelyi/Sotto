@@ -43,7 +43,7 @@ enum class CallNotRung {
     CLOCK,
     /** Unsigned, or a signature that didn't check out (or wasn't there). */
     SIGNATURE,
-    /** The caller's keys (or the ML-DSA one) weren't on the phone and couldn't be looked up. */
+    /** The keys to check it with (all, the caller's new ones, or the ML-DSA one) weren't on the phone and couldn't be found. */
     NO_KEYS,
     /** Checking it failed some other way. */
     ERROR,

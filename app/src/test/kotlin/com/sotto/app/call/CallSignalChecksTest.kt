@@ -66,6 +66,8 @@ class CallSignalChecksTest {
     private var ed25519: (String) -> Boolean = { true }
     /** The caller's ML-DSA key as stored on the phone (empty: a contact stored without it). */
     private var storedMlDsaKey = byteArrayOf(3)
+    /** What the relay's key lookup says (a stand-in: it is asked only when a check fails or a key is missing). */
+    private var keyLookup: com.sotto.app.crypto.KeyCheck = com.sotto.app.crypto.KeyCheck.Mismatch("the stand-in's")
     private var manager: CallManager? = null
 
     @Before
@@ -101,6 +103,7 @@ class CallSignalChecksTest {
     private fun callManager(): CallManager {
         val context = mockk<Context>(relaxed = true) {
             every { getSystemService(Context.AUDIO_SERVICE) } returns mockk<AudioManager>(relaxed = true)
+            every { getSystemService(Context.WIFI_SERVICE) } returns mockk<android.net.wifi.WifiManager>(relaxed = true)
         }
         val caller = ContactEntity(
             userId = CALLER,
@@ -137,7 +140,7 @@ class CallSignalChecksTest {
             conversationDao = mockk(relaxed = true),
             notificationManager = mockk(relaxed = true),
             keyVerifier = mockk<com.sotto.app.crypto.ContactKeyVerifier>(relaxed = true) {
-                coEvery { check(any()) } returns com.sotto.app.crypto.KeyCheck.Unavailable
+                coEvery { check(any()) } answers { keyLookup }
             },
             callNotifier = mockk(relaxed = true),
             blockedUserDao = mockk(relaxed = true),
@@ -199,6 +202,32 @@ class CallSignalChecksTest {
     }
 
     @Test
+    fun `a redial whose checks are done before the hangup's still comes after the hangup`() {
+        val redialChecked = CountDownLatch(1)
+        ed25519 = { signature ->
+            when (signature) {
+                "redial" -> redialChecked.countDown()
+                "call_hangup" -> {
+                    // The hangup's check is done only after the redial's, and a moment more.
+                    redialChecked.await(WAIT_MS, TimeUnit.MILLISECONDS)
+                    Thread.sleep(200)
+                }
+            }
+            true
+        }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        made.handleIncomingSignal(signal("call_hangup"))
+        made.handleIncomingSignal(signal("call_offer", callId = REDIAL, signature = "redial"))
+        // In the order they came: the first call ended, then the redial rang. The other way round
+        // the redial would find the first call ringing and get "busy".
+        val ringing = runBlocking {
+            withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.callId == REDIAL && it.status == CallStatus.RINGING } }
+        }
+        assertNotNull("The redial should ring; the call is ${made.callState.value}", ringing)
+    }
+
+    @Test
     fun `an offer from a phone whose clock is 9 minutes behind rings`() {
         // The relay lets each phone's clock be 5 minutes off: two phones can be 10 apart.
         val made = callManager()
@@ -245,6 +274,17 @@ class CallSignalChecksTest {
     @Test
     fun `an offer from a contact whose ML-DSA key can't be looked up is said to lack keys`() {
         storedMlDsaKey = byteArrayOf()
+        keyLookup = com.sotto.app.crypto.KeyCheck.Unavailable
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        verify(timeout = WAIT_MS) { deliveryLog.callNotRung(CallNotRung.NO_KEYS, any(), any()) }
+        assertNull(made.callState.value)
+    }
+
+    @Test
+    fun `an offer whose signature fails while the caller's new keys can't be looked up is said to lack keys`() {
+        ed25519 = { false }
+        keyLookup = com.sotto.app.crypto.KeyCheck.Unavailable
         val made = callManager()
         made.handleIncomingSignal(signal("call_offer"))
         verify(timeout = WAIT_MS) { deliveryLog.callNotRung(CallNotRung.NO_KEYS, any(), any()) }
@@ -266,6 +306,7 @@ class CallSignalChecksTest {
         const val CALLER = "caller"
         /** Without a time at its end, so never too old to ring for. */
         const val CALL = "call-1"
+        const val REDIAL = "call-2"
         const val UUID = "3f2b5c1e-1111-4222-8333-944455556666"
         const val WAIT_MS = 10_000L
     }

@@ -153,6 +153,7 @@ class DeliveryLinesTest {
     fun `durations read in the unit that suits them`() {
         assertEquals(UiText.res(R.string.diag_seconds, 119), durationText(119_999))
         assertEquals(UiText.res(R.string.diag_minutes, 2), durationText(120_000))
+        assertEquals(UiText.res(R.string.diag_hours, Int.MAX_VALUE), durationText(Long.MAX_VALUE))
         assertEquals(UiText.res(R.string.diag_minutes, 119), durationText(119 * 60_000L + 59_000))
         assertEquals(UiText.res(R.string.diag_hours, 2), durationText(120 * 60_000L))
         assertEquals(UiText.res(R.string.diag_seconds, 0), durationText(-5))

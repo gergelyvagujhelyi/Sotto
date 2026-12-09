@@ -57,7 +57,7 @@ fun durationText(ms: Long): UiText {
     return when {
         seconds < 120 -> UiText.res(com.sotto.app.R.string.diag_seconds, seconds.toInt())
         minutes < 120 -> UiText.res(com.sotto.app.R.string.diag_minutes, minutes.toInt())
-        else -> UiText.res(com.sotto.app.R.string.diag_hours, (minutes / 60).toInt())
+        else -> UiText.res(com.sotto.app.R.string.diag_hours, (minutes / 60).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
     }
 }
 
