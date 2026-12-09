@@ -64,9 +64,12 @@ class ReceiptManager @Inject constructor(
      * Read receipts are about to be turned on: drop every receipt still owed, so that none goes
      * out for a message read while they were off. Reading with receipts off owes nothing and drops
      * what was owed, but the update to database 22 can't see the setting: it marks messages that
-     * 0.7.52 no longer counted as owing a receipt, whatever the setting was then.
+     * 0.7.52 no longer counted as owing a receipt, whatever the setting was then. One statement,
+     * without [markMutex]: a read under way while receipts are still off sends nothing, and a send
+     * of one begun before they were turned off sends only what was owed while they were on. So
+     * nothing here waits for a slow send, and the setting is saved right after.
      */
-    suspend fun receiptsTurningOn() = markMutex.withLock { messageDao.dropOwedReceipts() }
+    suspend fun receiptsTurningOn() = messageDao.dropOwedReceipts()
 
     /**
      * The user is looking at [conversationId]: mark its messages seen and tell the sender. A
