@@ -1620,7 +1620,10 @@ class GroupRepositoryImpl @Inject constructor(
             // One group failing doesn't stop the next.
             lowered.forEach { id ->
                 try {
-                    unreadMessagesGone(id)
+                    // Only a group the user is in: an invitation's notification says who invited
+                    // them, which is no stored message, and rebuilt it would go before they answer.
+                    val group = groupDao.get(id)
+                    if (group != null && GroupStatus.fromWire(group.status) == GroupStatus.ACTIVE) unreadMessagesGone(id)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {
