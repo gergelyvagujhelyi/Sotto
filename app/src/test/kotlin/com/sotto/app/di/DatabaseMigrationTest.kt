@@ -260,11 +260,11 @@ class DatabaseMigrationTest {
             // A count higher than the messages there are for it: all of them stay unread.
             chat("c2", unread = 3)
             message("c2", "Hej", "DELIVERED", at = 40)
-            // A request: what was read owes no receipt.
+            // A request: its count covers its last message, as in any chat.
             chat("ny", unread = 1, approved = 0)
             message("ny", "Gammalt", "DELIVERED", at = 50)
             message("ny", "Nytt", "DELIVERED", at = 60)
-            // Someone blocked: what was read owes no receipt either.
+            // Someone blocked: nothing counted, so what is there was read.
             chat("blockerad", unread = 0)
             st.execute("INSERT INTO blocked_users (userId, displayName, blockedAt) VALUES ('bertil', 'Bertil', 1)")
             st.execute(

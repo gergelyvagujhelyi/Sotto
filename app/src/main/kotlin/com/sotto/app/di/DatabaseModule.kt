@@ -450,9 +450,10 @@ object DatabaseModule {
      * to arrive not marked seen, as many as its unread count (#113). From 22 a message is marked
      * seen when it is read, and the receipt it still owes is a column of its own. So the others not
      * marked seen, older than those last ones in their chat or group, were read (or came while
-     * the chat was open): they are marked seen, with their receipt owed, which 21 would have sent
-     * at the next read too (not in a request, nor from someone blocked, who get no receipt). The
-     * counts stay as they were.
+     * the chat was open): they are marked seen, owing no receipt. The update can't see whether read
+     * receipts are on, and none may go out for a message read while they were off; so receipts
+     * that 21 would have sent at the next read for messages read offline don't go out. The counts
+     * stay as they were.
      */
     internal val MIGRATION_21_22 = object : Migration(21, 22) {
         override fun migrate(db: SupportSQLiteDatabase) {
