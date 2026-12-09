@@ -63,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -425,8 +426,12 @@ private fun OnboardingPage(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                hero()
-                Spacer(Modifier.height(32.dp))
+                // On a phone on its side the picture pushed the step's field (the invite
+                // link) below the fold; the title says the same without it.
+                if (LocalConfiguration.current.screenHeightDp >= HERO_MIN_SCREEN_HEIGHT_DP) {
+                    hero()
+                    Spacer(Modifier.height(32.dp))
+                }
                 title()
                 if (subtitle != null) {
                     Spacer(Modifier.height(12.dp))
@@ -461,6 +466,9 @@ private fun OnboardingPage(
         Spacer(Modifier.height(8.dp))
     }
 }
+
+/** A screen shorter than this (dp) leaves out the steps' picture. */
+private const val HERO_MIN_SCREEN_HEIGHT_DP = 480
 
 @Composable
 private fun StepIndicator(step: Int, total: Int, modifier: Modifier = Modifier) {

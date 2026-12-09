@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -278,7 +279,6 @@ fun CallContent(
     /** Leave the screen now, once the call is over. */
     onClose: () -> Unit = {},
 ) = ForcedDarkTheme {
-    val status = callState?.status
     val name = callState?.peerDisplayName ?: stringResource(R.string.call_unknown_caller)
     val colors = MaterialTheme.colorScheme
 
@@ -290,92 +290,119 @@ fun CallContent(
             containerColor = Color.Transparent,
             snackbarHost = { AppSnackbarHost(snackbarHostState) },
         ) { padding ->
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
                     .padding(horizontal = 24.dp, vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    if (onMinimize != null) {
-                        IconButton(onClick = onMinimize, modifier = Modifier.align(Alignment.CenterStart)) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.call_back_to_app))
-                        }
-                    }
-                }
-                callState?.verify?.let { verify ->
-                    CallVerifyDialog(
-                        verify = verify,
-                        name = name,
-                        onStart = onVerify,
-                        onAnswer = onVerifyAnswer,
-                        onDismiss = onVerifyDismiss,
-                    )
-                }
-
-                // The controls below are measured before this weighted area, so they
-                // always get their full height. The caller's details shrink into what
-                // is left and scroll when even that is too little (landscape, split
-                // screen, large fonts).
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
+                // A phone on its side has too little height for the details above the
+                // controls (they were squeezed out): there the two go side by side.
+                val sideBySide = maxWidth > maxHeight && maxHeight < SIDE_BY_SIDE_BELOW
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    val compact = maxHeight < 360.dp
-                    val available = maxHeight
-                    val avatarGap = if (compact) 12.dp else 24.dp
-                    // The name, the time, the path and any warning are measured first, at the
-                    // phone's own font size; the avatar gets what's left, so it's the avatar
-                    // that shrinks on a shorter screen, not the space above the controls.
-                    // (A fixed allowance for them let the path pill reach the controls on an
-                    // S25 with a larger display or font size.)
-                    SubcomposeLayout(
-                        Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(vertical = 12.dp),
-                    ) { constraints ->
-                        val loose = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = Constraints.Infinity)
-                        val details = subcompose("details") {
-                            CallDetails(callState = callState, name = name, compact = compact, onVerify = onVerify)
-                        }.map { it.measure(loose) }
-                        val detailsHeight = details.sumOf { it.height }
-                        val room = available.roundToPx() - (24.dp + avatarGap + MIN_CONTROLS_GAP * 2).roundToPx() - detailsHeight
-                        val size = room.toDp().coerceIn(64.dp, 240.dp)
-                        val avatar = subcompose("avatar") {
-                            CallAvatar(
-                                name = name,
-                                seed = callState?.peerId ?: name,
-                                pulsing = status == CallStatus.RINGING || status == CallStatus.CONNECTING,
-                                size = size,
-                            )
-                        }.map { it.measure(loose) }
-                        val width = constraints.maxWidth
-                        val height = avatar.sumOf { it.height } + avatarGap.roundToPx() + detailsHeight
-                        layout(width, height) {
-                            var y = 0
-                            avatar.forEach { it.placeRelative((width - it.width) / 2, y); y += it.height }
-                            y += avatarGap.roundToPx()
-                            details.forEach { it.placeRelative((width - it.width) / 2, y); y += it.height }
+                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        if (onMinimize != null) {
+                            IconButton(onClick = onMinimize, modifier = Modifier.align(Alignment.CenterStart)) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.call_back_to_app))
+                            }
                         }
                     }
-                }
+                    callState?.verify?.let { verify ->
+                        CallVerifyDialog(
+                            verify = verify,
+                            name = name,
+                            onStart = onVerify,
+                            onAnswer = onVerifyAnswer,
+                            onDismiss = onVerifyDismiss,
+                        )
+                    }
 
-                CallControls(
-                    callState = callState,
-                    onAccept = onAccept,
-                    onDecline = onDecline,
-                    onHangup = onHangup,
-                    onToggleMute = onToggleMute,
-                    onToggleSpeaker = onToggleSpeaker,
-                    onSelectAudioRoute = onSelectAudioRoute,
-                    onToggleLouder = onToggleLouder,
-                    onClose = onClose,
+                    val controls = @Composable {
+                        CallControls(
+                            callState = callState,
+                            onAccept = onAccept,
+                            onDecline = onDecline,
+                            onHangup = onHangup,
+                            onToggleMute = onToggleMute,
+                            onToggleSpeaker = onToggleSpeaker,
+                            onSelectAudioRoute = onSelectAudioRoute,
+                            onToggleLouder = onToggleLouder,
+                            onClose = onClose,
+                        )
+                    }
+                    if (sideBySide) {
+                        Row(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CallInfo(callState, name, onVerify, Modifier.weight(1f).fillMaxHeight())
+                            Spacer(Modifier.width(24.dp))
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { controls() }
+                        }
+                    } else {
+                        CallInfo(callState, name, onVerify, Modifier.weight(1f).fillMaxWidth())
+                        controls()
+                        Spacer(Modifier.height(16.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Shorter than this and wider than tall, the details sit beside the controls instead of above them. */
+private val SIDE_BY_SIDE_BELOW = 480.dp
+
+/** The avatar with the caller's details under it; the avatar shrinks to fit, and the rest scrolls. */
+@Composable
+private fun CallInfo(callState: CallState?, name: String, onVerify: () -> Unit, modifier: Modifier) {
+    val status = callState?.status
+    // The controls are measured before this weighted area, so they always get their full
+    // height. The caller's details shrink into what is left and scroll when even that is
+    // too little (split screen, large fonts).
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        val compact = maxHeight < 360.dp
+        val available = maxHeight
+        val avatarGap = if (compact) 12.dp else 24.dp
+        // The name, the time, the path and any warning are measured first, at the
+        // phone's own font size; the avatar gets what's left, so it's the avatar
+        // that shrinks on a shorter screen, not the space above the controls.
+        // (A fixed allowance for them let the path pill reach the controls on an
+        // S25 with a larger display or font size.)
+        SubcomposeLayout(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 12.dp),
+        ) { constraints ->
+            val loose = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = Constraints.Infinity)
+            val details = subcompose("details") {
+                CallDetails(callState = callState, name = name, compact = compact, onVerify = onVerify)
+            }.map { it.measure(loose) }
+            val detailsHeight = details.sumOf { it.height }
+            val room = available.roundToPx() - (24.dp + avatarGap + MIN_CONTROLS_GAP * 2).roundToPx() - detailsHeight
+            val size = room.toDp().coerceIn(64.dp, 240.dp)
+            val avatar = subcompose("avatar") {
+                CallAvatar(
+                    name = name,
+                    seed = callState?.peerId ?: name,
+                    pulsing = status == CallStatus.RINGING || status == CallStatus.CONNECTING,
+                    size = size,
                 )
-                Spacer(Modifier.height(16.dp))
+            }.map { it.measure(loose) }
+            val width = constraints.maxWidth
+            val height = avatar.sumOf { it.height } + avatarGap.roundToPx() + detailsHeight
+            layout(width, height) {
+                var y = 0
+                avatar.forEach { it.placeRelative((width - it.width) / 2, y); y += it.height }
+                y += avatarGap.roundToPx()
+                details.forEach { it.placeRelative((width - it.width) / 2, y); y += it.height }
             }
         }
     }
