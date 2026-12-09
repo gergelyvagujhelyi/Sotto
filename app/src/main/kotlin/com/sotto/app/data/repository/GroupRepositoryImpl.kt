@@ -1617,16 +1617,17 @@ class GroupRepositoryImpl @Inject constructor(
             } catch (_: Exception) {
                 emptyList()
             }
-            // One group failing doesn't stop the next.
+            // One group failing doesn't stop the next (a job's own cancellation can't reach in here).
             lowered.forEach { id ->
-                try {
-                    // Only a group the user is in: an invitation's notification says who invited
-                    // them, which is no stored message, and rebuilt it would go before they answer.
-                    val group = groupDao.get(id)
-                    if (group != null && GroupStatus.fromWire(group.status) == GroupStatus.ACTIVE) unreadMessagesGone(id)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (_: Exception) {
+                runCatching {
+                    val status = GroupStatus.fromWire(groupDao.get(id)?.status ?: return@runCatching)
+                    // Not an invitation's: it says who invited the user, which is no stored message,
+                    // and rebuilt it would go before they answer.
+                    if (status == GroupStatus.INVITED || status == GroupStatus.JOINING) return@runCatching
+                    // Only posted again with the right number, never taken down: with nothing unread
+                    // left, what shows is no counted message (a reaction), and it stays.
+                    if (messageDao.getUnseenGroupTexts(id, 1).isEmpty()) return@runCatching
+                    unreadMessagesGone(id)
                 }
             }
         }

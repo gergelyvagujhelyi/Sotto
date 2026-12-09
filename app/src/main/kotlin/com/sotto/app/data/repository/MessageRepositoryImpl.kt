@@ -161,18 +161,22 @@ class MessageRepositoryImpl @Inject constructor(
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
             val lowered = tryOrNull { conversationDao.lowerCountsLeftTooHigh() } ?: return@withContext
-            lowered.forEach { id -> tryOrNull { countLowered(id) } }
+            // One chat failing doesn't stop the next (a job's own cancellation can't reach in here).
+            lowered.forEach { id -> runCatching { countLowered(id) } }
         }
     }
 
     /**
-     * The count of the chat [id] was found too high and lowered: its notification is brought up to
-     * date. Not a request's: it says "Wants to connect", which is no stored message, and rebuilt
+     * The count of the chat [id] was found too high and lowered: its notification gives the right
+     * number. Not a request's: it says "Wants to connect", which is no stored message, and rebuilt
      * it would go before the request is answered (a request from before 0.7.49 counted that line).
      */
     private suspend fun countLowered(id: String) {
         val chat = conversationDao.getByIdOnce(id) ?: return
         if (!chat.isApproved) return
+        // Only posted again with the right number, never taken down: with nothing unread left,
+        // what shows is no counted message (a reaction, which isn't stored), and it stays.
+        if (messageDao.getUnseenIncomingTexts(id, 1).isEmpty()) return
         unreadMessagesGone(id)
     }
 

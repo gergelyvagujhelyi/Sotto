@@ -282,11 +282,35 @@ class ExpiredUnreadTest {
     @Test
     fun `every sweep puts right a chat's count that is higher than the messages there are for it, and its notification`() = runTest {
         coEvery { conversationDao.lowerCountsLeftTooHigh() } returns listOf("conv")
+        coEvery { messageDao.getUnseenIncomingTexts("conv", any()) } returns listOf(com.sotto.app.data.local.dao.UnseenText("Ny", 2_000L))
 
         repo.deleteExpiredMessages()
 
         coVerify { conversationDao.lowerCountsLeftTooHigh() }
         // It gave the old number: it lists what is unread now, and goes when nothing is.
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+    }
+
+    @Test
+    fun `a corrected count with nothing unread left takes no notification down`() = runTest {
+        // What shows then is no counted message: a reaction, which isn't stored, and stays.
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } returns listOf("conv")
+        coEvery { messageDao.getUnseenIncomingTexts("conv", any()) } returns emptyList()
+
+        repo.deleteExpiredMessages()
+
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { notifications.cancelNotification(any(), any()) }
+    }
+
+    @Test
+    fun `one chat that fails while its notification is brought up to date doesn't stop the next`() = runTest {
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } returns listOf("broken", "conv")
+        coEvery { conversationDao.getByIdOnce("broken") } throws kotlinx.coroutines.CancellationException("an inner scope")
+        coEvery { messageDao.getUnseenIncomingTexts("conv", any()) } returns listOf(com.sotto.app.data.local.dao.UnseenText("Ny", 2_000L))
+
+        repo.deleteExpiredMessages()
+
         coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
     }
 
@@ -327,6 +351,7 @@ class ExpiredUnreadTest {
     @Test
     fun `a job stopped once counts are lowered still brings their notifications up to date`() = runTest {
         // The lowered counts are right now: the next sweep wouldn't name these chats again.
+        coEvery { messageDao.getUnseenIncomingTexts("conv", any()) } returns listOf(com.sotto.app.data.local.dao.UnseenText("Ny", 2_000L))
         coEvery { conversationDao.getByIdOnce("conv") } coAnswers { yield(); conv }
         coEvery { contactDao.getByUserId("peer") } coAnswers { yield(); astrid }
         val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
