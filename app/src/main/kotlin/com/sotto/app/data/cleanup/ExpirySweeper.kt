@@ -44,7 +44,8 @@ class ExpirySweeper @Inject constructor(
 
     /**
      * Never returns. [onScreen]: Sotto is on screen (coming on screen sweeps). [screenOn]: changes
-     * each time the phone's screen comes on (it looks then whether a sweep is due).
+     * each time the phone's screen comes on or the phone is unlocked (it looks then whether a
+     * sweep is due).
      */
     suspend fun run(onScreen: Flow<Boolean>, screenOn: Flow<Int>) {
         while (true) {
