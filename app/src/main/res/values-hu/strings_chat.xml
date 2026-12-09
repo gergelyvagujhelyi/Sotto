@@ -53,6 +53,7 @@
     <string name="chat_account_deleted">Fiók törölve</string>
     <string name="chat_reestablishing">Az új kulcsok elfogadása…</string>
     <string name="chat_keys_rotated">Megváltoztak a kulcsai</string>
+    <string name="chat_keys_rotated_named">%1$s kulcsai megváltoztak</string>
     <string name="chat_keys_rotated_body">Koppints, hogy elfogadd az új kulcsokat, és folytasd a beszélgetést.</string>
     <string name="chat_blocked_title">Letiltottad ezt az ismerőst</string>
     <string name="chat_blocked_body">Az üzenetei és a hívásai nem jutnak el hozzád.</string>
@@ -61,6 +62,7 @@
     <string name="chat_composer_hint">Üzenet</string>
     <string name="chat_composer_blocked">Ismerős letiltva</string>
     <string name="chat_composer_peer_deleted">Törölte a fiókját</string>
+    <string name="chat_composer_peer_deleted_named">%1$s törölte a fiókját</string>
     <string name="chat_composer_keys_rotated">Koppints a fenti sávra a folytatáshoz</string>
     <string name="chat_send">Küldés</string>
     <string name="chat_encryption_notice">Az üzenetek és a hívások végponttól végpontig titkosítottak. Rajtatok kívül senki, még a szerver sem olvashatja vagy hallhatja őket.</string>
@@ -145,7 +147,9 @@
     <!-- Events in the chat -->
     <string name="chat_event_keys_rotated_local">Lecserélted a kulcsaidat</string>
     <string name="chat_event_keys_rotated_remote">Lecserélte a kulcsait</string>
+    <string name="chat_event_keys_rotated_remote_named">%1$s lecserélte a kulcsait</string>
     <string name="chat_event_account_deleted">Törölte a fiókját</string>
+    <string name="chat_event_account_deleted_named">%1$s törölte a fiókját</string>
     <string name="chat_event_keys_changed">Megváltoztak a kulcsok</string>
     <string name="chat_call_missed">Nem fogadott hívás</string>
     <string name="chat_call_unanswered">Nem vette fel</string>
@@ -220,7 +224,9 @@
     <string name="chat_error_blocked_send">Letiltottad ezt az ismerőst. Oldd fel a letiltást, ha üzenni szeretnél neki.</string>
     <string name="chat_error_blocked_react">Letiltottad ezt az ismerőst. Oldd fel a letiltást, ha reagálni szeretnél.</string>
     <string name="chat_error_peer_deleted">Törölte a fiókját.</string>
+    <string name="chat_error_peer_deleted_named">%1$s törölte a fiókját.</string>
     <string name="chat_error_keys_rotated">Megváltoztak a kulcsai. Koppints a fenti sávra a folytatáshoz.</string>
+    <string name="chat_error_keys_rotated_named">%1$s kulcsai megváltoztak. Koppints a fenti sávra a folytatáshoz.</string>
     <string name="chat_error_accept_before_reply">Válasz előtt fogadd el az üzenetkérést.</string>
     <string name="chat_error_accept_before_react">Reagálás előtt fogadd el az üzenetkérést.</string>
     <string name="chat_error_media_before_accept">Hangüzenetet, fényképet és fájlt akkor küldhetsz, ha elfogadta a kérésedet.</string>

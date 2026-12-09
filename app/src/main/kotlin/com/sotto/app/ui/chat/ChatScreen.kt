@@ -133,6 +133,7 @@ import com.sotto.app.ui.components.DaySeparator
 import com.sotto.app.ui.components.TopBarIconButton
 import com.sotto.app.ui.components.Avatar
 import com.sotto.app.ui.components.KeyChangeEventItem
+import com.sotto.app.ui.components.namedText
 import com.sotto.app.ui.components.MessageBubble
 import com.sotto.app.ui.components.MessageRequestActions
 import com.sotto.app.ui.components.SoftButton
@@ -917,6 +918,7 @@ fun ChatContent(
                                     contactBlocked = isBlocked,
                                     now = now,
                                     contactName = (row as? ChatRow.Entry)?.message?.let(quoteAuthor) ?: quoteName,
+                                    peerName = contactName.takeIf { group == null },
                                     onReactionsClick = { id?.let { reactionsFor = it } },
                                     pickRequested = (row as? ChatRow.Entry)?.holds(pickFor) == true,
                                     albumSending = (row as? ChatRow.Entry)?.message?.albumId?.let { it in albumsSending } == true,
@@ -966,7 +968,7 @@ fun ChatContent(
                                 icon = Icons.Rounded.PersonOff,
                                 tint = MaterialTheme.colorScheme.error,
                                 title = stringResource(R.string.chat_account_deleted),
-                                body = stringResource(R.string.chat_error_peer_deleted),
+                                body = namedText(contactName, R.string.chat_error_peer_deleted_named, R.string.chat_error_peer_deleted),
                                 modifier = guard,
                             )
                             SessionNotice.Reestablishing -> NoticeCard(
@@ -980,7 +982,7 @@ fun ChatContent(
                             SessionNotice.KeysRotated -> NoticeCard(
                                 icon = Icons.Rounded.Key,
                                 tint = SottoTheme.colors.warning,
-                                title = stringResource(R.string.chat_keys_rotated),
+                                title = namedText(contactName, R.string.chat_keys_rotated_named, R.string.chat_keys_rotated),
                                 body = stringResource(R.string.chat_keys_rotated_body),
                                 onClick = onReEstablishSession,
                                 modifier = guard,
@@ -1056,7 +1058,7 @@ fun ChatContent(
                         placeholder = when {
                             group != null && !group.canSend -> group.composerHint ?: stringResource(R.string.group_composer_cant_send)
                             isBlocked -> stringResource(R.string.chat_composer_blocked)
-                            peerDeleted -> stringResource(R.string.chat_composer_peer_deleted)
+                            peerDeleted -> namedText(contactName, R.string.chat_composer_peer_deleted_named, R.string.chat_composer_peer_deleted)
                             needsSessionReset -> stringResource(R.string.chat_composer_keys_rotated)
                             else -> stringResource(R.string.chat_composer_hint)
                         },
@@ -1537,6 +1539,8 @@ private fun ChatRowItem(
     onRetry: (String) -> Unit,
     modifier: Modifier = Modifier,
     contactName: String = "",
+    /** The one-to-one chat's other person, for "Bjorn changed their keys"; null in a group. */
+    peerName: String? = null,
     /** Tapping the reactions under the message: who reacted (the sheet lives in ChatContent). */
     onReactionsClick: () -> Unit = {},
     /** The sheet's "Change your reaction" asked for the picker; [onPickHandled] once it's open. */
@@ -1575,6 +1579,7 @@ private fun ChatRowItem(
                 )
                 message.state.isKeyChangeEvent -> KeyChangeEventItem(
                     state = message.state,
+                    name = peerName,
                     timestamp = time,
                     modifier = modifier.padding(vertical = 6.dp),
                 )
