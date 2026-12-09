@@ -91,6 +91,8 @@ class CallManager @Inject constructor(
     private val ringer: IncomingRinger,
     private val inPersonVerifier: com.sotto.app.crypto.InPersonVerifier,
     private val deliveryLog: com.sotto.app.connection.DeliveryLog,
+    /** Sends the notice of a call that never rang on the other phone (#126). */
+    private val messages: javax.inject.Provider<com.sotto.app.domain.repository.MessageRepository>,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -197,6 +199,13 @@ class CallManager @Inject constructor(
     private class CallLink(val callId: String, val isCaller: Boolean) {
         /** call_answer already taken: a replayed or repeated one must not reset the call. */
         var answered = false
+        /** Caller: true once the offer reached the relay, false if it didn't; null until it is sent. */
+        var offerOut: CompletableDeferred<Boolean>? = null
+        /**
+         * Caller: a signal of this call came from the phone called (ringing, answer, busy …): it had
+         * the offer. A call over without one never rang there, and that phone is told (#126).
+         */
+        var peerReached = false
         /** Callee: the caller was a contact before this call, one the user added or accepted. */
         var peerTrusted = false
         /** Caller: the offer proposed a direct call. */
@@ -319,6 +328,14 @@ class CallManager @Inject constructor(
     private val callsEndedBeforeOffer = LinkedHashMap<String, Long>()
     /** One missed call at a time is checked against the chat and recorded (handleIncomingSignal). */
     private val missedCallLock = kotlinx.coroutines.sync.Mutex()
+    /**
+     * Calls ("sender|callId") their caller told us never rang here (recordMissedCallNotice), so an
+     * offer of theirs that comes after doesn't ring. Apart from [callsEndedBeforeOffer]: many
+     * notices at once mustn't push real early hangups out. Guarded by [signalMutex].
+     */
+    private val callsToldMissed = LinkedHashMap<String, Long>()
+    /** Calls that ended here and whose history entry is being written ([endCall]): a notice leaves them to it. */
+    private val callsBeingRecorded: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /** When a contact's missing ML-DSA key was last looked up (sender id → ms), for call signals. */
     private val mlDsaLookups = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** One such lookup at a time per sender (see handleIncomingSignal). */
@@ -348,22 +365,10 @@ class CallManager @Inject constructor(
             return
         }
 
-        // Reset the guard so endCall() works for this new call. A previous
-        // call's delayed cleanup coroutine may not have reset it yet.
-        endCallGuard.set(false)
-
         // "<uuid>.<send time>": the call id is covered by our signature, so the
         // relay can't change the time, and the callee rejects stale offers.
         val callId = "${UUID.randomUUID()}.${System.currentTimeMillis()}"
-        val callLink = CallLink(callId, isCaller = true)
-        link = callLink
-        _callState.value = CallState(
-            callId = callId,
-            peerId = peerId,
-            peerDisplayName = peerDisplayName,
-            direction = CallDirection.OUTGOING,
-            status = CallStatus.CONNECTING,
-        )
+        val callLink = startOutgoing(callId, peerId, peerDisplayName)
 
         scope.launch {
             // Without internet the call can't start: say so, instead of a bare "Call failed".
@@ -384,9 +389,10 @@ class CallManager @Inject constructor(
                 logDebug("Creating SDP offer")
                 val sdp = webRtcEngine?.createOffer()
                     ?: throw IllegalStateException("WebRTC engine not initialized")
-                if (_callState.value?.callId != callId) {
+                if (_callState.value?.callId != callId || link !== callLink) {
                     // Ended while the offer was made: hung up, or it gave way to the peer's
                     // call when both called at once. Sent now, the peer would note a missed call.
+                    // (A call hung up keeps its id on the end screen for a moment: its link is gone.)
                     logDebug("Call ended before its offer went out: not sending it")
                     return@launch
                 }
@@ -397,7 +403,14 @@ class CallManager @Inject constructor(
                     direct = if (callLink.directOffered) 1 else 0,
                     quality = callLink.qualityOffered,
                 )
-                val result = sendSignal(peerId, "call_offer", callId, json.encodeToString(offer))
+                // Set before the send: a hangup while it is on its way waits for how it went.
+                val offerOut = CompletableDeferred<Boolean>().also { callLink.offerOut = it }
+                var result: Boolean? = null
+                try {
+                    result = sendSignal(peerId, "call_offer", callId, json.encodeToString(offer))
+                } finally {
+                    offerOut.complete(result != null)
+                }
                 if (result == null) {
                     logWarn("call_offer failed to send — network error")
                     endCall(if (hasInternet()) CallStatus.FAILED else CallStatus.NO_NETWORK, callId)
@@ -421,6 +434,29 @@ class CallManager @Inject constructor(
                 )
             }
         }
+    }
+
+    /** The call [initiateCall] starts, before anything has gone out for it. */
+    private fun startOutgoing(callId: String, peerId: String, peerDisplayName: String): CallLink {
+        // Reset the guard so endCall() works for this new call. A previous
+        // call's delayed cleanup coroutine may not have reset it yet.
+        endCallGuard.set(false)
+        val callLink = CallLink(callId, isCaller = true)
+        link = callLink
+        _callState.value = CallState(
+            callId = callId,
+            peerId = peerId,
+            peerDisplayName = peerDisplayName,
+            direction = CallDirection.OUTGOING,
+            status = CallStatus.CONNECTING,
+        )
+        return callLink
+    }
+
+    /** For a test: a call of ours whose offer is out, as [initiateCall] leaves it (WebRTC can't run in one). */
+    @androidx.annotation.VisibleForTesting
+    internal fun offerSentForTest(callId: String, peerId: String, peerDisplayName: String) {
+        startOutgoing(callId, peerId, peerDisplayName).offerOut = CompletableDeferred(true)
     }
 
     /** Whether the phone has a network that reaches the internet; a call needs one to start. */
@@ -642,15 +678,25 @@ class CallManager @Inject constructor(
                 while (seenSignalSignatures.size > MAX_SEEN_SIGNATURES) {
                     seenSignalSignatures.remove(seenSignalSignatures.keys.first())
                 }
+                // Anything about our call from the phone we call: it had the offer.
+                link?.takeIf { it.isCaller && it.callId == signal.callId && _callState.value?.peerId == signal.senderId }
+                    ?.peerReached = true
                 earlyIceCandidates.entries.removeAll { now - it.value.first > EARLY_SIGNAL_TTL_MS }
                 callsEndedBeforeOffer.entries.removeAll { now - it.value > EARLY_HANGUP_TTL_MS }
+                callsToldMissed.entries.removeAll { now - it.value > EARLY_HANGUP_TTL_MS }
                 val earlyKey = "${signal.senderId}|${signal.callId}"
                 when (signal.signalType) {
                     "call_offer" -> {
                         // Its hangup came first, or with it in a delivery from the relay (marked
-                        // ended): a missed call, without ringing for it.
-                        if (callsEndedBeforeOffer.remove(earlyKey) != null || signal.ended) {
-                            logDebug("Ignoring offer for a call the caller already hung up")
+                        // ended), or its caller told us it never rang (#126): a missed call,
+                        // without ringing for it. Both marks go (either is enough).
+                        val endedEarly = callsEndedBeforeOffer.remove(earlyKey) != null
+                        val toldMissed = callsToldMissed.remove(earlyKey) != null
+                        if (endedEarly || toldMissed || signal.ended) {
+                            logDebug(
+                                if (toldMissed && !endedEarly && !signal.ended) "Ignoring offer for a call its caller told us never rang here"
+                                else "Ignoring offer for a call the caller already hung up",
+                            )
                             earlyIceCandidates.remove(earlyKey)
                             missedCallToRecord = CallState(
                                 callId = signal.callId,
@@ -1307,8 +1353,29 @@ class CallManager @Inject constructor(
         _callState.value = endingState?.copy(status = status, reconnecting = false)
         ringingTimeoutJob?.cancel()
         ringingTimeoutJob = null
+        val endingLink = link
         link?.cancel()
         link = null
+        // Our offer went out and nothing came back from the phone we called: it never rang there.
+        // Its offer is gone from the relay after 2 minutes; this waits there like any message, so
+        // that phone still learns of the call when it is back (#126). Not for a call that gave way
+        // to the peer's (record = false): that one rings at once.
+        val offerOut = endingLink?.offerOut
+        if (record && endingState != null && endingLink != null && offerOut != null && endingLink.isCaller &&
+            endingLink.callId == endingState.callId && !endingLink.peerReached
+        ) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    // Hung up while the offer was on its way: only if it got there.
+                    if (!offerOut.await()) return@launch
+                    messages.get().sendMissedCallNotice(endingState.peerId, endingState.callId)
+                    logInfo("Told the other phone of the call it didn't ring for")
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    logWarn("Couldn't tell the other phone of the call it didn't ring for: ${e.message}")
+                }
+            }
+        }
         releaseTones()
         callSounds.stopLoop()
         val engine = webRtcEngine
@@ -1362,8 +1429,13 @@ class CallManager @Inject constructor(
 
         // Record the call event in conversation history
         if (endingState != null && record) {
+            callsBeingRecorded += endingState.callId
             scope.launch {
-                recordCallEvent(endingState, status)
+                try {
+                    recordCallEvent(endingState, status)
+                } finally {
+                    callsBeingRecorded -= endingState.callId
+                }
             }
         }
 
@@ -1386,7 +1458,7 @@ class CallManager @Inject constructor(
      * Insert a call event message into the conversation so calls appear
      * in the chat history alongside text messages.
      */
-    private suspend fun recordCallEvent(callState: CallState, endStatus: CallStatus) {
+    private suspend fun recordCallEvent(callState: CallState, endStatus: CallStatus, at: Long? = null) {
         try {
             val localUserId = keyManager.getUserId() ?: return
             val peerId = callState.peerId
@@ -1416,7 +1488,8 @@ class CallManager @Inject constructor(
             // Find or create conversation for this peer
             val conversationId = getOrCreateConversationId(peerId)
 
-            val now = System.currentTimeMillis()
+            // [at]: a call told of late goes in the history at its time.
+            val now = at ?: System.currentTimeMillis()
             val messageId = "call-${callState.callId}"
 
             messageDao.insert(
@@ -1435,8 +1508,13 @@ class CallManager @Inject constructor(
                 )
             )
 
-            // Update the conversation preview
-            updateConversationPreview(conversationId, peerId, callEventPreview(messageState, endStatus, wasConnected).resolve(context), now)
+            // Update the conversation preview; for a call told of late, only if nothing came after it.
+            val preview = callEventPreview(messageState, endStatus, wasConnected).resolve(context)
+            if (at == null) {
+                updateConversationPreview(conversationId, peerId, preview, now)
+            } else {
+                conversationDao.updatePreviewIfLatest(conversationId, preview, at)
+            }
 
             // Show missed call notification for incoming calls the user didn't answer or reject
             if (notifiesMissedCall(messageState, endStatus)) {
@@ -1450,6 +1528,49 @@ class CallManager @Inject constructor(
             logDebug("Recorded call event: $messageState, duration=${durationSeconds}s")
         } catch (e: Exception) {
             logError("Failed to record call event", e)
+        }
+    }
+
+    /**
+     * [callerId]'s call [callId] never rang here, and their app told us once it was over (#126):
+     * it goes in the call history as a missed call, with its notification, as a call whose offer
+     * came too late to ring does. Not if it's there already (it rang here, or its offer came
+     * marked ended) or is still this phone's call (it rang; it is recorded when it ends).
+     * [sentAt] is when the relay took the notice; the entry has the call's own time. Only from a
+     * contact who isn't one only through a group, and who has a chat here or is verified.
+     */
+    internal suspend fun recordMissedCallNotice(callerId: String, callId: String, sentAt: Long) {
+        // Someone known only from a group gets no one-to-one chat from it (nor a chat that skips
+        // the message request).
+        val caller = contactDao.getByUserId(callerId)?.takeIf { !it.groupOnly } ?: return
+        // Nor does one not verified whose chat is gone: a chat with them comes back as a request,
+        // by their message (recordCallEvent would make it an accepted one).
+        if (!caller.verified && conversationDao.getByContactId(callerId) == null) return
+        // In this order: a call that rang here is this phone's call, then being recorded as it
+        // ended, then in the history.
+        val ringsHere = signalMutex.withLock {
+            if (_callState.value?.callId == callId) return@withLock true
+            // Its offer may still come (the relay keeps it for 2 minutes, and the notice may come
+            // first): the call is over, so that offer is a missed call, without ringing.
+            callsToldMissed["$callerId|$callId"] = System.currentTimeMillis()
+            while (callsToldMissed.size > MAX_EARLY_CALLS) {
+                callsToldMissed.remove(callsToldMissed.keys.first())
+            }
+            false
+        }
+        if (ringsHere || callId in callsBeingRecorded) return
+        // Under the lock the late offers' missed calls are checked and recorded under: one entry.
+        missedCallLock.withLock {
+            if (messageDao.getById("call-$callId") != null) return
+            val missed = CallState(
+                callId = callId,
+                peerId = callerId,
+                peerDisplayName = caller.displayName,
+                direction = CallDirection.INCOMING,
+                status = CallStatus.ENDED,
+            )
+            // (The relay gives 0 for a message it has no time for.)
+            recordCallEvent(missed, CallStatus.ENDED, at = missedCallTime(callId, sentAt.takeIf { it > 0 } ?: System.currentTimeMillis()))
         }
     }
 
@@ -2629,6 +2750,20 @@ class CallManager @Inject constructor(
     }
 }
 
+
+/**
+ * When a call told of by a missed-call notice (#126) started: the time in its id, the caller's
+ * clock when it called. [sentAt] (when the relay took the notice, its clock) when there is none,
+ * or it is after [sentAt] or more than [MISSED_CALL_NOTICE_WINDOW_MS] before it: the notice goes
+ * out as the call ends, a minute or two after it started.
+ */
+internal fun missedCallTime(callId: String, sentAt: Long): Long {
+    val started = callId.substringAfterLast('.', "").toLongOrNull() ?: return sentAt
+    return if (started <= sentAt && sentAt - started <= MISSED_CALL_NOTICE_WINDOW_MS) started else sentAt
+}
+
+/** How long before its notice a call may have started: its 60 s of calling, and clocks 5 minutes off with room. */
+internal const val MISSED_CALL_NOTICE_WINDOW_MS = 15 * 60_000L
 
 /**
  * How far behind [nowMs] the time in a "<uuid>.<millis>" call id is (negative: ahead of it);

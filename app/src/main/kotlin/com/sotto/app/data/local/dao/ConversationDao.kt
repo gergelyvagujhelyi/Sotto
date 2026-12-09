@@ -35,6 +35,11 @@ internal const val UPDATE_PREVIEW_SQL =
         "WHERE messages.conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED'))) " +
         "ELSE unreadCount + :unreadDelta END WHERE id = :conversationId"
 
+/** [ConversationDao.updatePreviewIfLatest]'s update. */
+internal const val UPDATE_PREVIEW_IF_LATEST_SQL =
+    "UPDATE conversations SET lastMessagePreview = :preview, lastMessageTimestamp = :timestamp " +
+        "WHERE id = :conversationId AND (lastMessageTimestamp IS NULL OR lastMessageTimestamp <= :timestamp)"
+
 @Dao
 interface ConversationDao {
 
@@ -77,6 +82,10 @@ interface ConversationDao {
      */
     @Query(UPDATE_PREVIEW_SQL)
     suspend fun updatePreview(conversationId: String, preview: String, timestamp: Long, unreadDelta: Int)
+
+    /** The preview line, for something that happened at [timestamp]: only if nothing later is the chat's line. Counts nothing. */
+    @Query(UPDATE_PREVIEW_IF_LATEST_SQL)
+    suspend fun updatePreviewIfLatest(conversationId: String, preview: String, timestamp: Long)
 
     @Query("UPDATE conversations SET isApproved = 1 WHERE id = :conversationId")
     suspend fun approve(conversationId: String)

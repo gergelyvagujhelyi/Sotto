@@ -134,6 +134,7 @@ class MessageSigningAndResetTest {
             backgroundOffers = backgroundOffers,
             receiveRetries = receiveRetries,
             deliveryLog = deliveryLog,
+            calls = javax.inject.Provider { mockk(relaxed = true) },
         )
 
     @After

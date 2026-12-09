@@ -98,6 +98,7 @@ class ExpiredUnreadTest {
             backgroundOffers = mockk<com.sotto.app.connection.BackgroundOfferStore>(relaxed = true),
             receiveRetries = ReceiveRetries.inMemory(),
             deliveryLog = mockk<com.sotto.app.connection.DeliveryLog>(relaxed = true),
+            calls = javax.inject.Provider { mockk(relaxed = true) },
         )
     }
 

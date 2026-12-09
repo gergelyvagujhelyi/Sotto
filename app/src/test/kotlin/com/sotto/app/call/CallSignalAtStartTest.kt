@@ -143,6 +143,7 @@ class CallSignalAtStartTest {
             ringer = ringer,
             inPersonVerifier = mockk(relaxed = true),
             deliveryLog = mockk(relaxed = true),
+            messages = { mockk(relaxed = true) },
         ).also { manager = it }
     }
 

@@ -16,6 +16,7 @@ import com.sotto.app.data.local.entity.ContactEntity
 import com.sotto.app.data.local.entity.ConversationEntity
 import com.sotto.app.data.remote.ApiService
 import com.sotto.app.data.remote.dto.PendingMessageDto
+import com.sotto.app.domain.model.MissedCallPayload
 import com.sotto.app.domain.model.ProfilePayload
 import com.sotto.app.domain.repository.CryptoEngine
 import com.sotto.app.notification.ChatNotificationManager
@@ -45,6 +46,7 @@ class FirstContactUnreadTest {
     private val pqcProvider = mockk<PqcProvider>(relaxed = true)
     private val keyVerifier = mockk<ContactKeyVerifier>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
+    private val calls = mockk<com.sotto.app.call.CallManager>(relaxed = true)
     private lateinit var repo: MessageRepositoryImpl
 
     /** The newcomer and their chat's row, as the database would hold them: neither exists yet. */
@@ -117,6 +119,7 @@ class FirstContactUnreadTest {
             backgroundOffers = mockk<com.sotto.app.connection.BackgroundOfferStore>(relaxed = true),
             receiveRetries = ReceiveRetries.inMemory(),
             deliveryLog = mockk<com.sotto.app.connection.DeliveryLog>(relaxed = true),
+            calls = javax.inject.Provider { calls },
         )
     }
 
@@ -198,5 +201,31 @@ class FirstContactUnreadTest {
 
         assertEquals(before, chat)
         coVerify(exactly = 0) { notifications.showMessageNotification(any(), any(), any(), any(), any(), any()) }
+    }
+
+    /** A contact's call that never rang here (#126) goes to the call history, at the relay's time for it. */
+    @Test
+    fun `a contact's notice of a call that didn't ring goes to the call history`() = runTest {
+        contact = known(verified = false)
+
+        receive(MissedCallPayload.encode(CALL))
+
+        coVerify { calls.recordMissedCallNotice("peer", CALL, 1_000L) }
+        assertEquals(null, chat)
+    }
+
+    /** As when a stranger's call rings and is missed: no trace, and they don't become a contact. */
+    @Test
+    fun `a newcomer's notice of a call that didn't ring makes no contact and no chat`() = runTest {
+        receive(MissedCallPayload.encode(CALL))
+
+        assertEquals(null, contact)
+        assertEquals(null, chat)
+        coVerify(exactly = 0) { calls.recordMissedCallNotice(any(), any(), any()) }
+        coVerify(exactly = 0) { notifications.showMessageNotification(any(), any(), any(), any(), any(), any()) }
+    }
+
+    private companion object {
+        const val CALL = "3f2b5c1e-1111-4222-8333-944455556666.1765300000000"
     }
 }
