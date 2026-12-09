@@ -40,6 +40,7 @@ import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.resolve
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -88,6 +89,7 @@ class CallManager @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val ringer: IncomingRinger,
     private val inPersonVerifier: com.sotto.app.crypto.InPersonVerifier,
+    private val deliveryLog: com.sotto.app.connection.DeliveryLog,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -320,6 +322,13 @@ class CallManager @Inject constructor(
     private val mlDsaLookups = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** One such lookup at a time per sender (see handleIncomingSignal). */
     private val mlDsaLookupLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+    /**
+     * Per call ("sender|callId"), the turn of its last signal to come: done once that signal is
+     * applied, or dropped, and the ones before it are done. The next signal of the call waits
+     * for it, so the call's signals are applied in the order they came although their
+     * signatures are checked side by side, away from the main thread (handleIncomingSignal).
+     */
+    private val signalTurns = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
     /** Guards [endCall] against concurrent invocation — only the first caller proceeds. */
     private val endCallGuard = AtomicBoolean(false)
     private val _callError = MutableStateFlow<UiText?>(null)
@@ -418,7 +427,17 @@ class CallManager @Inject constructor(
 
     fun handleIncomingSignal(signal: CallSignalDto) {
         logDebug("Incoming signal: ${signal.signalType}")
+        // A call's signals are checked side by side, but applied in the order they came: each
+        // waits for the one before it of the same call ([signalTurns]).
+        val turnKey = "${signal.senderId}|${signal.callId}"
+        val turn = CompletableDeferred<Unit>()
+        val previousTurn = signalTurns.put(turnKey, turn)
+        turn.invokeOnCompletion { signalTurns.remove(turnKey, turn) }
         scope.launch {
+            /** Why this offer doesn't ring, for Settings > Diagnostics (other signals ring nothing). */
+            fun notRung(reason: com.sotto.app.connection.CallNotRung, skewMs: Long = 0) {
+                if (signal.signalType == "call_offer") deliveryLog.callNotRung(reason, skewMs)
+            }
             // --- Contact resolution + signature verification outside the mutex
             // so network requests don't block ICE candidate / hangup processing.
             val verifiedContact: com.sotto.app.data.local.entity.ContactEntity
@@ -430,6 +449,7 @@ class CallManager @Inject constructor(
                 if (blockedUserDao.isBlocked(signal.senderId)) return@launch
                 if (signal.signature.isEmpty()) {
                     logWarn("Rejecting unsigned call signal from ${signal.senderId.take(8)}")
+                    notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
                     return@launch
                 }
                 var contact = contactDao.getByUserId(signal.senderId)
@@ -446,6 +466,7 @@ class CallManager @Inject constructor(
                         contact = fetchContactBundle(signal.senderId)
                         if (contact == null) {
                             logWarn("Rejecting call signal from unknown contact ${signal.senderId.take(8)} — server lookup failed")
+                            notRung(com.sotto.app.connection.CallNotRung.NO_KEYS)
                             return@launch
                         }
                         logDebug("Fetched key bundle for ${signal.senderId.take(8)}")
@@ -459,18 +480,21 @@ class CallManager @Inject constructor(
                     lengthPrefixed(signal.encryptedPayload.toByteArray(Charsets.UTF_8)) +
                     lengthPrefixed(signal.kemCiphertext.toByteArray(Charsets.UTF_8))
                 val sig = Base64.decode(signal.signature, Base64.NO_WRAP)
-                var valid = cryptoEngine.verify(sigPayload, sig, contact.publicSigningKey)
+                // The checks take tens of milliseconds: not on the main thread (#123).
+                var valid = withContext(Dispatchers.Default) { cryptoEngine.verify(sigPayload, sig, contact.publicSigningKey) }
                 if (!valid && !needsPersist) {
                     // Known contact: the peer may have rotated keys. Accept the new
                     // keys only if they are endorsed by the ones we trust.
                     val check = keyVerifier.check(signal.senderId)
                     if (check is com.sotto.app.crypto.KeyCheck.Known && check.rotated) {
                         contact = check.contact
-                        valid = cryptoEngine.verify(sigPayload, sig, contact.publicSigningKey)
+                        val rotated = contact
+                        valid = withContext(Dispatchers.Default) { cryptoEngine.verify(sigPayload, sig, rotated.publicSigningKey) }
                     }
                 }
                 if (!valid) {
                     logWarn("Call signal signature verification failed for ${signal.senderId.take(8)}")
+                    notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
                     return@launch
                 }
                 // ML-DSA-65 post-quantum signature verification: REQUIRED, as for messages
@@ -504,28 +528,35 @@ class CallManager @Inject constructor(
                 }
                 if (contact.pqcSigningKey.isEmpty() || signal.pqcSignature.isEmpty()) {
                     logWarn("Rejecting call signal from ${signal.senderId.take(8)} without ML-DSA")
+                    notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
                     return@launch
                 }
                 run {
                     try {
                         val pqcSig = Base64.decode(signal.pqcSignature, Base64.NO_WRAP)
-                        val pqcValid = pqcProvider.verify(sigPayload, pqcSig, contact.pqcSigningKey)
+                        val pqcKey = contact.pqcSigningKey
+                        val pqcValid = withContext(Dispatchers.Default) { pqcProvider.verify(sigPayload, pqcSig, pqcKey) }
                         if (!pqcValid) {
                             logWarn("ML-DSA signature verification failed for ${signal.senderId.take(8)}")
+                            notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
                             return@launch
                         }
                         logDebug("ML-DSA signature verified for ${signal.signalType} from ${signal.senderId.take(8)}")
                     } catch (e: Exception) {
+                        if (e is CancellationException) throw e
                         logWarn("ML-DSA verification error for ${signal.senderId.take(8)}: ${e.message}")
+                        notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
                         return@launch
                     }
                 }
                 logDebug("Signature verified for ${signal.signalType} from ${signal.senderId.take(8)}")
-                if (signal.signalType == "call_offer" && isStaleOffer(signal.callId)) {
+                val offerSkew = if (signal.signalType == "call_offer") callOfferSkew(signal.callId, System.currentTimeMillis()) else null
+                if (offerSkew != null && kotlin.math.abs(offerSkew) > OFFER_MAX_SKEW_MS) {
                     // A replayed old offer (the relay can store and resend signed
-                    // signals; the in-memory duplicate cache only covers 5 minutes
-                    // and is gone after a restart): don't ring for it.
+                    // signals; the in-memory duplicate cache is gone after a restart),
+                    // or the caller's clock is further off than the relay allows: don't ring for it.
                     logWarn("Rejecting stale call offer from ${signal.senderId.take(8)}")
+                    notRung(com.sotto.app.connection.CallNotRung.CLOCK, kotlin.math.abs(offerSkew))
                     return@launch
                 }
                 if (signal.signalType == "call_offer") {
@@ -538,9 +569,15 @@ class CallManager @Inject constructor(
                 }
                 verifiedContact = contact
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 logError("Failed to verify signal: ${signal.signalType}", e)
+                notRung(com.sotto.app.connection.CallNotRung.ERROR)
                 return@launch
             }
+
+            // Applied in the order the call's signals came: an offer's ICE candidates and hangup
+            // are checked alongside it and may be done first.
+            previousTurn?.join()
 
             // --- Replay check + lightweight validation under the mutex (no I/O).
             // All _pendingNewContact reads/writes are inside this lock so the
@@ -711,6 +748,7 @@ class CallManager @Inject constructor(
                     }
                 }
             } // signalMutex
+            turn.complete(Unit)
 
             // --- Heavy processing outside the mutex (network I/O, decrypt, WebRTC)
             try {
@@ -760,6 +798,9 @@ class CallManager @Inject constructor(
                     endCall(CallStatus.FAILED, signal.callId)
                 }
             }
+        }.invokeOnCompletion {
+            // Dropped, or ended early: the call's next signal may go once the ones before it have.
+            if (previousTurn == null) turn.complete(Unit) else previousTurn.invokeOnCompletion { turn.complete(Unit) }
         }
     }
 
@@ -1410,13 +1451,6 @@ class CallManager @Inject constructor(
     ) {
         conversationDao.updatePreview(conversationId, preview, timestamp, unreadDelta = 0)
     }
-
-    /**
-     * True if [callId] carries a send time ("<uuid>.<millis>") outside the accepted
-     * window. Call ids without one (older clients) are accepted.
-     */
-    private fun isStaleOffer(callId: String): Boolean =
-        isStaleCallOffer(callId, System.currentTimeMillis(), OFFER_MAX_SKEW_MS)
 
     /** No TURN relay available in a release build: refusing to connect directly (IP leak). */
     private class NoRelayException : IllegalStateException("No TURN relay available")
@@ -2477,12 +2511,23 @@ class CallManager @Inject constructor(
     companion object {
         private const val TAG = "CallManager"
         private const val MAX_PENDING_ICE_CANDIDATES = 100
-        private const val SIGNATURE_TTL_MS = 5 * 60 * 1000L // 5 minutes
+        /**
+         * Offers whose time ("<uuid>.<millis>") is further than this from this phone's clock are
+         * taken for replays and don't ring. The relay lets each phone's clock be 5 minutes off
+         * (TOKEN_MAX_AGE_MS, server/app/auth.py), so two phones can be 10 minutes apart, and it
+         * keeps an offer for a phone that isn't connected for up to 2 minutes
+         * (_PENDING_SIGNAL_TTL, server/app/services/websocket_manager.py). It was 5 minutes:
+         * phones more than that apart never rang each other (#124).
+         */
+        private const val OFFER_MAX_SKEW_MS = 12 * 60_000L
+        /**
+         * How long a signal is remembered as seen: for as long as an offer can pass the time
+         * check after it came (up to twice the window, for an offer whose time is ahead of
+         * this phone's clock), so a repeat of one is caught while the check would let it by.
+         */
+        private const val SIGNATURE_TTL_MS = 2 * OFFER_MAX_SKEW_MS
         /** A contact stored without its ML-DSA key is looked up again at most this often. */
         private const val ML_DSA_LOOKUP_GAP_MS = 60_000L
-        /** Offers older/newer than this are rejected (covers clock skew between phones;
-         *  matches [SIGNATURE_TTL_MS] so the duplicate cache covers the rest). */
-        private const val OFFER_MAX_SKEW_MS = SIGNATURE_TTL_MS
         private const val MAX_SEEN_SIGNATURES = 500
         /** Calls for which early candidates / early hangups are remembered. */
         private const val MAX_EARLY_CALLS = 8
@@ -2543,11 +2588,12 @@ class CallManager @Inject constructor(
 }
 
 
-/** See [CallManager]: "<uuid>.<millis>" call ids older/newer than [maxSkewMs] are stale. */
-internal fun isStaleCallOffer(callId: String, nowMs: Long, maxSkewMs: Long): Boolean {
-    val sentAt = callId.substringAfterLast('.', "").toLongOrNull() ?: return false
-    return kotlin.math.abs(nowMs - sentAt) > maxSkewMs
-}
+/**
+ * How far behind [nowMs] the time in a "<uuid>.<millis>" call id is (negative: ahead of it);
+ * null for an id without one (older apps), which is never too old to ring for.
+ */
+internal fun callOfferSkew(callId: String, nowMs: Long): Long? =
+    callId.substringAfterLast('.', "").toLongOrNull()?.let { nowMs - it }
 
 /**
  * JSON of the encrypted call payloads. Defaults are left out and unknown keys ignored, so

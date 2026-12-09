@@ -142,6 +142,7 @@ class CallSignalAtStartTest {
             settingsRepository = mockk(relaxed = true),
             ringer = ringer,
             inPersonVerifier = mockk(relaxed = true),
+            deliveryLog = mockk(relaxed = true),
         ).also { manager = it }
     }
 
@@ -173,6 +174,18 @@ class CallSignalAtStartTest {
         """{"type": "$type", "sender_id": "$CALLER", "call_id": "$CALL", "encrypted_payload": "e", """ +
             """"signature": "$signature", "pqc_signature": "p", "kem_ciphertext": "k"}"""
 
+    /**
+     * Runs what the main thread has to do until the phone rings, for [WAIT_MS] at most: the
+     * signatures are checked away from it, and the call comes back to it after.
+     */
+    private fun runMainThreadUntilRinging(made: CallManager) {
+        val until = System.nanoTime() + WAIT_MS * 1_000_000
+        while (made.callState.value?.status != CallStatus.RINGING && System.nanoTime() < until) {
+            mainThread.scheduler.runCurrent()
+            Thread.sleep(5)
+        }
+    }
+
     private fun assertRinging(made: CallManager) {
         val call = made.callState.value
         assertTrue(
@@ -193,7 +206,7 @@ class CallSignalAtStartTest {
         verify(timeout = WAIT_MS) { appUpdates.report(AFTER_THE_CALL, true) }
         assertNull(made.callState.value)
         // Only now does the main thread get to what the start left for it.
-        mainThread.scheduler.runCurrent()
+        runMainThreadUntilRinging(made)
         assertRinging(made)
     }
 
@@ -205,7 +218,7 @@ class CallSignalAtStartTest {
         mainThread.scheduler.runCurrent()
         socket!!.connect()
         verify(timeout = WAIT_MS) { appUpdates.report(AFTER_THE_CALL, true) }
-        mainThread.scheduler.runCurrent()
+        runMainThreadUntilRinging(made)
         assertRinging(made)
     }
 

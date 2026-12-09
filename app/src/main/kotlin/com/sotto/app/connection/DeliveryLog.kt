@@ -9,7 +9,8 @@ import javax.inject.Singleton
 /**
  * What Settings > Diagnostics says about how messages left this phone and how pushes reached
  * it, for when a message came late: was it held on the sender's phone (a slow send there) or
- * by Google or Android on the way to this one (a late push)? Times and numbers only; 0 = never.
+ * by Google or Android on the way to this one (a late push)? And why a call that reached it
+ * didn't ring. Times and numbers only; 0 = never.
  */
 data class DeliveryLogState(
     /** When a message last took [DeliveryLog.SLOW_SEND_MS] or more to reach the relay, and how long. */
@@ -27,7 +28,23 @@ data class DeliveryLogState(
     val latePushLowered: Boolean = false,
     /** Where the late push's time went and what the phone was like (null: not known, as for one kept before this was). */
     val latePushConditions: PushConditions? = null,
+    /** When a call's offer last reached this phone and didn't ring, and why; [callNotRungSkewMs] for [CallNotRung.CLOCK]. */
+    val callNotRungAt: Long = 0,
+    val callNotRung: CallNotRung? = null,
+    val callNotRungSkewMs: Long = 0,
 )
+
+/** Why a call's offer that reached this phone didn't ring, where nothing else says so. */
+enum class CallNotRung {
+    /** The time in its call id was further from this phone's clock than the call manager accepts. */
+    CLOCK,
+    /** Unsigned, or a signature that didn't check out (or wasn't there). */
+    SIGNATURE,
+    /** From someone who isn't a contact, whose keys the relay couldn't be asked for. */
+    NO_KEYS,
+    /** Checking it failed some other way. */
+    ERROR,
+}
 
 /** How long a push took from Google to this phone: -1 if Google gave no time; never below 0 (clocks differ a little). */
 fun pushDelay(sentAt: Long, now: Long): Long = if (sentAt <= 0) -1 else (now - sentAt).coerceAtLeast(0)
@@ -57,6 +74,9 @@ class DeliveryLog @Inject constructor(@ApplicationContext private val context: C
         latePushDelayMs = prefs.getLong(LATE_PUSH_DELAY, -1),
         latePushLowered = prefs.getBoolean(LATE_PUSH_LOWERED, false),
         latePushConditions = PushConditions.decode(prefs.getString(LATE_PUSH_CONDITIONS, null)),
+        callNotRungAt = prefs.getLong(CALL_NOT_RUNG_AT, 0),
+        callNotRung = prefs.getString(CALL_NOT_RUNG, null)?.let { name -> CallNotRung.entries.firstOrNull { it.name == name } },
+        callNotRungSkewMs = prefs.getLong(CALL_NOT_RUNG_SKEW, 0),
     )
 
     /**
@@ -119,6 +139,19 @@ class DeliveryLog @Inject constructor(@ApplicationContext private val context: C
     }
 
     /**
+     * A call's offer reached this phone now and doesn't ring, for [reason]; [skewMs]: how far the
+     * time in its call id was from this phone's clock (for [CallNotRung.CLOCK]).
+     */
+    @Synchronized
+    fun callNotRung(reason: CallNotRung, skewMs: Long = 0, now: Long = System.currentTimeMillis()) {
+        quietly { prefs.edit {
+            putLong(CALL_NOT_RUNG_AT, now)
+            putString(CALL_NOT_RUNG, reason.name)
+            putLong(CALL_NOT_RUNG_SKEW, skewMs)
+        } }
+    }
+
+    /**
      * Diagnostics never gets in the way: these run as a message goes or a push comes, and a
      * line it couldn't write only shows as before.
      */
@@ -152,5 +185,8 @@ class DeliveryLog @Inject constructor(@ApplicationContext private val context: C
         private const val LATE_PUSH_DELAY = "late_push_delay"
         private const val LATE_PUSH_LOWERED = "late_push_lowered"
         private const val LATE_PUSH_CONDITIONS = "late_push_conditions"
+        private const val CALL_NOT_RUNG_AT = "call_not_rung_at"
+        private const val CALL_NOT_RUNG = "call_not_rung"
+        private const val CALL_NOT_RUNG_SKEW = "call_not_rung_skew"
     }
 }

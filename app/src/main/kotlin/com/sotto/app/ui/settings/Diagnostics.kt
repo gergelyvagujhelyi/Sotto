@@ -64,7 +64,8 @@ fun durationText(ms: Long): UiText {
 /**
  * The delivery lines of Diagnostics, from [log] at [now], with times written by [date]: was a
  * late message held on the sending phone (a slow send, a send moved to a new connection) or on
- * the way to this one (a late or lowered push)? What's older than a week isn't news.
+ * the way to this one (a late or lowered push)? And why the last call that reached this phone
+ * didn't ring. What's older than a week isn't news.
  */
 fun deliveryLines(
     log: com.sotto.app.connection.DeliveryLogState,
@@ -96,7 +97,19 @@ fun deliveryLines(
             UiText.res(com.sotto.app.R.string.diag_late_push),
             if (recent(log.latePushAt)) push(log.latePushAt, log.latePushDelayMs, log.latePushLowered) else none,
         ),
-    ) + (log.latePushConditions?.takeIf { recent(log.latePushAt) }?.let { pushDetailLines(log.latePushAt, log.latePushDelayMs, it) }.orEmpty())
+    ) + (log.latePushConditions?.takeIf { recent(log.latePushAt) }?.let { pushDetailLines(log.latePushAt, log.latePushDelayMs, it) }.orEmpty()) +
+        DiagnosticsLine(
+            UiText.res(com.sotto.app.R.string.diag_call_not_rung),
+            log.callNotRung?.takeIf { recent(log.callNotRungAt) }?.let { callNotRungValue(it, log.callNotRungSkewMs, date(log.callNotRungAt)) } ?: none,
+        )
+}
+
+/** Why the last call that reached this phone didn't ring, and when ([at], written out). */
+private fun callNotRungValue(reason: com.sotto.app.connection.CallNotRung, skewMs: Long, at: String): UiText = when (reason) {
+    com.sotto.app.connection.CallNotRung.CLOCK -> UiText.res(com.sotto.app.R.string.diag_call_not_rung_clock, durationText(skewMs), at)
+    com.sotto.app.connection.CallNotRung.SIGNATURE -> UiText.res(com.sotto.app.R.string.diag_call_not_rung_signature, at)
+    com.sotto.app.connection.CallNotRung.NO_KEYS -> UiText.res(com.sotto.app.R.string.diag_call_not_rung_keys, at)
+    com.sotto.app.connection.CallNotRung.ERROR -> UiText.res(com.sotto.app.R.string.diag_call_not_rung_error, at)
 }
 
 /**

@@ -1,0 +1,245 @@
+package com.sotto.app.call
+
+import android.content.Context
+import android.media.AudioManager
+import android.os.SystemClock
+import android.util.Base64
+import android.util.Log
+import com.sotto.app.connection.CallNotRung
+import com.sotto.app.connection.DeliveryLog
+import com.sotto.app.crypto.KeyManager
+import com.sotto.app.crypto.PqcProvider
+import com.sotto.app.data.local.dao.ContactDao
+import com.sotto.app.data.local.entity.ContactEntity
+import com.sotto.app.data.remote.WebSocketClient
+import com.sotto.app.data.remote.dto.CallSignalDto
+import com.sotto.app.domain.model.CallDirection
+import com.sotto.app.domain.model.CallStatus
+import com.sotto.app.domain.repository.CryptoEngine
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
+import io.mockk.verify
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.newSingleThreadContext
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * How the call manager checks an incoming call's signals: their signatures away from the main
+ * thread (#123), a call's signals applied in the order they came all the same, and an offer
+ * from a phone whose clock is as far off as the relay allows ringing (#124), with Diagnostics
+ * saying why one that doesn't ring didn't.
+ *
+ * The real call manager, with a main thread of its own (a single thread, as on the phone) and
+ * stand-ins for the rest. The caller is a contact; its signatures are plain text, and the
+ * stand-in checks say they check out.
+ */
+@OptIn(ExperimentalCoroutinesApi::class, DelicateCoroutinesApi::class)
+class CallSignalChecksTest {
+    private lateinit var mainThread: ExecutorCoroutineDispatcher
+    private lateinit var mainThreadOf: Thread
+    private val ringer = mockk<IncomingRinger>(relaxed = true)
+    private val deliveryLog = mockk<DeliveryLog>(relaxed = true)
+    /** The threads the signature checks ran on. */
+    private val checkThreads = CopyOnWriteArrayList<Thread>()
+    /** Stand-in Ed25519 check, per signature (the text of the signal's signature). */
+    private var ed25519: (String) -> Boolean = { true }
+    private var manager: CallManager? = null
+
+    @Before
+    fun setUp() {
+        mockkStatic(SystemClock::class, Log::class, Base64::class)
+        every { SystemClock.elapsedRealtime() } answers { System.nanoTime() / 1_000_000 }
+        every { Log.d(any(), any()) } returns 0
+        every { Log.i(any(), any()) } returns 0
+        every { Log.w(any(), any<String>()) } returns 0
+        every { Log.w(any(), any<String>(), any()) } returns 0
+        every { Log.e(any(), any(), any()) } returns 0
+        every { Base64.decode(any<String>(), any()) } answers { firstArg<String>().toByteArray() }
+        every { Base64.encodeToString(any(), any()) } answers { String(firstArg<ByteArray>()) }
+        mainThread = newSingleThreadContext("main")
+        mainThreadOf = runBlocking(mainThread) { Thread.currentThread() }
+        Dispatchers.setMain(mainThread)
+    }
+
+    @After
+    fun tearDown() {
+        try {
+            manager?.stop()
+        } finally {
+            Dispatchers.resetMain()
+            mainThread.close()
+            unmockkStatic(SystemClock::class, Log::class, Base64::class)
+        }
+    }
+
+    private fun callManager(): CallManager {
+        val context = mockk<Context>(relaxed = true) {
+            every { getSystemService(Context.AUDIO_SERVICE) } returns mockk<AudioManager>(relaxed = true)
+        }
+        val caller = ContactEntity(
+            userId = CALLER,
+            displayName = "Astrid",
+            publicIdentityKey = byteArrayOf(1),
+            publicSigningKey = byteArrayOf(2),
+            pqcSigningKey = byteArrayOf(3),
+        )
+        val contacts = mockk<ContactDao>(relaxed = true) { coEvery { getByUserId(CALLER) } returns caller }
+        val signatures = mockk<CryptoEngine>(relaxed = true) {
+            coEvery { verify(any(), any(), any()) } answers {
+                checkThreads += Thread.currentThread()
+                ed25519(String(secondArg<ByteArray>()))
+            }
+        }
+        val pqcSignatures = mockk<PqcProvider>(relaxed = true) {
+            every { verify(any(), any(), any()) } answers {
+                checkThreads += Thread.currentThread()
+                true
+            }
+        }
+        val socket = mockk<WebSocketClient>(relaxed = true) { every { incomingCallSignals } returns emptyFlow() }
+        return CallManager(
+            context = context,
+            apiService = mockk(relaxed = true),
+            keyManager = mockk<KeyManager>(relaxed = true) { every { getUserId() } returns "me" },
+            cryptoEngine = signatures,
+            classicalKeyAgreement = mockk(relaxed = true),
+            pqcProvider = pqcSignatures,
+            webSocketClient = socket,
+            contactDao = contacts,
+            messageDao = mockk(relaxed = true),
+            conversationDao = mockk(relaxed = true),
+            notificationManager = mockk(relaxed = true),
+            keyVerifier = mockk(relaxed = true),
+            callNotifier = mockk(relaxed = true),
+            blockedUserDao = mockk(relaxed = true),
+            networkMonitor = mockk(relaxed = true),
+            settingsRepository = mockk(relaxed = true),
+            ringer = ringer,
+            inPersonVerifier = mockk(relaxed = true),
+            deliveryLog = deliveryLog,
+        ).also { manager = it }
+    }
+
+    private fun signal(type: String, callId: String = CALL, signature: String = type) = CallSignalDto(
+        senderId = CALLER,
+        signalType = type,
+        callId = callId,
+        encryptedPayload = "e",
+        signature = signature,
+        pqcSignature = "p",
+        kemCiphertext = "k",
+    )
+
+    /** The call manager's call once it is [status], or null if it isn't within [WAIT_MS]. */
+    private fun CallManager.awaitCall(status: CallStatus) = runBlocking {
+        withTimeoutOrNull(WAIT_MS) { callState.first { it?.status == status } }
+    }
+
+    @Test
+    fun `an offer's signatures are checked away from the main thread`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+        assertEquals("Both signatures were checked", 2, checkThreads.size)
+        assertTrue("Checked on the main thread: $checkThreads", checkThreads.none { it === mainThreadOf })
+    }
+
+    @Test
+    fun `a hangup whose checks are done before its offer's still comes after the offer`() {
+        val hangupChecked = CountDownLatch(1)
+        ed25519 = { signature ->
+            if (signature == "call_hangup") {
+                hangupChecked.countDown()
+            } else {
+                // The offer's check is done only after the hangup's, and a moment more: long
+                // enough for the hangup to be back on the main thread first.
+                hangupChecked.await(WAIT_MS, TimeUnit.MILLISECONDS)
+                Thread.sleep(200)
+            }
+            true
+        }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        made.handleIncomingSignal(signal("call_hangup"))
+        // In the order they came: the phone rang, and the hangup ended that call. The other way
+        // round the hangup would wait for an offer, which would then show as missed without
+        // ringing: there'd be no call to end.
+        val ended = made.awaitCall(CallStatus.ENDED)
+        assertEquals(CALL, ended?.callId)
+        assertEquals(CallDirection.INCOMING, ended?.direction)
+    }
+
+    @Test
+    fun `an offer from a phone whose clock is 9 minutes behind rings`() {
+        // The relay lets each phone's clock be 5 minutes off: two phones can be 10 apart.
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", callId = "$UUID.${System.currentTimeMillis() - 9 * 60_000}"))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+    }
+
+    @Test
+    fun `an offer from a phone whose clock is 9 minutes ahead rings`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", callId = "$UUID.${System.currentTimeMillis() + 9 * 60_000}"))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+    }
+
+    @Test
+    fun `an offer from 20 minutes ago doesn't ring, and Diagnostics says why`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", callId = "$UUID.${System.currentTimeMillis() - 20 * 60_000}"))
+        verify(timeout = WAIT_MS) {
+            deliveryLog.callNotRung(CallNotRung.CLOCK, match { it in 20 * 60_000L..21 * 60_000L }, any())
+        }
+        assertNull(made.callState.value)
+    }
+
+    @Test
+    fun `an offer whose signature doesn't check out doesn't ring, and Diagnostics says why`() {
+        ed25519 = { false }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        verify(timeout = WAIT_MS) { deliveryLog.callNotRung(CallNotRung.SIGNATURE, any(), any()) }
+        assertNull(made.callState.value)
+    }
+
+    @Test
+    fun `another signal that doesn't check out leaves Diagnostics alone`() {
+        ed25519 = { it != "call_ice_candidate" }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_ice_candidate"))
+        // The offer after it is handled once the candidate is: by then the candidate was dropped.
+        made.handleIncomingSignal(signal("call_offer"))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+        verify(exactly = 0) { deliveryLog.callNotRung(any(), any(), any()) }
+    }
+
+    private companion object {
+        const val CALLER = "caller"
+        /** Without a time at its end, so never too old to ring for. */
+        const val CALL = "call-1"
+        const val UUID = "3f2b5c1e-1111-4222-8333-944455556666"
+        const val WAIT_MS = 10_000L
+    }
+}

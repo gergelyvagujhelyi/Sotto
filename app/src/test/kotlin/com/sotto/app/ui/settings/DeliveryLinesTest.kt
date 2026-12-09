@@ -1,6 +1,7 @@
 package com.sotto.app.ui.settings
 
 import com.sotto.app.R
+import com.sotto.app.connection.CallNotRung
 import com.sotto.app.connection.DeliveryLog
 import com.sotto.app.connection.DeliveryLogState
 import com.sotto.app.ui.text.UiText
@@ -16,7 +17,7 @@ class DeliveryLinesTest {
 
     @Test
     fun `nothing yet says None on every line`() {
-        assertEquals(List(4) { none }, lines(DeliveryLogState()))
+        assertEquals(List(5) { none }, lines(DeliveryLogState()))
     }
 
     @Test
@@ -26,6 +27,7 @@ class DeliveryLinesTest {
             secondTryAt = now - 2,
             pushAt = now - 3, pushDelayMs = 1_500,
             latePushAt = now - 4, latePushDelayMs = 12 * 60_000, latePushLowered = true,
+            callNotRungAt = now - 5, callNotRung = CallNotRung.CLOCK, callNotRungSkewMs = 14 * 60_000,
         )
         assertEquals(
             listOf(
@@ -33,6 +35,7 @@ class DeliveryLinesTest {
                 UiText.Plain("t${now - 2}"),
                 UiText.res(R.string.diag_push_value, UiText.res(R.string.diag_seconds, 1), "t${now - 3}"),
                 UiText.res(R.string.diag_push_value_lowered, UiText.res(R.string.diag_minutes, 12), "t${now - 4}"),
+                UiText.res(R.string.diag_call_not_rung_clock, UiText.res(R.string.diag_minutes, 14), "t${now - 5}"),
             ),
             lines(log),
         )
@@ -44,11 +47,12 @@ class DeliveryLinesTest {
         val log = DeliveryLogState(
             slowSendAt = old, slowSendMs = 45_000, secondTryAt = old,
             pushAt = old, pushDelayMs = 900, latePushAt = old, latePushDelayMs = 60_000,
+            callNotRungAt = old, callNotRung = CallNotRung.SIGNATURE,
         )
         val shown = lines(log)
         assertEquals(listOf(none, none), shown.take(2))
         assertEquals(UiText.res(R.string.diag_push_value, UiText.res(R.string.diag_seconds, 0), "t$old"), shown[2])
-        assertEquals(none, shown[3])
+        assertEquals(listOf(none, none), shown.drop(3))
     }
 
     @Test
@@ -67,7 +71,7 @@ class DeliveryLinesTest {
             network = com.sotto.app.connection.PushNetwork.WIFI, vpn = true,
         )
         val shown = deliveryLines(DeliveryLogState(latePushAt = at, latePushDelayMs = 48_000, latePushConditions = conditions), now) { "t$it" }
-        assertEquals(6, shown.size)
+        assertEquals(7, shown.size)
         assertEquals(UiText.res(R.string.diag_late_push_steps), shown[4].label)
         // 48 s in all; the process and its push service had started 2 s and 1 s before handling it.
         assertEquals(
@@ -141,8 +145,8 @@ class DeliveryLinesTest {
     fun `old or missing conditions add nothing`() {
         val old = now - DeliveryLog.RECENT_MS - 1
         val c = com.sotto.app.connection.PushConditions(standbyBucket = 10)
-        assertEquals(4, deliveryLines(DeliveryLogState(latePushAt = old, latePushDelayMs = 60_000, latePushConditions = c), now) { "t$it" }.size)
-        assertEquals(4, deliveryLines(DeliveryLogState(latePushAt = now - 1, latePushDelayMs = 60_000), now) { "t$it" }.size)
+        assertEquals(5, deliveryLines(DeliveryLogState(latePushAt = old, latePushDelayMs = 60_000, latePushConditions = c), now) { "t$it" }.size)
+        assertEquals(5, deliveryLines(DeliveryLogState(latePushAt = now - 1, latePushDelayMs = 60_000), now) { "t$it" }.size)
     }
 
     @Test
@@ -152,5 +156,13 @@ class DeliveryLinesTest {
         assertEquals(UiText.res(R.string.diag_minutes, 119), durationText(119 * 60_000L + 59_000))
         assertEquals(UiText.res(R.string.diag_hours, 2), durationText(120 * 60_000L))
         assertEquals(UiText.res(R.string.diag_seconds, 0), durationText(-5))
+    }
+
+    @Test
+    fun `each reason a call didn't ring has its line`() {
+        fun shown(reason: CallNotRung) = lines(DeliveryLogState(callNotRungAt = now - 6, callNotRung = reason)).last()
+        assertEquals(UiText.res(R.string.diag_call_not_rung_signature, "t${now - 6}"), shown(CallNotRung.SIGNATURE))
+        assertEquals(UiText.res(R.string.diag_call_not_rung_keys, "t${now - 6}"), shown(CallNotRung.NO_KEYS))
+        assertEquals(UiText.res(R.string.diag_call_not_rung_error, "t${now - 6}"), shown(CallNotRung.ERROR))
     }
 }
