@@ -1591,7 +1591,8 @@ class GroupRepositoryImpl @Inject constructor(
 
     /**
      * Unread messages of [groupId] were deleted (their time ran out, or the history limit took
-     * them), and its unread count lowered with them: its notification no longer lists them.
+     * them), and its unread count lowered with them, or its count was found too high and lowered
+     * ([prune]): its notification no longer lists them, nor gives the old number.
      */
     suspend fun unreadMessagesGone(groupId: String) {
         val group = groupDao.get(groupId) ?: return
@@ -1604,8 +1605,32 @@ class GroupRepositoryImpl @Inject constructor(
     /** Drops what belongs to messages that are gone, and held packets nobody came for. */
     suspend fun prune() {
         groupDao.clearPreviewsWithoutMessage()
-        // No group counts more unread than there are messages for it.
-        groupDao.capAllUnreadToUnseen()
+        // No group counts more unread than there are messages for it, and the notification of one
+        // whose count went down no longer gives the old number. Not stopped between the two (the
+        // counts are right afterwards, and wouldn't be found again); a failure here doesn't keep
+        // the rest of the pruning from being done.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val lowered = try {
+                groupDao.lowerCountsLeftTooHigh()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            // One group failing doesn't stop the next (a job's own cancellation can't reach in here).
+            lowered.forEach { id ->
+                runCatching {
+                    val status = GroupStatus.fromWire(groupDao.get(id)?.status ?: return@runCatching)
+                    // Not an invitation's: it says who invited the user, which is no stored message,
+                    // and rebuilt it would go before they answer.
+                    if (status == GroupStatus.INVITED || status == GroupStatus.JOINING) return@runCatching
+                    // Only posted again with the right number, never taken down: with nothing unread
+                    // left, what shows is no counted message (a reaction), and it stays.
+                    if (messageDao.getUnseenGroupTexts(id, 1).isEmpty()) return@runCatching
+                    unreadMessagesGone(id)
+                }
+            }
+        }
         groupDao.pruneOrphanCopies()
         groupDao.pruneOrphanReactions()
         groupDao.pruneHeld(env.now() - HELD_KEEP_MS)

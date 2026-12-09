@@ -6,6 +6,7 @@ import com.sotto.app.data.local.dao.ConversationDao
 import com.sotto.app.data.local.dao.GroupDao
 import com.sotto.app.data.local.dao.MessageDao
 import com.sotto.app.data.local.dao.UnreadCount
+import com.sotto.app.data.local.dao.UnseenGroupText
 import com.sotto.app.data.local.dao.UnseenGroupMessage
 import com.sotto.app.data.local.entity.ContactEntity
 import com.sotto.app.data.local.entity.ConversationEntity
@@ -60,7 +61,9 @@ class FakeGroupDao : GroupDao {
     override suspend fun capUnreadToUnseen(id: String) {
         groups[id]?.let { groups[id] = it.copy(unreadCount = minOf(it.unreadCount, messages.countUnseenIncoming(id))) }
     }
-    override suspend fun capAllUnreadToUnseen() { groups.keys.toList().forEach { capUnreadToUnseen(it) } }
+    override suspend fun groupsCountingTooMany() =
+        groups.values.filter { it.unreadCount > 0 && it.unreadCount > messages.countUnseenIncoming(it.id) }.map { it.id }
+    override suspend fun capUnreadToUnseenIn(ids: List<String>) { ids.forEach { capUnreadToUnseen(it) } }
     override suspend fun clearPreviewsWithoutMessage() {
         groups.replaceAll { _, g ->
             if (g.lastMessagePreview != null && messages.rows.values.none { it.conversationId == g.id && it.timestamp == g.lastMessageTimestamp }) {
@@ -209,6 +212,8 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
     // As the queries: rows keeps the order the messages were stored in, as rowid does.
     private fun countedUnread(chatId: String, unread: Int) =
         rows.values.filter { it.conversationId == chatId && !it.isOutgoing && it.state == "DELIVERED" }.takeLast(unread.coerceAtLeast(0))
+    override suspend fun getUnseenGroupTexts(groupId: String, limit: Int) =
+        countedUnread(groupId, minOf(limit, unreadOf(groupId))).map { UnseenGroupText(it.senderId, it.plaintext, it.timestamp) }
     override suspend fun countsAsUnread(chatId: String, messageId: String) =
         countedUnread(chatId, unreadOf(chatId)).any { it.id == messageId }
     override suspend fun chatsCountingUnread() =

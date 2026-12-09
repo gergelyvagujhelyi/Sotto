@@ -144,11 +144,51 @@ class MessageRepositoryImpl @Inject constructor(
             sweepWhole { messageDao.sweepExpired(now) },
             if (retentionDays > 0) sweepWhole { messageDao.sweepOlderThan(now - retentionDays * DAY_MS) } else null,
         ).firstOrNull()
-        runCatching { groups.get().prune() }
+        correctCounts()
+        tryOrNull { groups.get().prune() }
         sweepMedia()
         // Passed on once the rest is done: a background job that asked tries again.
         failed?.let { throw it }
     }
+
+    /**
+     * No chat counts more unread than there are messages for it (a group's: in prune), and the
+     * notification of one whose count went down no longer gives the old number. Not to be
+     * stopped between the two: the counts are right afterwards, and the next sweep wouldn't name
+     * these chats again. A job told to stop before it goes no further.
+     */
+    private suspend fun correctCounts() {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val lowered = tryOrNull { conversationDao.lowerCountsLeftTooHigh() } ?: return@withContext
+            // One chat failing doesn't stop the next (a job's own cancellation can't reach in here).
+            lowered.forEach { id -> runCatching { countLowered(id) } }
+        }
+    }
+
+    /**
+     * The count of the chat [id] was found too high and lowered: its notification gives the right
+     * number. Not a request's: it says "Wants to connect", which is no stored message, and rebuilt
+     * it would go before the request is answered (a request from before 0.7.49 counted that line).
+     */
+    private suspend fun countLowered(id: String) {
+        val chat = conversationDao.getByIdOnce(id) ?: return
+        if (!chat.isApproved) return
+        // Only posted again with the right number, never taken down: with nothing unread left,
+        // what shows is no counted message (a reaction, which isn't stored), and it stays.
+        if (messageDao.getUnseenIncomingTexts(id, 1).isEmpty()) return
+        unreadMessagesGone(id)
+    }
+
+    /** [block]'s result, or null when it fails. A stopped job stops here: its cancellation is passed on. */
+    private suspend fun <T> tryOrNull(block: suspend () -> T): T? =
+        try {
+            block()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
 
     /**
      * One delete of the sweep, whole: the delete, which takes the unread messages among what it
@@ -179,7 +219,8 @@ class MessageRepositoryImpl @Inject constructor(
      * Unread messages of the chat or group [id] were deleted: a disappearing message whose time
      * ran out, or one the history limit took. Its notification, if it shows, no longer lists
      * them, and goes when nothing unread is left. Until this, the text of a message that had
-     * disappeared stayed in the notification shade for as long as the chat wasn't opened.
+     * disappeared stayed in the notification shade for as long as the chat wasn't opened. Also
+     * for a chat whose count was found too high and lowered (ConversationDao.lowerCountsLeftTooHigh).
      */
     private suspend fun unreadMessagesGone(id: String) {
         val chat = conversationDao.getByIdOnce(id) ?: return groups.get().unreadMessagesGone(id)
@@ -1748,8 +1789,7 @@ class MessageRepositoryImpl @Inject constructor(
         // Emptied, and one fewer unread if the chat counted it.
         wipeReceivedUnsent(messageDao, mediaStore, target)
         // Nor more unread than there are messages for it: a count left too high is put right here.
-        // Not for a request, which counts its "wants to connect": that is no message.
-        if (conversation.isApproved && target.state == MessageState.DELIVERED.name) conversationDao.capUnreadToUnseen(conversation.id)
+        if (target.state == MessageState.DELIVERED.name) conversationDao.capUnreadToUnseen(conversation.id)
         // Its file is no longer anyone's to fetch (the sender drops it from the store too).
         target.attachmentId?.let { id -> runCatching { apiService.deleteAttachment(id) } }
         notePreviewUnsent(target)
