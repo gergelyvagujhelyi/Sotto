@@ -1532,9 +1532,13 @@ class CallManager @Inject constructor(
      * it goes in the call history as a missed call, with its notification, as a call whose offer
      * came too late to ring does. Not if it's there already (it rang here, or its offer came
      * marked ended) or is still this phone's call (it rang; it is recorded when it ends).
-     * [sentAt] is when the relay took the notice; the entry has the call's own time.
+     * [sentAt] is when the relay took the notice; the entry has the call's own time. Only from a
+     * contact who isn't one only through a group.
      */
     internal suspend fun recordMissedCallNotice(callerId: String, callId: String, sentAt: Long) {
+        // Someone known only from a group gets no one-to-one chat from it (nor a chat that skips
+        // the message request).
+        val caller = contactDao.getByUserId(callerId)?.takeIf { !it.groupOnly } ?: return
         // In this order: a call that rang here is this phone's call, then being recorded as it
         // ended, then in the history.
         val ringsHere = signalMutex.withLock {
@@ -1551,7 +1555,6 @@ class CallManager @Inject constructor(
         // Under the lock the late offers' missed calls are checked and recorded under: one entry.
         missedCallLock.withLock {
             if (messageDao.getById("call-$callId") != null) return
-            val caller = contactDao.getByUserId(callerId) ?: return
             val missed = CallState(
                 callId = callId,
                 peerId = callerId,

@@ -139,6 +139,7 @@ class CallSignalChecksTest {
             coEvery { getByUserId(CALLER) } returns caller
             coEvery { getByUserId(OTHER_CALLER) } returns caller.copy(userId = OTHER_CALLER, displayName = "Björn")
             coEvery { getByUserId(STRANGER) } returns null
+            coEvery { getByUserId(GROUP_MEMBER) } returns caller.copy(userId = GROUP_MEMBER, displayName = "Linnea", groupOnly = true)
         }
         val signatures = mockk<CryptoEngine>(relaxed = true) {
             coEvery { verify(any(), any(), any()) } answers {
@@ -452,6 +453,15 @@ class CallSignalChecksTest {
     }
 
     @Test
+    fun `a call told of by someone known only from a group adds nothing`() {
+        val made = callManager()
+        val callId = "$UUID.${System.currentTimeMillis()}"
+        runBlocking { made.recordMissedCallNotice(GROUP_MEMBER, callId, System.currentTimeMillis()) }
+        coVerify(exactly = 0) { messageDao.insert(any()) }
+        coVerify(exactly = 0) { notifications.showMissedCallNotification(any(), any(), any()) }
+    }
+
+    @Test
     fun `a call told of twice is in the history once`() {
         val made = callManager()
         val callId = "$UUID.${System.currentTimeMillis()}"
@@ -549,6 +559,8 @@ class CallSignalChecksTest {
         const val OTHER_CALLER = "other-caller"
         /** Not a contact: their keys are looked up on the relay. */
         const val STRANGER = "stranger"
+        /** Known only from a group they share with the user (ContactEntity.groupOnly). */
+        const val GROUP_MEMBER = "group-member"
         /** Without a time at its end, so never too old to ring for. */
         const val CALL = "call-1"
         const val REDIAL = "call-2"
