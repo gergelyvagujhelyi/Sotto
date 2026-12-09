@@ -15,5 +15,16 @@ internal class SqlMessageDao(private val db: ScratchDb, rest: MessageDao = mockk
     override suspend fun lowerChatUnread(conversationId: String, by: Int) { db.run(LOWER_UNREAD_SQL, "conversationId" to conversationId, "by" to by) }
     override suspend fun lowerGroupUnread(id: String, by: Int) { db.run(LOWER_GROUP_UNREAD_SQL, "id" to id, "by" to by) }
 
+    override suspend fun chatsCountingUnread() =
+        db.query(CHATS_COUNTING_UNREAD_SQL).map { UnreadCount(it[0] as String, (it[1] as Long).toInt()) }
+    override suspend fun unreadExpiredIn(chatId: String, unread: Int, now: Long) =
+        count(UNREAD_EXPIRED_SQL, "chatId" to chatId, "unread" to unread, "now" to now)
+    override suspend fun unreadOlderThanIn(chatId: String, unread: Int, beforeTimestamp: Long) =
+        count(UNREAD_OLDER_THAN_SQL, "chatId" to chatId, "unread" to unread, "beforeTimestamp" to beforeTimestamp)
+    override suspend fun deleteExpired(now: Long) = db.run(DELETE_EXPIRED_SQL, "now" to now)
+    override suspend fun deleteAllOlderThan(beforeTimestamp: Long) = db.run(DELETE_ALL_OLDER_THAN_SQL, "beforeTimestamp" to beforeTimestamp)
+
     override suspend fun wipeReceivedUnsent(chatId: String, messageId: String) = super.wipeReceivedUnsent(chatId, messageId)
+    override suspend fun sweepExpired(now: Long) = super.sweepExpired(now)
+    override suspend fun sweepOlderThan(beforeTimestamp: Long) = super.sweepOlderThan(beforeTimestamp)
 }

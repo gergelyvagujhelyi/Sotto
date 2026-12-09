@@ -134,22 +134,60 @@ class MessageRepositoryImpl @Inject constructor(
 
     override suspend fun deleteExpiredMessages() {
         val now = System.currentTimeMillis()
-        var deleted = messageDao.deleteExpired(now)
         // Message-history retention (Settings → Message history).
         val retentionDays = try {
             settingsRepository.get().getPrivacySettings().first().localDataRetentionDays
         } catch (e: Exception) {
-            0 // settings unreadable: skip retention, but still clear expired previews below
+            0 // settings unreadable: skip retention, but still do the rest
         }
-        if (retentionDays > 0) {
-            deleted += messageDao.deleteAllOlderThan(now - retentionDays * DAY_MS)
-        }
-        if (deleted > 0) {
-            // Don't keep the plaintext of a deleted message in the conversation list.
-            conversationDao.clearPreviewsWithoutMessage()
-        }
+        val failed = listOfNotNull(
+            sweepWhole { messageDao.sweepExpired(now) },
+            if (retentionDays > 0) sweepWhole { messageDao.sweepOlderThan(now - retentionDays * DAY_MS) } else null,
+        ).firstOrNull()
         runCatching { groups.get().prune() }
         sweepMedia()
+        // Passed on once the rest is done: a background job that asked tries again.
+        failed?.let { throw it }
+    }
+
+    /**
+     * One delete of the sweep, whole: the delete, which takes the unread messages among what it
+     * deletes off their chats' counts in the same step ([MessageDao.sweepExpired]); then the chat
+     * list's lines, which mustn't keep the words of a deleted message; then the notifications
+     * of the chats that lost unread messages, which still list them. Not to be stopped between
+     * them (a background job is, when the connection goes): which chats lost what is only known
+     * here, and the next sweep deletes nothing and wouldn't look again. A delete that fails
+     * names no chat and is returned, for the rest of the sweep to be done first; a step after
+     * it that fails doesn't stop the next.
+     */
+    private suspend fun sweepWhole(delete: suspend () -> com.sotto.app.data.local.dao.Swept): Throwable? {
+        // A job that was told to stop goes no further than the delete it was in: coming out of
+        // the block below doesn't notice by itself.
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val swept = runCatching { delete() }.getOrElse { return@withContext it }
+            if (swept.deleted > 0) {
+                runCatching { conversationDao.clearPreviewsWithoutMessage() }
+                runCatching { groups.get().dropLinesOfGoneMessages() }
+            }
+            swept.lostUnread.forEach { chat -> runCatching { unreadMessagesGone(chat) } }
+            null
+        }
+    }
+
+    /**
+     * Unread messages of the chat or group [id] were deleted: a disappearing message whose time
+     * ran out, or one the history limit took. Its notification, if it shows, no longer lists
+     * them, and goes when nothing unread is left. Until this, the text of a message that had
+     * disappeared stayed in the notification shade for as long as the chat wasn't opened.
+     */
+    private suspend fun unreadMessagesGone(id: String) {
+        val chat = conversationDao.getByIdOnce(id) ?: return groups.get().unreadMessagesGone(id)
+        // The open chat shows no notification.
+        if (id == activeConversationId) return
+        notificationManager.refreshAfterUnsend(
+            id, chat.contactId, contactDao.getByUserId(chat.contactId)?.displayName ?: chat.contactId.take(8),
+        )
     }
 
     /**
