@@ -20,8 +20,7 @@ class ClearUnreadTest {
     private val conversationDao = mockk<ConversationDao>(relaxed = true)
     private val messageDao = mockk<MessageDao>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
-    /** The chat is still open when its count is cleared, unless a test says otherwise. */
-    private val messages = mockk<MessageRepository> { coEvery { clearUnreadIfOpen(any()) } returns true }
+    private val messages = mockk<MessageRepository>(relaxed = true)
     private val repository = ConversationRepositoryImpl(
         conversationDao = conversationDao,
         messageDao = messageDao,
@@ -44,18 +43,8 @@ class ClearUnreadTest {
         repository.clearUnread("conv-1")
 
         // The count, in one step with messages being counted (OpenChatUnreadTest).
-        coVerify { messages.clearUnreadIfOpen("conv-1") }
+        coVerify { messages.clearOpenedChatUnread("conv-1") }
         verify { notifications.cancelNotification("conv-1", "peer-1") }
-    }
-
-    @Test
-    fun `a chat closed again before its count was cleared keeps its notifications`() = runTest {
-        // They list what it counts, which stays.
-        coEvery { messages.clearUnreadIfOpen("conv-1") } returns false
-
-        repository.clearUnread("conv-1")
-
-        verify(exactly = 0) { notifications.cancelNotification(any(), any()) }
     }
 
     /** A message request as the chat list holds it: not accepted yet. */

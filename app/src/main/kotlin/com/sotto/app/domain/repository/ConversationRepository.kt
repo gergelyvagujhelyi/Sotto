@@ -11,7 +11,7 @@ interface ConversationRepository {
     suspend fun approveConversation(conversationId: String)
     /**
      * The chat [conversationId] was opened: nothing in it is unread, and its notifications go.
-     * Not when it was closed again first ([MessageRepository.clearUnreadIfOpen]).
+     * Called as [MessageRepository.clearOpenedChatUnread] says.
      */
     suspend fun clearUnread(conversationId: String)
     suspend fun deleteConversation(conversationId: String)

@@ -124,18 +124,17 @@ class MessageRepositoryImpl @Inject constructor(
 
     /**
      * Held while a received message's chat is asked "is it open?" and the message counted, and
-     * while an opened chat's count is cleared ([clearUnreadIfOpen]): neither falls between the
+     * while an opened chat's count is cleared ([clearOpenedChatUnread]): neither falls between the
      * other's two steps (#119). Only these steps, which are quick: never a wait on the network.
+     * Fair: whoever asks for it first has it first.
      */
     private val openChatCount = kotlinx.coroutines.sync.Mutex()
 
-    override suspend fun clearUnreadIfOpen(conversationId: String): Boolean = openChatCount.withLock {
-        // Closed again before this ran (a message was being counted): a message counted since was
-        // counted for a closed chat, and stays. What it counted before stays too, until the chat
-        // is opened again.
-        if (conversationId != activeConversationId) return@withLock false
+    override suspend fun clearOpenedChatUnread(conversationId: String) = openChatCount.withLock {
+        // Whatever was counted before this asked for its turn came before the chat was opened, and
+        // is cleared even when the chat was closed again meanwhile. A message counted after that
+        // waits for this, and then counts if the chat is closed by then.
         conversationDao.clearUnread(conversationId)
-        true
     }
 
     /** Expiry for a new user message under the disappearing-messages setting, or null if off. */
@@ -1711,7 +1710,7 @@ class MessageRepositoryImpl @Inject constructor(
         }
         val shownText = messageDao.previewOf(entity, context)
 
-        // Asked and counted in one step against the chat being opened ([clearUnreadIfOpen]).
+        // Asked and counted in one step against the chat being opened ([clearOpenedChatUnread]).
         val isActive = openChatCount.withLock {
             val open = conversationId == activeConversationId
             updateConversationPreview(

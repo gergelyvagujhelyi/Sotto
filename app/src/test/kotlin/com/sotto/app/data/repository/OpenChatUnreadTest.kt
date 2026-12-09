@@ -22,13 +22,14 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -126,10 +127,14 @@ class OpenChatUnreadTest {
         repo.fetchPendingAndWait()
     }
 
-    /** What the chat screen does as it comes on screen (with ConversationRepositoryImpl.clearUnread). */
-    private suspend fun open(): Boolean {
+    /**
+     * What the chat screen does as it comes on screen (ChatViewModel.onScreenResumed, through
+     * ConversationRepositoryImpl.clearUnread): the chat is marked open, and its clear asks for its
+     * turn before this returns. Its own coroutine: the clear may have to wait.
+     */
+    private fun TestScope.open(): Job {
         repo.setActiveConversation("conv")
-        return repo.clearUnreadIfOpen("conv")
+        return launch(start = CoroutineStart.UNDISPATCHED) { repo.clearOpenedChatUnread("conv") }
     }
 
     private fun notified() = coVerify { notifications.showMessageNotification("peer", any(), "Hej", "conv", any(), any()) }
@@ -138,7 +143,7 @@ class OpenChatUnreadTest {
     fun `opening a chat clears what it counted, and a message that comes while it is open isn't counted`() = runTest {
         unread = 2
 
-        assertTrue(open())
+        open().join()
         assertEquals(0, unread)
 
         receive("Hej")
@@ -152,22 +157,26 @@ class OpenChatUnreadTest {
         notified()
     }
 
+    /** The next message's count waits at the database until [release] completes. */
+    private fun countWaits(counting: CompletableDeferred<Unit>, release: CompletableDeferred<Unit>) {
+        coEvery { conversationDao.updatePreview("conv", any(), any(), any()) } coAnswers {
+            counting.complete(Unit)
+            release.await()
+            unread += arg<Int>(3)
+        }
+    }
+
     @Test
     fun `a message taken for one of a closed chat and counted as the chat opens goes with the open's clear`() = runTest {
         // It was asked "is its chat open?" just before the chat was opened, and is being counted.
         val counting = CompletableDeferred<Unit>()
         val mayCount = CompletableDeferred<Unit>()
-        coEvery { conversationDao.updatePreview("conv", any(), any(), any()) } coAnswers {
-            counting.complete(Unit)
-            mayCount.await()
-            unread += arg<Int>(3)
-        }
+        countWaits(counting, mayCount)
         val receiving = launch { receive("Hej") }
         counting.await()
 
         // The chat comes on screen: its clear waits for the count.
-        val opening = launch { open() }
-        runCurrent()
+        val opening = open()
         mayCount.complete(Unit)
         receiving.join()
         opening.join()
@@ -186,8 +195,7 @@ class OpenChatUnreadTest {
             mayClear.await()
             unread = 0
         }
-        var cleared: Boolean? = null
-        val opening = launch { cleared = open() }
+        val opening = open()
         clearing.await()
 
         // Closed again while its count is being cleared; then a message comes.
@@ -199,37 +207,34 @@ class OpenChatUnreadTest {
         receiving.join()
 
         // Before, the message was counted first and the clear came after it: nothing counted.
-        assertEquals(true, cleared)
         assertEquals(1, unread)
         notified()
     }
 
     @Test
-    fun `a chat closed again before its clear could run keeps its count`() = runTest {
+    fun `a chat closed again while its clear waits is cleared all the same, and what comes after it counts`() = runTest {
         unread = 1
         // A message is being counted for the chat, which isn't open yet.
         val counting = CompletableDeferred<Unit>()
         val mayCount = CompletableDeferred<Unit>()
-        coEvery { conversationDao.updatePreview("conv", any(), any(), any()) } coAnswers {
-            counting.complete(Unit)
-            mayCount.await()
-            unread += arg<Int>(3)
-        }
-        val receiving = launch { receive("Hej") }
+        countWaits(counting, mayCount)
+        val first = launch { receive("Först") }
         counting.await()
 
-        // Opened and closed before the count is done: the clear runs only after it, and the chat
-        // is closed by then. What it counted stays; nothing counted is taken away.
-        var cleared: Boolean? = null
-        val opening = launch { cleared = open() }
-        runCurrent()
+        // Opened and closed before that count is done; then the next message comes. The clear
+        // asked for its turn first, so it goes before the next message's count.
+        val opening = open()
         repo.clearActiveConversation("conv")
+        coEvery { conversationDao.updatePreview("conv", any(), any(), any()) } answers { unread += arg<Int>(3) }
+        val next = launch { receive("Hej") }
+        runCurrent()
         mayCount.complete(Unit)
-        receiving.join()
+        first.join()
         opening.join()
+        next.join()
 
-        assertEquals(false, cleared)
-        assertEquals(2, unread)
-        assertFalse(repo.clearUnreadIfOpen("conv"))
+        // What came before the chat was opened was on screen; what came after it was closed counts.
+        assertEquals(1, unread)
+        notified()
     }
 }

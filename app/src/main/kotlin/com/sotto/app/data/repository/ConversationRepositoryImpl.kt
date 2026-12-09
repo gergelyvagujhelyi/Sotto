@@ -111,8 +111,7 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     override suspend fun clearUnread(conversationId: String) {
-        // Closed again already: its count stays, and so do its notifications, which list what it counts.
-        if (!messages.get().clearUnreadIfOpen(conversationId)) return
+        messages.get().clearOpenedChatUnread(conversationId)
         // The user is looking at the chat: its notifications are seen, the missed-call one too
         // (the chat shows those calls), so the next missed call counts from one.
         val contactId = conversationDao.getByIdOnce(conversationId)?.contactId
