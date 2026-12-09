@@ -25,6 +25,7 @@ internal fun peerVerdict(silentForMs: Long): PeerVerdict = when {
 internal class PeerAudioWatch(startedAt: Long) {
     private var lastBytes = -1L
     private var lastArrivalAt = startedAt
+    private var lastReadAt = startedAt
 
     /** Record [receivedBytes] read at [now]; returns how long nothing has arrived. */
     fun silentFor(receivedBytes: Long, now: Long): Long {
@@ -32,6 +33,13 @@ internal class PeerAudioWatch(startedAt: Long) {
             lastBytes = receivedBytes
             lastArrivalAt = now
         }
+        lastReadAt = now
         return now - lastArrivalAt
     }
+
+    /**
+     * How long nothing had arrived as of the last reading: silence the readings have seen. It
+     * doesn't grow between readings, so readings that fail to come never look like silence.
+     */
+    val silentAtLastReading: Long get() = lastReadAt - lastArrivalAt
 }
