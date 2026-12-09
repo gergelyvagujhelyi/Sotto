@@ -6,11 +6,13 @@ The client fetches encrypted envelopes directly from this server after wake-up.
 
 import asyncio
 import logging
+import time
 import warnings
 from datetime import timedelta
 from typing import Optional
 
 from app.config import FIREBASE_CREDENTIALS
+from app.services.metrics import metrics
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +92,17 @@ async def _clear_stale_token(recipient_id: str, failed_token: str, column: str =
         logger.exception("Failed to clear stale FCM token for %s", recipient_id[:8])
 
 
+def _send_timed(send, message) -> None:
+    """Hands [message] to Firebase ([send]), in a worker thread, and puts how long Firebase took
+    into /metrics: totals only, no timeline of pushes. Timed in the thread, so a wait for a free
+    thread doesn't count. Refused or failed calls count too."""
+    started = time.monotonic()
+    try:
+        send(message)
+    finally:
+        metrics.record_push(time.monotonic() - started)
+
+
 async def send_push_notification(
     fcm_token: Optional[str] = None,
     recipient_id: Optional[str] = None,
@@ -145,7 +158,7 @@ async def send_push_notification(
                 ),
                 **target,
             )
-        await asyncio.to_thread(messaging.send, message)
+        await asyncio.to_thread(_send_timed, messaging.send, message)
         return True
     except Exception as e:
         error_name = type(e).__name__
