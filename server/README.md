@@ -13,6 +13,7 @@ Privacy-first encrypted message relay built with Python and FastAPI.
 - Deletes envelopes after recipient acknowledgement
 - Purges undelivered messages older than a configurable TTL (default 30 days)
 - Rate-limits senders to prevent abuse (a token bucket per account: a burst of `MESSAGE_BURST` sends, 160 by default, refilled at `MESSAGE_RATE_PER_MINUTE`, 240 a minute; a group message is one send per member)
+- Counts files sent through its object store against the sender's 30-day allowance (`ATTACHMENT_MONTHLY_BYTES_PER_USER`) by their size, once: a file sent to a group goes up once, and each of up to 31 members downloads it, without counting more. That costs nothing on a store without download (egress) fees, such as Tigris; on a store that charges for downloads, a group file costs up to 31 times its size in downloads (#51)
 
 ## What the server does NOT do
 

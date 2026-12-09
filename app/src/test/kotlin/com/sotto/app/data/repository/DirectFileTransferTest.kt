@@ -180,6 +180,7 @@ class DirectFileTransferTest {
             backgroundOffers = mockk(relaxed = true),
             receiveRetries = ReceiveRetries.inMemory(),
             deliveryLog = mockk(relaxed = true),
+            calls = javax.inject.Provider { mockk(relaxed = true) },
         )
     }
 

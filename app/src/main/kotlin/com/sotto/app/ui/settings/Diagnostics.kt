@@ -57,14 +57,15 @@ fun durationText(ms: Long): UiText {
     return when {
         seconds < 120 -> UiText.res(com.sotto.app.R.string.diag_seconds, seconds.toInt())
         minutes < 120 -> UiText.res(com.sotto.app.R.string.diag_minutes, minutes.toInt())
-        else -> UiText.res(com.sotto.app.R.string.diag_hours, (minutes / 60).toInt())
+        else -> UiText.res(com.sotto.app.R.string.diag_hours, (minutes / 60).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
     }
 }
 
 /**
  * The delivery lines of Diagnostics, from [log] at [now], with times written by [date]: was a
  * late message held on the sending phone (a slow send, a send moved to a new connection) or on
- * the way to this one (a late or lowered push)? What's older than a week isn't news.
+ * the way to this one (a late or lowered push)? And why the last call that reached this phone
+ * didn't ring. What's older than a week isn't news.
  */
 fun deliveryLines(
     log: com.sotto.app.connection.DeliveryLogState,
@@ -96,7 +97,30 @@ fun deliveryLines(
             UiText.res(com.sotto.app.R.string.diag_late_push),
             if (recent(log.latePushAt)) push(log.latePushAt, log.latePushDelayMs, log.latePushLowered) else none,
         ),
-    ) + (log.latePushConditions?.takeIf { recent(log.latePushAt) }?.let { pushDetailLines(log.latePushAt, log.latePushDelayMs, it) }.orEmpty())
+    ) + (log.latePushConditions?.takeIf { recent(log.latePushAt) }?.let { pushDetailLines(log.latePushAt, log.latePushDelayMs, it) }.orEmpty()) +
+        DiagnosticsLine(
+            UiText.res(com.sotto.app.R.string.diag_call_not_rung),
+            log.callNotRung?.takeIf { recent(log.callNotRungAt) }?.let { callNotRungValue(it, log.callNotRungSkewMs, date(log.callNotRungAt)) } ?: none,
+        )
+}
+
+/** [ms] up to the unit [durationText] shows it in: a whole minute, or past 2 hours a whole hour. */
+private fun roundUp(ms: Long): Long {
+    val unit = if (ms > 120 * 60_000L) 60 * 60_000L else 60_000L
+    return ms.coerceAtMost(Long.MAX_VALUE - unit).let { (it + unit - 1) / unit * unit }
+}
+
+/** Why the last call that reached this phone didn't ring, and when ([at], written out). */
+private fun callNotRungValue(reason: com.sotto.app.connection.CallNotRung, skewMs: Long, at: String): UiText = when (reason) {
+    com.sotto.app.connection.CallNotRung.CLOCK -> UiText.res(
+        if (skewMs < 0) com.sotto.app.R.string.diag_call_not_rung_ahead else com.sotto.app.R.string.diag_call_not_rung_behind,
+        // Rounded up: one refused just past the 13 minutes says 14, not 13.
+        durationText(roundUp(if (skewMs < 0) -skewMs else skewMs)),
+        at,
+    )
+    com.sotto.app.connection.CallNotRung.SIGNATURE -> UiText.res(com.sotto.app.R.string.diag_call_not_rung_signature, at)
+    com.sotto.app.connection.CallNotRung.NO_KEYS -> UiText.res(com.sotto.app.R.string.diag_call_not_rung_keys, at)
+    com.sotto.app.connection.CallNotRung.ERROR -> UiText.res(com.sotto.app.R.string.diag_call_not_rung_error, at)
 }
 
 /**

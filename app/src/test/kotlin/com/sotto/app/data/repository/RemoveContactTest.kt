@@ -26,6 +26,7 @@ class RemoveContactTest {
         contactDao = contactDao,
         notificationManager = dagger.Lazy { notifications },
         blockedUserDao = mockk<BlockedUserDao>(relaxed = true),
+        messages = dagger.Lazy { mockk() },
     )
 
     @Test

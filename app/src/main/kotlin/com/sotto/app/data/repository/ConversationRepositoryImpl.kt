@@ -19,6 +19,8 @@ class ConversationRepositoryImpl @Inject constructor(
     private val contactDao: com.sotto.app.data.local.dao.ContactDao,
     private val notificationManager: dagger.Lazy<com.sotto.app.notification.ChatNotificationManager>,
     private val blockedUserDao: com.sotto.app.data.local.dao.BlockedUserDao,
+    /** Clears an opened chat's count in one step with its messages being counted (#119). */
+    private val messages: dagger.Lazy<com.sotto.app.domain.repository.MessageRepository>,
 ) : ConversationRepository {
 
     override fun getConversations(): Flow<List<Conversation>> {
@@ -82,8 +84,14 @@ class ConversationRepositoryImpl @Inject constructor(
         // too; every sweep lowers that, and this puts it right for one accepted before a sweep ran.
         conversationDao.capUnreadToUnseen(conversationId)
         // Whatever becomes of the notification, the request is accepted: no failure here is
-        // passed on to the caller, which has the user's name still to send.
-        runCatching { settleRequestNotification(chat) }
+        // passed on to the caller, which has the user's name still to send. A caller that was
+        // stopped is stopped here, as it would be at its next step.
+        try {
+            settleRequestNotification(chat)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
     }
 
     /**
@@ -94,8 +102,8 @@ class ConversationRepositoryImpl @Inject constructor(
     private suspend fun settleRequestNotification(chat: ConversationEntity) {
         val notifications = notificationManager.get()
         // None in the shade (accepted in the open chat, or swiped away): nothing to take away,
-        // and nothing to put back below.
-        if (!notifications.isShowing(chat.id)) return
+        // and nothing to put back below. One posted a moment ago counts, though Android may not list it yet.
+        if (!notifications.showsOrJustPosted(chat.id)) return
         // What a notification lists: their messages that the chat counts as unread.
         if (messageDao.unreadToNotify(chat.id) > 0) return
         notifications.cancelNotification(chat.id)
@@ -109,11 +117,15 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     override suspend fun clearUnread(conversationId: String) {
-        conversationDao.clearUnread(conversationId)
-        // The user is looking at the chat: its notifications are seen, the missed-call one too
-        // (the chat shows those calls), so the next missed call counts from one.
-        val contactId = conversationDao.getByIdOnce(conversationId)?.contactId
-        notificationManager.get().cancelNotification(conversationId, contactId)
+        // Whole, also when the chat screen goes (Back) while the clear waits for its turn. The
+        // same dispatcher: it still asks for that turn before it suspends.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            messages.get().clearOpenedChatUnread(conversationId)
+            // The user is looking at the chat: its notifications are seen, the missed-call one too
+            // (the chat shows those calls), so the next missed call counts from one.
+            val contactId = conversationDao.getByIdOnce(conversationId)?.contactId
+            notificationManager.get().cancelNotification(conversationId, contactId)
+        }
     }
 
     override suspend fun deleteConversation(conversationId: String) {

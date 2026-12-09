@@ -40,11 +40,13 @@ import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.resolve
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -88,6 +90,9 @@ class CallManager @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val ringer: IncomingRinger,
     private val inPersonVerifier: com.sotto.app.crypto.InPersonVerifier,
+    private val deliveryLog: com.sotto.app.connection.DeliveryLog,
+    /** Sends the notice of a call that never rang on the other phone (#126). */
+    private val messages: javax.inject.Provider<com.sotto.app.domain.repository.MessageRepository>,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -194,6 +199,13 @@ class CallManager @Inject constructor(
     private class CallLink(val callId: String, val isCaller: Boolean) {
         /** call_answer already taken: a replayed or repeated one must not reset the call. */
         var answered = false
+        /** Caller: true once the offer reached the relay, false if it didn't; null until it is sent. */
+        var offerOut: CompletableDeferred<Boolean>? = null
+        /**
+         * Caller: a signal of this call came from the phone called (ringing, answer, busy …): it had
+         * the offer. A call over without one never rang there, and that phone is told (#126).
+         */
+        var peerReached = false
         /** Callee: the caller was a contact before this call, one the user added or accepted. */
         var peerTrusted = false
         /** Caller: the offer proposed a direct call. */
@@ -316,10 +328,29 @@ class CallManager @Inject constructor(
     private val callsEndedBeforeOffer = LinkedHashMap<String, Long>()
     /** One missed call at a time is checked against the chat and recorded (handleIncomingSignal). */
     private val missedCallLock = kotlinx.coroutines.sync.Mutex()
+    /**
+     * Calls ("sender|callId") their caller told us never rang here (recordMissedCallNotice), so an
+     * offer of theirs that comes after doesn't ring. Apart from [callsEndedBeforeOffer]: many
+     * notices at once mustn't push real early hangups out. Guarded by [signalMutex].
+     */
+    private val callsToldMissed = LinkedHashMap<String, Long>()
+    /** Calls that ended here and whose history entry is being written ([endCall]): a notice leaves them to it. */
+    private val callsBeingRecorded: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /** When a contact's missing ML-DSA key was last looked up (sender id → ms), for call signals. */
     private val mlDsaLookups = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** One such lookup at a time per sender (see handleIncomingSignal). */
     private val mlDsaLookupLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+    /**
+     * The turn of the last call signal to come: done once that signal is applied, dropped, or
+     * gives its place up, and the ones before it are done. The next signal waits for it, so
+     * signals are applied in the order they came although their signatures are checked side by
+     * side, away from the main thread (handleIncomingSignal). Across calls and senders too: a
+     * hangup and the call after it (a redial, or someone else's call) must keep their order, or
+     * the call finds the one before still going and gets "busy". A signal that has to wait for
+     * the relay (a key lookup) gives its place up: the others don't wait for the network, and
+     * may pass it, as they could before the checks left the main thread.
+     */
+    private val lastSignalTurn = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Unit>?>(null)
     /** Guards [endCall] against concurrent invocation — only the first caller proceeds. */
     private val endCallGuard = AtomicBoolean(false)
     private val _callError = MutableStateFlow<UiText?>(null)
@@ -334,22 +365,10 @@ class CallManager @Inject constructor(
             return
         }
 
-        // Reset the guard so endCall() works for this new call. A previous
-        // call's delayed cleanup coroutine may not have reset it yet.
-        endCallGuard.set(false)
-
         // "<uuid>.<send time>": the call id is covered by our signature, so the
         // relay can't change the time, and the callee rejects stale offers.
         val callId = "${UUID.randomUUID()}.${System.currentTimeMillis()}"
-        val callLink = CallLink(callId, isCaller = true)
-        link = callLink
-        _callState.value = CallState(
-            callId = callId,
-            peerId = peerId,
-            peerDisplayName = peerDisplayName,
-            direction = CallDirection.OUTGOING,
-            status = CallStatus.CONNECTING,
-        )
+        val callLink = startOutgoing(callId, peerId, peerDisplayName)
 
         scope.launch {
             // Without internet the call can't start: say so, instead of a bare "Call failed".
@@ -370,9 +389,10 @@ class CallManager @Inject constructor(
                 logDebug("Creating SDP offer")
                 val sdp = webRtcEngine?.createOffer()
                     ?: throw IllegalStateException("WebRTC engine not initialized")
-                if (_callState.value?.callId != callId) {
+                if (_callState.value?.callId != callId || link !== callLink) {
                     // Ended while the offer was made: hung up, or it gave way to the peer's
                     // call when both called at once. Sent now, the peer would note a missed call.
+                    // (A call hung up keeps its id on the end screen for a moment: its link is gone.)
                     logDebug("Call ended before its offer went out: not sending it")
                     return@launch
                 }
@@ -383,7 +403,14 @@ class CallManager @Inject constructor(
                     direct = if (callLink.directOffered) 1 else 0,
                     quality = callLink.qualityOffered,
                 )
-                val result = sendSignal(peerId, "call_offer", callId, json.encodeToString(offer))
+                // Set before the send: a hangup while it is on its way waits for how it went.
+                val offerOut = CompletableDeferred<Boolean>().also { callLink.offerOut = it }
+                var result: Boolean? = null
+                try {
+                    result = sendSignal(peerId, "call_offer", callId, json.encodeToString(offer))
+                } finally {
+                    offerOut.complete(result != null)
+                }
                 if (result == null) {
                     logWarn("call_offer failed to send — network error")
                     endCall(if (hasInternet()) CallStatus.FAILED else CallStatus.NO_NETWORK, callId)
@@ -409,6 +436,29 @@ class CallManager @Inject constructor(
         }
     }
 
+    /** The call [initiateCall] starts, before anything has gone out for it. */
+    private fun startOutgoing(callId: String, peerId: String, peerDisplayName: String): CallLink {
+        // Reset the guard so endCall() works for this new call. A previous
+        // call's delayed cleanup coroutine may not have reset it yet.
+        endCallGuard.set(false)
+        val callLink = CallLink(callId, isCaller = true)
+        link = callLink
+        _callState.value = CallState(
+            callId = callId,
+            peerId = peerId,
+            peerDisplayName = peerDisplayName,
+            direction = CallDirection.OUTGOING,
+            status = CallStatus.CONNECTING,
+        )
+        return callLink
+    }
+
+    /** For a test: a call of ours whose offer is out, as [initiateCall] leaves it (WebRTC can't run in one). */
+    @androidx.annotation.VisibleForTesting
+    internal fun offerSentForTest(callId: String, peerId: String, peerDisplayName: String) {
+        startOutgoing(callId, peerId, peerDisplayName).offerOut = CompletableDeferred(true)
+    }
+
     /** Whether the phone has a network that reaches the internet; a call needs one to start. */
     private fun hasInternet(): Boolean {
         val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return true
@@ -418,7 +468,34 @@ class CallManager @Inject constructor(
 
     fun handleIncomingSignal(signal: CallSignalDto) {
         logDebug("Incoming signal: ${signal.signalType}")
+        // Anything about our call from the phone we call: it had the offer. Marked as it comes, on
+        // the main thread, before its checks: a call ended while its ringing is still being checked
+        // did ring there. It only keeps the missed-call notice (#126) from going, so a signal that
+        // later fails its checks costs no more than that notice.
+        link?.takeIf { it.isCaller && it.callId == signal.callId && _callState.value?.peerId == signal.senderId }
+            ?.peerReached = true
+        // Signals are checked side by side, but applied in the order they came: each waits for
+        // the one before it ([lastSignalTurn]).
+        val turn = CompletableDeferred<Unit>()
+        val previousTurn = lastSignalTurn.getAndSet(turn)
+        val turnPassed = AtomicBoolean(false)
+        /**
+         * This signal's place goes to the next one, which then waits only for the ones before
+         * this. Done once it is applied or dropped, or before a key lookup (the relay may take
+         * long), after which this one is applied whenever it is done. A signal that waits for
+         * nothing but its checks keeps its place: a check held up holds up the ones after it, as
+         * it did when they all ran on the main thread.
+         */
+        fun passTurn() {
+            if (!turnPassed.compareAndSet(false, true)) return
+            if (previousTurn == null) turn.complete(Unit) else previousTurn.invokeOnCompletion { turn.complete(Unit) }
+        }
         scope.launch {
+            /** Why this offer doesn't ring, for Settings > Diagnostics (other signals ring nothing). */
+            fun notRung(reason: com.sotto.app.connection.CallNotRung, skewMs: Long = 0) {
+                // Written away from the main thread: the first write reads the log from storage.
+                if (signal.signalType == "call_offer") scope.launch(diagnosticsDispatcher) { deliveryLog.callNotRung(reason, skewMs) }
+            }
             // --- Contact resolution + signature verification outside the mutex
             // so network requests don't block ICE candidate / hangup processing.
             val verifiedContact: com.sotto.app.data.local.entity.ContactEntity
@@ -430,6 +507,7 @@ class CallManager @Inject constructor(
                 if (blockedUserDao.isBlocked(signal.senderId)) return@launch
                 if (signal.signature.isEmpty()) {
                     logWarn("Rejecting unsigned call signal from ${signal.senderId.take(8)}")
+                    notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
                     return@launch
                 }
                 var contact = contactDao.getByUserId(signal.senderId)
@@ -443,9 +521,11 @@ class CallManager @Inject constructor(
                         // save after the signature is verified to prevent an
                         // attacker from polluting the contacts table.
                         logDebug("Contact not found locally for ${signal.senderId.take(8)}, fetching from server")
+                        passTurn()
                         contact = fetchContactBundle(signal.senderId)
                         if (contact == null) {
                             logWarn("Rejecting call signal from unknown contact ${signal.senderId.take(8)} — server lookup failed")
+                            notRung(com.sotto.app.connection.CallNotRung.NO_KEYS)
                             return@launch
                         }
                         logDebug("Fetched key bundle for ${signal.senderId.take(8)}")
@@ -459,18 +539,27 @@ class CallManager @Inject constructor(
                     lengthPrefixed(signal.encryptedPayload.toByteArray(Charsets.UTF_8)) +
                     lengthPrefixed(signal.kemCiphertext.toByteArray(Charsets.UTF_8))
                 val sig = Base64.decode(signal.signature, Base64.NO_WRAP)
-                var valid = cryptoEngine.verify(sigPayload, sig, contact.publicSigningKey)
+                // The checks take tens of milliseconds: not on the main thread (#123).
+                var valid = withContext(Dispatchers.Default) { cryptoEngine.verify(sigPayload, sig, contact.publicSigningKey) }
+                var newKeysUnavailable = false
                 if (!valid && !needsPersist) {
                     // Known contact: the peer may have rotated keys. Accept the new
                     // keys only if they are endorsed by the ones we trust.
+                    passTurn()
                     val check = keyVerifier.check(signal.senderId)
+                    newKeysUnavailable = check is com.sotto.app.crypto.KeyCheck.Unavailable
                     if (check is com.sotto.app.crypto.KeyCheck.Known && check.rotated) {
                         contact = check.contact
-                        valid = cryptoEngine.verify(sigPayload, sig, contact.publicSigningKey)
+                        val rotated = contact
+                        valid = withContext(Dispatchers.Default) { cryptoEngine.verify(sigPayload, sig, rotated.publicSigningKey) }
                     }
                 }
                 if (!valid) {
                     logWarn("Call signal signature verification failed for ${signal.senderId.take(8)}")
+                    notRung(
+                        if (newKeysUnavailable) com.sotto.app.connection.CallNotRung.NO_KEYS
+                        else com.sotto.app.connection.CallNotRung.SIGNATURE,
+                    )
                     return@launch
                 }
                 // ML-DSA-65 post-quantum signature verification: REQUIRED, as for messages
@@ -482,6 +571,8 @@ class CallManager @Inject constructor(
                 // contact it filled in (they used to skip it and be dropped).
                 if (contact.pqcSigningKey.isEmpty() && !needsPersist) {
                     val lookupLock = mlDsaLookupLocks.computeIfAbsent(signal.senderId) { kotlinx.coroutines.sync.Mutex() }
+                    // Another signal's lookup is running: this one waits for the relay too.
+                    if (lookupLock.isLocked) passTurn()
                     lookupLock.lock()
                     try {
                         val stored = contactDao.getByUserId(signal.senderId)
@@ -490,6 +581,7 @@ class CallManager @Inject constructor(
                         if (contact.pqcSigningKey.isEmpty() &&
                             (lastLookup == null || System.currentTimeMillis() - lastLookup > ML_DSA_LOOKUP_GAP_MS)
                         ) {
+                            passTurn()
                             val result = keyVerifier.check(signal.senderId)
                             if (result is com.sotto.app.crypto.KeyCheck.Known) contact = result.contact
                             // An answer counts for a minute; no answer (the relay unreachable) is
@@ -504,28 +596,39 @@ class CallManager @Inject constructor(
                 }
                 if (contact.pqcSigningKey.isEmpty() || signal.pqcSignature.isEmpty()) {
                     logWarn("Rejecting call signal from ${signal.senderId.take(8)} without ML-DSA")
+                    // No ML-DSA key for the caller: not on the phone, and not found (or not asked for again yet).
+                    notRung(
+                        if (contact.pqcSigningKey.isEmpty()) com.sotto.app.connection.CallNotRung.NO_KEYS
+                        else com.sotto.app.connection.CallNotRung.SIGNATURE,
+                    )
                     return@launch
                 }
                 run {
                     try {
                         val pqcSig = Base64.decode(signal.pqcSignature, Base64.NO_WRAP)
-                        val pqcValid = pqcProvider.verify(sigPayload, pqcSig, contact.pqcSigningKey)
+                        val pqcKey = contact.pqcSigningKey
+                        val pqcValid = withContext(Dispatchers.Default) { pqcProvider.verify(sigPayload, pqcSig, pqcKey) }
                         if (!pqcValid) {
                             logWarn("ML-DSA signature verification failed for ${signal.senderId.take(8)}")
+                            notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
                             return@launch
                         }
                         logDebug("ML-DSA signature verified for ${signal.signalType} from ${signal.senderId.take(8)}")
                     } catch (e: Exception) {
+                        ensureActive() // This handling was cancelled: no note. (A timeout inside it is an ERROR.)
                         logWarn("ML-DSA verification error for ${signal.senderId.take(8)}: ${e.message}")
+                        notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
                         return@launch
                     }
                 }
                 logDebug("Signature verified for ${signal.signalType} from ${signal.senderId.take(8)}")
-                if (signal.signalType == "call_offer" && isStaleOffer(signal.callId)) {
+                val offerSkew = if (signal.signalType == "call_offer") callOfferSkew(signal.callId, System.currentTimeMillis()) else null
+                if (offerSkew != null && offerSkew !in -OFFER_MAX_SKEW_MS..OFFER_MAX_SKEW_MS) {
                     // A replayed old offer (the relay can store and resend signed
-                    // signals; the in-memory duplicate cache only covers 5 minutes
-                    // and is gone after a restart): don't ring for it.
+                    // signals; the in-memory duplicate cache is gone after a restart),
+                    // or the caller's clock is further off than the relay allows: don't ring for it.
                     logWarn("Rejecting stale call offer from ${signal.senderId.take(8)}")
+                    notRung(com.sotto.app.connection.CallNotRung.CLOCK, offerSkew)
                     return@launch
                 }
                 if (signal.signalType == "call_offer") {
@@ -538,9 +641,16 @@ class CallManager @Inject constructor(
                 }
                 verifiedContact = contact
             } catch (e: Exception) {
+                ensureActive() // This handling was cancelled: no note. (A timeout inside it is an ERROR.)
                 logError("Failed to verify signal: ${signal.signalType}", e)
+                notRung(com.sotto.app.connection.CallNotRung.ERROR)
                 return@launch
             }
+
+            // Applied in the order the signals came: an offer's ICE candidates and hangup, or the
+            // next call, are checked alongside it and may be done first. (One that gave its place
+            // up for a lookup still waits for those before it; the ones after it don't wait.)
+            previousTurn?.join()
 
             // --- Replay check + lightweight validation under the mutex (no I/O).
             // All _pendingNewContact reads/writes are inside this lock so the
@@ -554,9 +664,10 @@ class CallManager @Inject constructor(
                 // Reject replayed signals (same signature = same signal)
                 val now = System.currentTimeMillis()
                 // Evict expired entries via iterator to avoid ConcurrentModificationException.
+                // Oldest first (insertion order): the first one still fresh ends the sweep.
                 val iter = seenSignalSignatures.entries.iterator()
                 while (iter.hasNext()) {
-                    if (now - iter.next().value > SIGNATURE_TTL_MS) iter.remove()
+                    if (now - iter.next().value > SIGNATURE_TTL_MS) iter.remove() else break
                 }
                 // Key by the decoded bytes: the Base64 decoder ignores junk characters,
                 // so the raw string could be varied to bypass the cache.
@@ -574,14 +685,21 @@ class CallManager @Inject constructor(
                     seenSignalSignatures.remove(seenSignalSignatures.keys.first())
                 }
                 earlyIceCandidates.entries.removeAll { now - it.value.first > EARLY_SIGNAL_TTL_MS }
-                callsEndedBeforeOffer.entries.removeAll { now - it.value > SIGNATURE_TTL_MS }
+                callsEndedBeforeOffer.entries.removeAll { now - it.value > EARLY_HANGUP_TTL_MS }
+                callsToldMissed.entries.removeAll { now - it.value > EARLY_HANGUP_TTL_MS }
                 val earlyKey = "${signal.senderId}|${signal.callId}"
                 when (signal.signalType) {
                     "call_offer" -> {
                         // Its hangup came first, or with it in a delivery from the relay (marked
-                        // ended): a missed call, without ringing for it.
-                        if (callsEndedBeforeOffer.remove(earlyKey) != null || signal.ended) {
-                            logDebug("Ignoring offer for a call the caller already hung up")
+                        // ended), or its caller told us it never rang (#126): a missed call,
+                        // without ringing for it. Both marks go (either is enough).
+                        val endedEarly = callsEndedBeforeOffer.remove(earlyKey) != null
+                        val toldMissed = callsToldMissed.remove(earlyKey) != null
+                        if (endedEarly || toldMissed || signal.ended) {
+                            logDebug(
+                                if (toldMissed && !endedEarly && !signal.ended) "Ignoring offer for a call its caller told us never rang here"
+                                else "Ignoring offer for a call the caller already hung up",
+                            )
                             earlyIceCandidates.remove(earlyKey)
                             missedCallToRecord = CallState(
                                 callId = signal.callId,
@@ -711,6 +829,7 @@ class CallManager @Inject constructor(
                     }
                 }
             } // signalMutex
+            passTurn() // (Unless it gave its place up before a lookup.)
 
             // --- Heavy processing outside the mutex (network I/O, decrypt, WebRTC)
             try {
@@ -760,6 +879,9 @@ class CallManager @Inject constructor(
                     endCall(CallStatus.FAILED, signal.callId)
                 }
             }
+        }.invokeOnCompletion {
+            // Dropped, or ended early: the next signal may go once the ones before it have.
+            passTurn()
         }
     }
 
@@ -1234,8 +1356,29 @@ class CallManager @Inject constructor(
         _callState.value = endingState?.copy(status = status, reconnecting = false)
         ringingTimeoutJob?.cancel()
         ringingTimeoutJob = null
+        val endingLink = link
         link?.cancel()
         link = null
+        // Our offer went out and nothing came back from the phone we called: it never rang there.
+        // Its offer is gone from the relay after 2 minutes; this waits there like any message, so
+        // that phone still learns of the call when it is back (#126). Not for a call that gave way
+        // to the peer's (record = false): that one rings at once.
+        val offerOut = endingLink?.offerOut
+        if (record && endingState != null && endingLink != null && offerOut != null && endingLink.isCaller &&
+            endingLink.callId == endingState.callId && !endingLink.peerReached
+        ) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    // Hung up while the offer was on its way: only if it got there.
+                    if (!offerOut.await()) return@launch
+                    messages.get().sendMissedCallNotice(endingState.peerId, endingState.callId)
+                    logInfo("Told the other phone of the call it didn't ring for")
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    logWarn("Couldn't tell the other phone of the call it didn't ring for: ${e.message}")
+                }
+            }
+        }
         releaseTones()
         callSounds.stopLoop()
         val engine = webRtcEngine
@@ -1289,8 +1432,13 @@ class CallManager @Inject constructor(
 
         // Record the call event in conversation history
         if (endingState != null && record) {
+            callsBeingRecorded += endingState.callId
             scope.launch {
-                recordCallEvent(endingState, status)
+                try {
+                    recordCallEvent(endingState, status)
+                } finally {
+                    callsBeingRecorded -= endingState.callId
+                }
             }
         }
 
@@ -1313,7 +1461,7 @@ class CallManager @Inject constructor(
      * Insert a call event message into the conversation so calls appear
      * in the chat history alongside text messages.
      */
-    private suspend fun recordCallEvent(callState: CallState, endStatus: CallStatus) {
+    private suspend fun recordCallEvent(callState: CallState, endStatus: CallStatus, at: Long? = null) {
         try {
             val localUserId = keyManager.getUserId() ?: return
             val peerId = callState.peerId
@@ -1343,7 +1491,8 @@ class CallManager @Inject constructor(
             // Find or create conversation for this peer
             val conversationId = getOrCreateConversationId(peerId)
 
-            val now = System.currentTimeMillis()
+            // [at]: a call told of late goes in the history at its time.
+            val now = at ?: System.currentTimeMillis()
             val messageId = "call-${callState.callId}"
 
             messageDao.insert(
@@ -1362,8 +1511,13 @@ class CallManager @Inject constructor(
                 )
             )
 
-            // Update the conversation preview
-            updateConversationPreview(conversationId, peerId, callEventPreview(messageState, endStatus, wasConnected).resolve(context), now)
+            // Update the conversation preview; for a call told of late, only if nothing came after it.
+            val preview = callEventPreview(messageState, endStatus, wasConnected).resolve(context)
+            if (at == null) {
+                updateConversationPreview(conversationId, peerId, preview, now)
+            } else {
+                conversationDao.updatePreviewIfLatest(conversationId, preview, at)
+            }
 
             // Show missed call notification for incoming calls the user didn't answer or reject
             if (notifiesMissedCall(messageState, endStatus)) {
@@ -1377,6 +1531,49 @@ class CallManager @Inject constructor(
             logDebug("Recorded call event: $messageState, duration=${durationSeconds}s")
         } catch (e: Exception) {
             logError("Failed to record call event", e)
+        }
+    }
+
+    /**
+     * [callerId]'s call [callId] never rang here, and their app told us once it was over (#126):
+     * it goes in the call history as a missed call, with its notification, as a call whose offer
+     * came too late to ring does. Not if it's there already (it rang here, or its offer came
+     * marked ended) or is still this phone's call (it rang; it is recorded when it ends).
+     * [sentAt] is when the relay took the notice; the entry has the call's own time. Only from a
+     * contact who isn't one only through a group, and who has a chat here or is verified.
+     */
+    internal suspend fun recordMissedCallNotice(callerId: String, callId: String, sentAt: Long) {
+        // Someone known only from a group gets no one-to-one chat from it (nor a chat that skips
+        // the message request).
+        val caller = contactDao.getByUserId(callerId)?.takeIf { !it.groupOnly } ?: return
+        // Nor does one not verified whose chat is gone: a chat with them comes back as a request,
+        // by their message (recordCallEvent would make it an accepted one).
+        if (!caller.verified && conversationDao.getByContactId(callerId) == null) return
+        // In this order: a call that rang here is this phone's call, then being recorded as it
+        // ended, then in the history.
+        val ringsHere = signalMutex.withLock {
+            if (_callState.value?.callId == callId) return@withLock true
+            // Its offer may still come (the relay keeps it for 2 minutes, and the notice may come
+            // first): the call is over, so that offer is a missed call, without ringing.
+            callsToldMissed["$callerId|$callId"] = System.currentTimeMillis()
+            while (callsToldMissed.size > MAX_EARLY_CALLS) {
+                callsToldMissed.remove(callsToldMissed.keys.first())
+            }
+            false
+        }
+        if (ringsHere || callId in callsBeingRecorded) return
+        // Under the lock the late offers' missed calls are checked and recorded under: one entry.
+        missedCallLock.withLock {
+            if (messageDao.getById("call-$callId") != null) return
+            val missed = CallState(
+                callId = callId,
+                peerId = callerId,
+                peerDisplayName = caller.displayName,
+                direction = CallDirection.INCOMING,
+                status = CallStatus.ENDED,
+            )
+            // (The relay gives 0 for a message it has no time for.)
+            recordCallEvent(missed, CallStatus.ENDED, at = missedCallTime(callId, sentAt.takeIf { it > 0 } ?: System.currentTimeMillis()))
         }
     }
 
@@ -1410,13 +1607,6 @@ class CallManager @Inject constructor(
     ) {
         conversationDao.updatePreview(conversationId, preview, timestamp, unreadDelta = 0)
     }
-
-    /**
-     * True if [callId] carries a send time ("<uuid>.<millis>") outside the accepted
-     * window. Call ids without one (older clients) are accepted.
-     */
-    private fun isStaleOffer(callId: String): Boolean =
-        isStaleCallOffer(callId, System.currentTimeMillis(), OFFER_MAX_SKEW_MS)
 
     /** No TURN relay available in a release build: refusing to connect directly (IP leak). */
     private class NoRelayException : IllegalStateException("No TURN relay available")
@@ -2444,6 +2634,8 @@ class CallManager @Inject constructor(
      * the next call's request.
      */
     private val tdlsDispatcher = Dispatchers.IO.limitedParallelism(1)
+    /** Diagnostics notes of calls that didn't ring, written one at a time in the order they came. */
+    private val diagnosticsDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val tdlsGuard by lazy {
         val wifi = context.getSystemService(android.net.wifi.WifiManager::class.java)
         TdlsGuard { address, enabled ->
@@ -2477,13 +2669,32 @@ class CallManager @Inject constructor(
     companion object {
         private const val TAG = "CallManager"
         private const val MAX_PENDING_ICE_CANDIDATES = 100
-        private const val SIGNATURE_TTL_MS = 5 * 60 * 1000L // 5 minutes
+        /**
+         * Offers whose time ("<uuid>.<millis>") is further than this from this phone's clock are
+         * taken for replays and don't ring. The relay lets each phone's clock be 5 minutes off
+         * (TOKEN_MAX_AGE_MS, server/app/auth.py), so two phones can be 10 minutes apart, and it
+         * keeps an offer for a phone that isn't connected for up to 2 minutes
+         * (_PENDING_SIGNAL_TTL, server/app/services/websocket_manager.py); a minute more for the
+         * rest of the way (the relay waiting for an answer before it keeps the offer, the push,
+         * the sign-in). It was 5 minutes: phones more than that apart never rang each other (#124).
+         */
+        private const val OFFER_MAX_SKEW_MS = 13 * 60_000L
+        /**
+         * How long a signal is remembered as seen: for as long as an offer can pass the time
+         * check after it came (up to twice the window, for an offer whose time is ahead of
+         * this phone's clock), so a repeat of one is caught while the check would let it by.
+         */
+        private const val SIGNATURE_TTL_MS = 2 * OFFER_MAX_SKEW_MS
+        /** How long a hangup that came before its offer is kept for that offer. */
+        private const val EARLY_HANGUP_TTL_MS = 5 * 60_000L
         /** A contact stored without its ML-DSA key is looked up again at most this often. */
         private const val ML_DSA_LOOKUP_GAP_MS = 60_000L
-        /** Offers older/newer than this are rejected (covers clock skew between phones;
-         *  matches [SIGNATURE_TTL_MS] so the duplicate cache covers the rest). */
-        private const val OFFER_MAX_SKEW_MS = SIGNATURE_TTL_MS
-        private const val MAX_SEEN_SIGNATURES = 500
+        /**
+         * Seen signals kept at most: enough for [SIGNATURE_TTL_MS] of them, so an offer isn't
+         * pushed out by the signals after it while a repeat of it could still ring (the relay
+         * lets a phone send 100 call signals a minute, MAX_CALL_SIGNALS_PER_MINUTE).
+         */
+        private const val MAX_SEEN_SIGNATURES = 2_600
         /** Calls for which early candidates / early hangups are remembered. */
         private const val MAX_EARLY_CALLS = 8
         /** Early ICE candidates older than this are useless (offer never came). */
@@ -2543,11 +2754,33 @@ class CallManager @Inject constructor(
 }
 
 
-/** See [CallManager]: "<uuid>.<millis>" call ids older/newer than [maxSkewMs] are stale. */
-internal fun isStaleCallOffer(callId: String, nowMs: Long, maxSkewMs: Long): Boolean {
-    val sentAt = callId.substringAfterLast('.', "").toLongOrNull() ?: return false
-    return kotlin.math.abs(nowMs - sentAt) > maxSkewMs
+/**
+ * When a call told of by a missed-call notice (#126) started: the time in its id, the caller's
+ * clock when it called. [sentAt] (when the relay took the notice, its clock) when there is none,
+ * or it is after [sentAt] or more than [MISSED_CALL_NOTICE_WINDOW_MS] before it: the notice goes
+ * out as the call ends, a minute or two after it started.
+ */
+internal fun missedCallTime(callId: String, sentAt: Long): Long {
+    val started = callId.substringAfterLast('.', "").toLongOrNull() ?: return sentAt
+    return if (started <= sentAt && sentAt - started <= MISSED_CALL_NOTICE_WINDOW_MS) started else sentAt
 }
+
+/** How long before its notice a call may have started: its 60 s of calling, and clocks 5 minutes off with room. */
+internal const val MISSED_CALL_NOTICE_WINDOW_MS = 15 * 60_000L
+
+/**
+ * How far behind [nowMs] the time in a "<uuid>.<millis>" call id is (negative: ahead of it);
+ * null for an id without one (older apps), which is never too old to ring for. A time so far
+ * off that the difference doesn't fit in a Long counts as [Long.MAX_VALUE] behind.
+ */
+internal fun callOfferSkew(callId: String, nowMs: Long): Long? =
+    callId.substringAfterLast('.', "").toLongOrNull()?.let {
+        try {
+            Math.subtractExact(nowMs, it)
+        } catch (_: ArithmeticException) {
+            Long.MAX_VALUE
+        }
+    }
 
 /**
  * JSON of the encrypted call payloads. Defaults are left out and unknown keys ignored, so

@@ -134,6 +134,7 @@ class MessageSigningAndResetTest {
             backgroundOffers = backgroundOffers,
             receiveRetries = receiveRetries,
             deliveryLog = deliveryLog,
+            calls = javax.inject.Provider { mockk(relaxed = true) },
         )
 
     @After
@@ -745,7 +746,7 @@ class MessageSigningAndResetTest {
         coEvery { messageDao.wipeReceivedUnsent("conv", "m1") } returns false
         receiveUnsend("m1")
         coVerify { messageDao.wipeReceivedUnsent("conv", "m1") }
-        coVerify { notifications.refreshAfterUnsend("conv", "peer", any()) }
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", any(), any()) }
     }
 
     @Test
@@ -753,7 +754,7 @@ class MessageSigningAndResetTest {
         coEvery { messageDao.getById("m1") } returns received("m1")
         repo.setActiveConversation("conv")
         receiveUnsend("m1")
-        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any(), any()) }
     }
 
     @Test
@@ -781,6 +782,12 @@ class MessageSigningAndResetTest {
 
         coVerify { messageDao.wipeReceivedUnsent("conv", "m1") }
         coVerify { conversationDao.capUnreadToUnseen("conv") }
+        // Its notification is brought up to date as a request's: with nothing of theirs left, it
+        // still says they want to connect, and doesn't go.
+        val isRequest = io.mockk.slot<suspend () -> Boolean>()
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", any(), capture(isRequest)) }
+        coEvery { conversationDao.getByIdOnce("conv") } returns conversation(false)
+        assertTrue(isRequest.captured())
     }
 
     private fun conversation(approved: Boolean) = com.sotto.app.data.local.entity.ConversationEntity(

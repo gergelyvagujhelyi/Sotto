@@ -112,6 +112,14 @@ class GroupRepositoryImpl @Inject constructor(
         activeGroupId = groupId
     }
 
+    /**
+     * Held while a received message's group is asked "is it open?" and the message counted, and
+     * while an open group's count is cleared ([markRead]): neither falls between the other's two
+     * steps (#119, as MessageRepositoryImpl's for chats). Only these steps, which are quick.
+     * Fair: whoever asks for it first has it first.
+     */
+    private val openGroupCount = Mutex()
+
     /** Sends the outbox in the background (WorkManager, once there's a network). */
     fun scheduleOutbox() = env.scheduleOutbox()
 
@@ -1399,9 +1407,13 @@ class GroupRepositoryImpl @Inject constructor(
         )
         messageDao.insert(entity)
         val senderName = nameOf(group.id, packet.sender)
-        val active = activeGroupId == group.id
         val shown = shownText(entity)
-        groupDao.updatePreview(group.id, withSender(shown, senderName), inbound.timestamp, if (active) 0 else 1)
+        // Asked and counted in one step against the group being opened ([markRead]).
+        val active = openGroupCount.withLock {
+            val open = activeGroupId == group.id
+            groupDao.updatePreview(group.id, withSender(shown, senderName), inbound.timestamp, if (open) 0 else 1)
+            open
+        }
         if (!active) env.notifyMessage(group, packet.sender, senderName, shown, isReaction = false, names = memberNames(group.id))
     }
 
@@ -1421,7 +1433,10 @@ class GroupRepositoryImpl @Inject constructor(
         // A reaction to the user's own message is notified, as in a 1:1 chat.
         if (targetRow.senderId == me && activeGroupId != group.id) {
             val name = nameOf(group.id, packet.sender)
-            env.notifyMessage(group, packet.sender, name, env.reactionText(emoji, env.preview(targetRow)), isReaction = true, names = memberNames(group.id))
+            env.notifyMessage(
+                group, packet.sender, name, env.reactionText(emoji, quotedInReaction(targetRow, env::preview)), isReaction = true, names = memberNames(group.id),
+                reactionTo = targetRow.id,
+            )
         }
     }
 
@@ -1443,7 +1458,7 @@ class GroupRepositoryImpl @Inject constructor(
         row.attachmentId?.let { id -> runCatching { transport.get().deleteAttachment(id) } }
         notePreviewUnsent(group.id, row, nameOf(group.id, row.senderId))
         // Whether it was counted or not: an unsent message's words mustn't stay in the shade.
-        if (activeGroupId != group.id) runCatching { env.refreshAfterUnsend(group, memberNames(group.id)) }
+        if (activeGroupId != group.id) refreshGroupNotification(group)
     }
 
     /** The group list shows the note when [row] (or for an album's photo, the album) was the group's latest message. */
@@ -1596,7 +1611,17 @@ class GroupRepositoryImpl @Inject constructor(
      */
     suspend fun unreadMessagesGone(groupId: String) {
         val group = groupDao.get(groupId) ?: return
-        if (activeGroupId != groupId) runCatching { env.refreshAfterUnsend(group, memberNames(groupId)) }
+        if (activeGroupId != groupId) refreshGroupNotification(group)
+    }
+
+    /** [group]'s notification is brought up to date; failing at that changes nothing else. A stopped caller is stopped here. */
+    private suspend fun refreshGroupNotification(group: GroupEntity) {
+        try {
+            env.refreshAfterUnsend(group, memberNames(group.id))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
     }
 
     /** No group's line in the chat list keeps the words of a message that is gone (deleted by the sweep). */
@@ -1637,8 +1662,17 @@ class GroupRepositoryImpl @Inject constructor(
     }
 
     override suspend fun markRead(groupId: String) {
-        groupDao.clearUnread(groupId)
-        env.cancelNotification(groupId)
+        // Whole, also when the group's screen goes (Back) while the clear waits for its turn. The
+        // same dispatcher: it still asks for that turn before it suspends.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            openGroupCount.withLock {
+                // Whatever was counted before this asked for its turn is cleared, even when the group
+                // was closed again meanwhile. A message counted after that waits for this, and counts
+                // if the group is closed by then.
+                groupDao.clearUnread(groupId)
+            }
+            env.cancelNotification(groupId)
+        }
         receipts.get().markGroupRead(groupId)
     }
 

@@ -133,6 +133,8 @@ import com.sotto.app.ui.components.DaySeparator
 import com.sotto.app.ui.components.TopBarIconButton
 import com.sotto.app.ui.components.Avatar
 import com.sotto.app.ui.components.KeyChangeEventItem
+import com.sotto.app.ui.text.asString
+import com.sotto.app.ui.text.namedText
 import com.sotto.app.ui.components.MessageBubble
 import com.sotto.app.ui.components.MessageRequestActions
 import com.sotto.app.ui.components.SoftButton
@@ -702,7 +704,7 @@ fun ChatContent(
     var pickedPhotos by rememberSaveable(stateSaver = UriListSaver) { mutableStateOf(emptyList<android.net.Uri>()) }
     var lastHd by rememberSaveable { mutableStateOf(false) }
     val photoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM),
+        PickPhotosInOrder(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM),
     ) { uris ->
         // Older phones' pickers don't enforce the limit: the first ones are kept, and the user hears it.
         if (uris.distinct().size > com.sotto.app.domain.model.MediaPayload.MAX_ALBUM) {
@@ -917,6 +919,7 @@ fun ChatContent(
                                     contactBlocked = isBlocked,
                                     now = now,
                                     contactName = (row as? ChatRow.Entry)?.message?.let(quoteAuthor) ?: quoteName,
+                                    peerName = contactName.takeIf { group == null },
                                     onReactionsClick = { id?.let { reactionsFor = it } },
                                     pickRequested = (row as? ChatRow.Entry)?.holds(pickFor) == true,
                                     albumSending = (row as? ChatRow.Entry)?.message?.albumId?.let { it in albumsSending } == true,
@@ -966,7 +969,7 @@ fun ChatContent(
                                 icon = Icons.Rounded.PersonOff,
                                 tint = MaterialTheme.colorScheme.error,
                                 title = stringResource(R.string.chat_account_deleted),
-                                body = stringResource(R.string.chat_error_peer_deleted),
+                                body = namedText(contactName, R.string.chat_error_peer_deleted_named, R.string.chat_error_peer_deleted).asString(),
                                 modifier = guard,
                             )
                             SessionNotice.Reestablishing -> NoticeCard(
@@ -980,7 +983,7 @@ fun ChatContent(
                             SessionNotice.KeysRotated -> NoticeCard(
                                 icon = Icons.Rounded.Key,
                                 tint = SottoTheme.colors.warning,
-                                title = stringResource(R.string.chat_keys_rotated),
+                                title = namedText(contactName, R.string.chat_keys_rotated_named, R.string.chat_keys_rotated).asString(),
                                 body = stringResource(R.string.chat_keys_rotated_body),
                                 onClick = onReEstablishSession,
                                 modifier = guard,
@@ -1537,6 +1540,8 @@ private fun ChatRowItem(
     onRetry: (String) -> Unit,
     modifier: Modifier = Modifier,
     contactName: String = "",
+    /** The one-to-one chat's other person, for "Bjorn changed their keys"; null in a group. */
+    peerName: String? = null,
     /** Tapping the reactions under the message: who reacted (the sheet lives in ChatContent). */
     onReactionsClick: () -> Unit = {},
     /** The sheet's "Change your reaction" asked for the picker; [onPickHandled] once it's open. */
@@ -1575,6 +1580,7 @@ private fun ChatRowItem(
                 )
                 message.state.isKeyChangeEvent -> KeyChangeEventItem(
                     state = message.state,
+                    name = peerName,
                     timestamp = time,
                     modifier = modifier.padding(vertical = 6.dp),
                 )

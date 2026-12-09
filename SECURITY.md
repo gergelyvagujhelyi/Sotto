@@ -331,6 +331,7 @@ The name itself is public, because Certificate Transparency logs list every cert
 - **Copies aren't sent twice or re-encrypted.** Each copy is kept sealed (in the SQLCipher database) from before it leaves until the relay has it, under its own client id; a retry, also after the app was killed, sends exactly those bytes. Receipts mark only the copy they name.
 - **Blocking**: a blocked member's group messages are dropped like their 1:1 ones, and they get no copies. The admin can't add someone blocked.
 - **No group calls.**
+- **A group file's reservation can test account ids** (#52). `POST /v1/attachments` with `recipient_ids` answers 404 if any of up to 31 named accounts doesn't exist, so a member can learn whether 31 ids exist in one request, where a send tells it for one. Accepted as it is: only members of the relay can ask, ids are random (guessing blindly finds nothing; it only helps someone checking ids they already have), the 404 doesn't say which id is missing, and reservations are limited to 20 a minute per account, failed ones included.
 - **Account deletion**: the app offers to hand every group the user runs to another member first; otherwise the group freezes for the others once they hear of the deletion.
 
 ## Security Checklist

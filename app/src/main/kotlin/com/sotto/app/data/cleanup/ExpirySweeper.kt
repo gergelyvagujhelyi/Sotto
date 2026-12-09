@@ -25,7 +25,10 @@ import javax.inject.Singleton
  * time), media folders included, and almost always found nothing to do. Now it sweeps when the
  * next disappearing message or opened copy is due, at least once an hour, and each time Sotto
  * comes on screen. A timer stands still while the phone sleeps, so while something is waiting to
- * go it looks again at least every [PENDING_MAX_WAIT_MS], rather than once long after it was due.
+ * go it looks again at least every [PENDING_MAX_WAIT_MS], rather than once long after it was due;
+ * and it looks each time the phone's screen comes on, when what fell due while it slept would
+ * otherwise still show in the notification shade: it sweeps then if something is due by then (or
+ * the hourly sweep is).
  */
 @Singleton
 class ExpirySweeper @Inject constructor(
@@ -39,11 +42,15 @@ class ExpirySweeper @Inject constructor(
     /** How soon to try again something a sweep left overdue: doubles while sweeps keep failing. */
     private var retryMs = OVERDUE_RETRY_MS
 
-    /** Never returns. [onScreen]: Sotto is on screen (coming on screen sweeps). */
-    suspend fun run(onScreen: Flow<Boolean>) {
+    /**
+     * Never returns. [onScreen]: Sotto is on screen (coming on screen sweeps). [screenOn]: changes
+     * each time the phone's screen comes on or the phone is unlocked (it looks then whether a
+     * sweep is due).
+     */
+    suspend fun run(onScreen: Flow<Boolean>, screenOn: Flow<Int>) {
         while (true) {
             try {
-                combine(messageDao.observeNextExpiry().distinctUntilChanged(), fileDrop.openedCopies, onScreen) { next, _, screen -> next to screen }
+                combine(messageDao.observeNextExpiry().distinctUntilChanged(), fileDrop.openedCopies, onScreen, screenOn) { next, _, screen, _ -> next to screen }
                     .collectLatest { (nextExpiry, screen) ->
                         var force = screen && !wasOnScreen
                         wasOnScreen = screen

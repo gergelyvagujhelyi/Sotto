@@ -23,6 +23,7 @@ import com.sotto.app.domain.model.MediaPayload
 import com.sotto.app.domain.model.Message
 import com.sotto.app.domain.model.MessageMedia
 import com.sotto.app.domain.model.MessageState
+import com.sotto.app.domain.model.MissedCallPayload
 import com.sotto.app.domain.model.ProfilePayload
 import com.sotto.app.domain.model.ReactionPayload
 import com.sotto.app.domain.model.ReplyPayload
@@ -86,6 +87,8 @@ class MessageRepositoryImpl @Inject constructor(
     private val backgroundOffers: com.sotto.app.connection.BackgroundOfferStore,
     /** Settings > Diagnostics notes a message that took long to reach the relay. */
     private val deliveryLog: com.sotto.app.connection.DeliveryLog,
+    /** A call that never rang here, told of by its caller (MissedCallPayload), goes in the call history. */
+    private val calls: javax.inject.Provider<com.sotto.app.call.CallManager>,
 ) : MessageRepository, GroupTransport {
 
     override val fileProgress: kotlinx.coroutines.flow.StateFlow<Map<String, Float>> get() = fileDrop.progress
@@ -122,6 +125,28 @@ class MessageRepositoryImpl @Inject constructor(
         if (activeConversationId == conversationId) activeConversationId = null
     }
 
+    /**
+     * Held while a received message's chat is asked "is it open?" and the message counted, and
+     * while an opened chat's count is cleared ([clearOpenedChatUnread]): neither falls between the
+     * other's two steps (#119). Only these steps, which are quick: never a wait on the network.
+     * Fair: whoever asks for it first has it first.
+     */
+    private val openChatCount = kotlinx.coroutines.sync.Mutex()
+
+    override suspend fun clearOpenedChatUnread(conversationId: String) {
+        // Not stopped while it waits (the chat screen goes at once after Back): what the chat
+        // counted before it was opened would stay counted. The same dispatcher, so it still asks
+        // for its turn before it suspends.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            openChatCount.withLock {
+                // Whatever was counted before this asked for its turn came before the chat was
+                // opened, and is cleared even when the chat was closed again meanwhile. A message
+                // counted after that waits for this, and then counts if the chat is closed by then.
+                conversationDao.clearUnread(conversationId)
+            }
+        }
+    }
+
     /** Expiry for a new user message under the disappearing-messages setting, or null if off. */
     private suspend fun disappearingExpiry(): Long? {
         val duration = try {
@@ -146,6 +171,7 @@ class MessageRepositoryImpl @Inject constructor(
         ).firstOrNull()
         correctCounts()
         tryOrNull { groups.get().prune() }
+        refreshOutdatedNotifications()
         sweepMedia()
         // Passed on once the rest is done: a background job that asked tries again.
         failed?.let { throw it }
@@ -180,6 +206,26 @@ class MessageRepositoryImpl @Inject constructor(
         unreadMessagesGone(id)
     }
 
+    /**
+     * The notifications in the shade, checked against what is unread now: one that gives more
+     * unread messages than its chat or group has now is brought up to date (it lists what is
+     * still unread, or goes when nothing is and it keeps no line). The sweep's own list of the
+     * chats that lost unread messages ([sweepWhole]) is lost when Sotto stops between the delete
+     * and the notifications, and such a notification kept the deleted message's text until the
+     * chat was opened. At every sweep, so at each start too (ExpirySweeper).
+     */
+    private suspend fun refreshOutdatedNotifications() {
+        val shown = tryOrNull { notificationManager.shownUnreadCounts() } ?: return
+        if (shown.isEmpty()) return
+        val chatIds = tryOrNull { messageDao.chatIds() } ?: return
+        // A chat whose count can't be read just now is left for the next sweep (none is lower), not the rest.
+        val outdated = com.sotto.app.notification.outdatedNotifications(shown, chatIds) { id ->
+            tryOrNull { messageDao.unreadToNotify(id) } ?: Int.MAX_VALUE
+        }
+        // One chat failing doesn't stop the next.
+        outdated.forEach { id -> tryOrNull { unreadMessagesGone(id) } }
+    }
+
     /** [block]'s result, or null when it fails. A stopped job stops here: its cancellation is passed on. */
     private suspend fun <T> tryOrNull(block: suspend () -> T): T? =
         try {
@@ -192,8 +238,9 @@ class MessageRepositoryImpl @Inject constructor(
 
     /**
      * One delete of the sweep, whole: the delete, which takes the unread messages among what it
-     * deletes off their chats' counts in the same step ([MessageDao.sweepExpired]); then the chat
-     * list's lines, which mustn't keep the words of a deleted message; then the notifications
+     * deletes off their chats' counts in the same step, and the lines of the chats that lost
+     * their line's message off the chat list ([MessageDao.sweepExpired]); then the groups' lines,
+     * which mustn't keep the words of a deleted message either; then the notifications
      * of the chats that lost unread messages, which still list them. Not to be stopped between
      * them (a background job is, when the connection goes): which chats lost what is only known
      * here, and the next sweep deletes nothing and wouldn't look again. A delete that fails
@@ -206,10 +253,7 @@ class MessageRepositoryImpl @Inject constructor(
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
             val swept = runCatching { delete() }.getOrElse { return@withContext it }
-            if (swept.deleted > 0) {
-                runCatching { conversationDao.clearPreviewsWithoutMessage() }
-                runCatching { groups.get().dropLinesOfGoneMessages() }
-            }
+            if (swept.deleted > 0) runCatching { groups.get().dropLinesOfGoneMessages() }
             swept.lostUnread.forEach { chat -> runCatching { unreadMessagesGone(chat) } }
             null
         }
@@ -228,8 +272,11 @@ class MessageRepositoryImpl @Inject constructor(
         if (id == activeConversationId) return
         notificationManager.refreshAfterUnsend(
             id, chat.contactId, contactDao.getByUserId(chat.contactId)?.displayName ?: chat.contactId.take(8),
-        )
+        ) { isUnansweredRequest(id) }
     }
+
+    /** Whether the chat [id] is a request not answered yet, as it is now (Accept may have come since it was read). */
+    private suspend fun isUnansweredRequest(id: String): Boolean = conversationDao.getByIdOnce(id)?.isApproved == false
 
     /**
      * Removes media files whose message is gone. Messages go in bulk (disappearing,
@@ -904,6 +951,16 @@ class MessageRepositoryImpl @Inject constructor(
         }
 
     /**
+     * Sent like a profile: a [MissedCallPayload] in an ordinary envelope, stored as no message.
+     * One try, as the call ends; its fixed id keeps a repeat to one copy on the relay. Not
+     * cancellable once started: the ratchet has advanced by then.
+     */
+    override suspend fun sendMissedCallNotice(recipientId: String, callId: String) =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            sendUnstored(recipientId, MissedCallPayload.encode(callId), "missed:$callId")
+        }
+
+    /**
      * Shown at once, then sent like a profile: a [ReactionPayload] in an ordinary envelope,
      * stored as no message on either side. If it can't be sent, the reaction goes back to
      * what it was (unless the user changed it again meanwhile). Not cancellable once
@@ -1572,6 +1629,27 @@ class MessageRepositoryImpl @Inject constructor(
             return
         }
 
+        // A call of theirs that never rang here: it goes in the call history as missed. Not from
+        // someone who isn't a contact yet (a stranger's missed call leaves no trace, as when it
+        // rings): they don't become one through it.
+        if (MissedCallPayload.isMissedCall(plaintextStr)) {
+            if (newSenderKeys == null) {
+                recordSessionPqcStatus(dto.senderId)
+                MissedCallPayload.decode(plaintextStr)?.let { callId ->
+                    try {
+                        calls.get().recordMissedCallNotice(dto.senderId, callId, dto.timestamp)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Taken all the same: its ratchet key is used up, it can't be read again.
+                        if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.e("MessageRepo", "Missed-call notice failed: ${e.message}", e)
+                    }
+                }
+            }
+            receivedIds.add(dto.messageId)
+            return
+        }
+
         if (newSenderKeys != null) {
             // First contact from this sender, signature and decryption both OK.
             contact = newSenderKeys.toNewContact(verified = false)
@@ -1695,14 +1773,18 @@ class MessageRepositoryImpl @Inject constructor(
         }
         val shownText = messageDao.previewOf(entity, context)
 
-        val isActive = conversationId == activeConversationId
-        updateConversationPreview(
-            conversationId,
-            dto.senderId,
-            shownText,
-            dto.timestamp,
-            incrementUnread = !isActive,
-        )
+        // Asked and counted in one step against the chat being opened ([clearOpenedChatUnread]).
+        val isActive = openChatCount.withLock {
+            val open = conversationId == activeConversationId
+            updateConversationPreview(
+                conversationId,
+                dto.senderId,
+                shownText,
+                dto.timestamp,
+                incrementUnread = !open,
+            )
+            open
+        }
 
         // Show notification for messages outside the active conversation
         if (!isActive) {
@@ -1770,9 +1852,10 @@ class MessageRepositoryImpl @Inject constructor(
         notificationManager.showMessageNotification(
             senderId = senderId,
             senderName = contactDao.getByUserId(senderId)?.displayName ?: senderId.take(8),
-            messageBody = reactionNotificationText(emoji, target.preview(context)).resolve(context),
+            messageBody = reactionNotificationText(emoji, quotedInReaction(target) { it.preview(context) }).resolve(context),
             conversationId = conversation.id,
             isReaction = true,
+            reactionTo = target.id,
         )
     }
 
@@ -1797,8 +1880,14 @@ class MessageRepositoryImpl @Inject constructor(
         // cover (one that came as the chat was being closed), and an unsent message's words
         // mustn't stay in the shade.
         if (conversation.id != activeConversationId) {
-            runCatching {
-                notificationManager.refreshAfterUnsend(conversation.id, senderId, contactDao.getByUserId(senderId)?.displayName ?: senderId.take(8))
+            try {
+                notificationManager.refreshAfterUnsend(
+                    conversation.id, senderId, contactDao.getByUserId(senderId)?.displayName ?: senderId.take(8),
+                ) { isUnansweredRequest(conversation.id) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The message is unsent all the same.
             }
         }
     }
@@ -2175,6 +2264,14 @@ internal fun requestMediaNote(kind: MediaKind, caption: String): UiText {
     )
     return if (caption.isBlank()) note else UiText.res(R.string.chat_request_media_with_caption, note, caption.trim())
 }
+
+/**
+ * The words of [target] that a reaction's notification quotes: none for a disappearing message.
+ * Nothing brings a reaction's notification up to date when the user's message it quotes
+ * disappears, and its words stayed in the shade after it was gone.
+ */
+internal fun quotedInReaction(target: MessageEntity, preview: (MessageEntity) -> String): String =
+    if (target.expiresAt != null) "" else preview(target)
 
 /** What a reaction's notification says, e.g. `Reacted ❤️ to "See you at 6"`. */
 internal fun reactionNotificationText(emoji: String, original: String): UiText {

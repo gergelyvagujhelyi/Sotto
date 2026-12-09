@@ -388,7 +388,9 @@ class GroupChatViewModel @Inject constructor(
     }
 
     private fun markRead() {
-        viewModelScope.launch {
+        // Undispatched: the clear takes its turn with messages being counted before this returns,
+        // so one counted after the group is closed again waits for it (#119).
+        viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             runCatching { groups.markRead(groupId) }.onFailure { Log.w(TAG, "Marking read failed: ${it.message}") }
         }
     }

@@ -148,6 +148,10 @@
             android:name=".call.CallActionReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".notification.NotificationDismissedReceiver"
+            android:exported="false" />
+
         <service
             android:name=".connection.BackgroundConnectionService"
             android:exported="false"

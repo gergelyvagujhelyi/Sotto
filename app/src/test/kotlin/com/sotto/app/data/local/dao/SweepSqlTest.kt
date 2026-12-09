@@ -39,6 +39,12 @@ class SweepSqlTest {
 
     private fun unreadOf(table: String, id: String) = db.query("SELECT unreadCount FROM $table WHERE id = :id", "id" to id).single().single()
 
+    /** The chat list's line for [chat]: [text], at the time [at] (the message's own time, if it names one). */
+    private fun line(chat: String, text: String, at: Long) =
+        db.run("UPDATE conversations SET lastMessagePreview = :text, lastMessageTimestamp = :at WHERE id = :id", "text" to text, "at" to at, "id" to chat)
+
+    private fun lineOf(chat: String) = db.query("SELECT lastMessagePreview FROM conversations WHERE id = :id", "id" to chat).single().single()
+
     private fun left(chat: String) = db.query("SELECT plaintext FROM messages WHERE conversationId = :chat ORDER BY rowid", "chat" to chat).map { it[0] }
 
     @Test
@@ -198,22 +204,116 @@ class SweepSqlTest {
         assertEquals(5L, unreadOf("groups", "g1"))
     }
 
+    /** The receive path counting a message it has stored: [UPDATE_PREVIEW_SQL] (or a group's) with one more unread. */
+    private fun counted(table: String, id: String, text: String) = if (table == "groups") {
+        db.run(UPDATE_GROUP_PREVIEW_SQL, "id" to id, "preview" to text, "timestamp" to 10, "unreadDelta" to 1)
+    } else {
+        db.run(UPDATE_PREVIEW_SQL, "conversationId" to id, "preview" to text, "timestamp" to 10, "unreadDelta" to 1)
+    }
+
     @Test
-    fun `a message stored as another one's time runs out leaves a count that the next sweep puts right`() = runTest {
+    fun `a message stored as another one's time runs out is counted once`() = runTest {
         chat("c1", unread = 1)
         received("Borta", "c1", expiresAt = 100) // the unread one, its time up
         received("Ny", "c1", expiresAt = 900) // just stored; the receive path counts it a moment later
 
-        // A sweep in between takes "Ny" for the chat's one unread message, and "Borta" goes uncounted
-        // (#115, as it stands: the chat isn't named here, and the correction below names it).
+        // A sweep in between takes "Ny" for the chat's one unread message, and "Borta" goes
+        // without the count going down (#115).
         assertEquals(Swept(deleted = 1, lostUnread = emptyList()), dao.sweepExpired(now = 500))
-        db.run("UPDATE conversations SET unreadCount = unreadCount + 1 WHERE id = :id", "id" to "c1")
-        assertEquals(2L, unreadOf("conversations", "c1"))
+        counted("conversations", "c1", "Ny")
 
-        // What every sweep does now: and the chat is named, for its notification.
-        assertEquals(listOf("c1"), chats.lowerCountsLeftTooHigh())
-
+        // One unread message: "Ny". The count no longer goes to two until the next sweep.
         assertEquals(1L, unreadOf("conversations", "c1"))
+        assertEquals(emptyList<String>(), chats.lowerCountsLeftTooHigh())
+    }
+
+    @Test
+    fun `a group's message stored as another one's time runs out is counted once`() = runTest {
+        group("g1", unread = 1)
+        received("Borta", "g1", expiresAt = 100)
+        received("Ny", "g1", expiresAt = 900)
+
+        assertEquals(Swept(deleted = 1, lostUnread = emptyList()), dao.sweepExpired(now = 500))
+        counted("groups", "g1", "Ny")
+
+        assertEquals(1L, unreadOf("groups", "g1"))
+        assertEquals(emptyList<String>(), groups.lowerCountsLeftTooHigh())
+    }
+
+    @Test
+    fun `a message stored and taken by the history limit before it was counted isn't counted`() = runTest {
+        // Held on the relay for longer than the history limit keeps messages: gone at the next sweep.
+        chat("c1", unread = 0)
+        received("Gammalt", "c1", at = 10)
+
+        assertEquals(Swept(deleted = 1, lostUnread = emptyList()), dao.sweepOlderThan(beforeTimestamp = 500))
+        counted("conversations", "c1", "Gammalt")
+
+        assertEquals(0L, unreadOf("conversations", "c1"))
+    }
+
+    @Test
+    fun `a message is counted as before when nothing went in between`() = runTest {
+        // Read without a connection: not marked seen, and not in the count. Two messages not marked
+        // seen and none counted: there is room for the new one.
+        chat("c1", unread = 0)
+        received("Läst", "c1")
+        received("Ny", "c1")
+        counted("conversations", "c1", "Ny")
+        assertEquals(1L, unreadOf("conversations", "c1"))
+
+        // A count left too high isn't lowered here: that is the sweep's to do, with the notification.
+        chat("c2", unread = 3)
+        received("Ett", "c2")
+        counted("conversations", "c2", "Ett")
+        assertEquals(3L, unreadOf("conversations", "c2"))
+    }
+
+    @Test
+    fun `a line that counts nothing leaves the count as it is`() = runTest {
+        chat("c1", unread = 2)
+        received("Ett", "c1")
+        db.run(UPDATE_PREVIEW_SQL, "conversationId" to "c1", "preview" to "Mitt", "timestamp" to 20, "unreadDelta" to 0)
+        assertEquals(2L, unreadOf("conversations", "c1"))
+        assertEquals(listOf("Mitt", 20L), db.query("SELECT lastMessagePreview, lastMessageTimestamp FROM conversations WHERE id = 'c1'").single())
+    }
+
+    @Test
+    fun `a chat whose line was a message that disappeared loses the line, and a line that names no message stays`() = runTest {
+        chat("c1", unread = 0)
+        received("Borta", "c1", at = 10, expiresAt = 100)
+        line("c1", "Borta", at = 10)
+        // Older than its line, which stays.
+        chat("c2", unread = 0)
+        received("Gammalt", "c2", at = 10, expiresAt = 100)
+        received("Nytt", "c2", at = 20)
+        line("c2", "Nytt", at = 20)
+        // A request, and a chat accepted with nothing written in it yet: lines that name no message.
+        db.insert("conversations", "id" to "ny", "contactId" to "contact of ny", "isApproved" to 0)
+        line("ny", "Wants to connect", at = 30)
+        chat("tyst", unread = 0)
+        line("tyst", "Wants to connect", at = 40)
+
+        dao.sweepExpired(now = 500)
+
+        assertEquals(null, lineOf("c1"))
+        assertEquals("Nytt", lineOf("c2"))
+        assertEquals("Wants to connect", lineOf("ny"))
+        assertEquals("Wants to connect", lineOf("tyst"))
+    }
+
+    @Test
+    fun `the history limit takes the line of a chat whose last message it took, and no other`() = runTest {
+        chat("c1", unread = 0)
+        received("Gammalt", "c1", at = 10)
+        line("c1", "Gammalt", at = 10)
+        chat("tyst", unread = 0)
+        line("tyst", "Wants to connect", at = 20)
+
+        dao.sweepOlderThan(beforeTimestamp = 500)
+
+        assertEquals(null, lineOf("c1"))
+        assertEquals("Wants to connect", lineOf("tyst"))
     }
 
     @Test

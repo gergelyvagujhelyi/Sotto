@@ -111,7 +111,7 @@ class GroupRepositoryTest {
             override fun albumPreview(count: Int, caption: String) = "[album $count] $caption".trim()
             override fun reactionText(emoji: String, original: String) = "Reacted $emoji to \"$original\""
             override fun unknownPayloadNote() = "Needs a newer Sotto"
-            override suspend fun notifyMessage(group: GroupEntity, senderId: String, senderName: String, text: String, isReaction: Boolean, names: Map<String, String>) {
+            override suspend fun notifyMessage(group: GroupEntity, senderId: String, senderName: String, text: String, isReaction: Boolean, names: Map<String, String>, reactionTo: String?) {
                 notified += group.title to "$senderName: $text"
             }
             override suspend fun notifyInvitation(group: GroupEntity, inviterName: String) { invitations += group.title }
@@ -919,6 +919,21 @@ class GroupRepositoryTest {
         assertEquals(mapOf("cecilia" to "👍"), astrid.groupDao.getReactions(row).associate { it.reactorId to it.emoji })
     }
 
+    @Test
+    fun `a reaction to a disappearing message is notified without its words`() = runTest {
+        // Nothing brings the reaction's notification up to date when the message disappears.
+        val id = fika()
+        astrid.repo.setTimer(id, 3_600_000)
+        fetchAll()
+        astrid.repo.sendText(id, "Hemligt")
+        fetchAll()
+        val atBjorn = bjorn.messageDao.messagesIn(id).single()
+        bjorn.repo.react(id, atBjorn.toMessage(), "❤️")
+        fetchAll()
+        val reaction = astrid.notified.single { it.second.contains("Reacted ❤️") }
+        assertFalse(reaction.second, reaction.second.contains("Hemligt"))
+    }
+
     // ── Unsending (ADR-36) ─────────────────────────────────────────────────
 
     @Test
@@ -1332,6 +1347,96 @@ class GroupRepositoryTest {
         assertEquals(MessageState.SENT.name, row.state)
         astrid.blocked.blocked += "dagny"
         assertThrows { astrid.repo.invite(id, listOf("dagny")) }
+    }
+
+    // ── Opening a group as a message comes (#119) ─────────────────────────
+
+    /**
+     * What the group's screen does as it comes on screen (GroupChatViewModel.onScreenResumed): the
+     * group is marked open, and its clear asks for its turn before this returns. In [scope], the
+     * screen's: the clear may have to wait.
+     */
+    private fun kotlinx.coroutines.CoroutineScope.open(phone: Phone, id: String): kotlinx.coroutines.Job {
+        phone.repo.setActiveGroup(id)
+        return launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { phone.repo.markRead(id) }
+    }
+
+    /** Bjorn's next count waits until [release] completes; [counting] completes when it starts. */
+    private fun bjornsCountWaits(counting: kotlinx.coroutines.CompletableDeferred<Unit>, release: kotlinx.coroutines.CompletableDeferred<Unit>) {
+        bjorn.groupDao.duringCount = { counting.complete(Unit); release.await() }
+    }
+
+    @Test
+    fun `a message taken for one of a closed group and counted as the group opens goes with the open's clear`() = runTest {
+        val id = fika()
+        bjorn.repo.markRead(id)
+        astrid.repo.sendText(id, "Hej")
+        // It is asked "is its group open?" before the group is opened, and is being counted.
+        val counting = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val mayCount = kotlinx.coroutines.CompletableDeferred<Unit>()
+        bjornsCountWaits(counting, mayCount)
+        val receiving = launch { bjorn.fetch() }
+        counting.await()
+
+        // The group comes on screen: its clear waits for the count.
+        val opening = open(bjorn, id)
+        mayCount.complete(Unit)
+        receiving.join()
+        opening.join()
+
+        // Before, the clear went first and the count after it: the group counted one message, on screen.
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
+    }
+
+    @Test
+    fun `a message that comes after a group was opened and closed quickly counts, however late the open's clear is`() = runTest {
+        val id = fika()
+        bjorn.repo.markRead(id)
+        val clearing = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val mayClear = kotlinx.coroutines.CompletableDeferred<Unit>()
+        bjorn.groupDao.duringClear = { clearing.complete(Unit); mayClear.await() }
+        val opening = open(bjorn, id)
+        clearing.await()
+
+        // Closed again while its count is being cleared; then a message comes.
+        bjorn.repo.setActiveGroup(null)
+        astrid.repo.sendText(id, "Hej")
+        val receiving = launch { bjorn.fetch() }
+        runCurrent()
+        mayClear.complete(Unit)
+        opening.join()
+        receiving.join()
+
+        // Before, the message was counted first and the clear came after it: nothing counted.
+        assertEquals(1, bjorn.group(id)!!.unreadCount)
+        assertEquals(listOf("Fika" to "Astrid: Hej"), bjorn.notified.takeLast(1))
+    }
+
+    @Test
+    fun `a group left with Back while its clear waits is cleared all the same, and what comes after counts`() = runTest {
+        val id = fika()
+        bjorn.repo.markRead(id)
+        astrid.repo.sendText(id, "Först")
+        val counting = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val mayCount = kotlinx.coroutines.CompletableDeferred<Unit>()
+        bjornsCountWaits(counting, mayCount)
+        val first = launch { bjorn.fetch() }
+        counting.await()
+
+        // Opened and closed with Back before that count is done: the screen's scope goes with it.
+        val screen = kotlinx.coroutines.Job()
+        kotlinx.coroutines.CoroutineScope(coroutineContext + screen).open(bjorn, id)
+        bjorn.repo.setActiveGroup(null)
+        screen.cancel()
+        mayCount.complete(Unit)
+        first.join()
+        runCurrent()
+        astrid.repo.sendText(id, "Hej")
+        bjorn.fetch()
+
+        // What came before the group was opened was on screen; what came after it was closed counts.
+        // Stopped with the screen, the clear never came: the group counted both.
+        assertEquals(1, bjorn.group(id)!!.unreadCount)
     }
 
     // ── Files ─────────────────────────────────────────────────────────────

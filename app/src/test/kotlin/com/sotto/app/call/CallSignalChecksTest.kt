@@ -1,0 +1,617 @@
+package com.sotto.app.call
+
+import android.content.Context
+import android.media.AudioManager
+import android.os.SystemClock
+import android.util.Base64
+import android.util.Log
+import com.sotto.app.connection.CallNotRung
+import com.sotto.app.connection.DeliveryLog
+import com.sotto.app.crypto.KeyManager
+import com.sotto.app.crypto.PqcProvider
+import com.sotto.app.data.local.dao.ContactDao
+import com.sotto.app.data.local.entity.ContactEntity
+import com.sotto.app.data.remote.WebSocketClient
+import com.sotto.app.data.remote.dto.CallSignalDto
+import com.sotto.app.domain.model.CallDirection
+import com.sotto.app.domain.model.CallStatus
+import com.sotto.app.domain.repository.CryptoEngine
+import com.sotto.app.data.local.dao.ConversationDao
+import com.sotto.app.data.local.dao.MessageDao
+import com.sotto.app.data.local.entity.MessageEntity
+import com.sotto.app.domain.model.MessageState
+import com.sotto.app.domain.repository.MessageRepository
+import com.sotto.app.notification.ChatNotificationManager
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
+import io.mockk.verify
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.newSingleThreadContext
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * How the call manager checks an incoming call's signals: their signatures away from the main
+ * thread (#123), a call's signals applied in the order they came all the same, and an offer
+ * from a phone whose clock is as far off as the relay allows ringing (#124), with Diagnostics
+ * saying why one that doesn't ring didn't. And a call that never rang on the other phone: the
+ * caller tells it, and the phone told puts it in its call history once (#126).
+ *
+ * The real call manager, with a main thread of its own (a single thread, as on the phone) and
+ * stand-ins for the rest. The caller is a contact; its signatures are plain text, and the
+ * stand-in checks say they check out.
+ */
+@OptIn(ExperimentalCoroutinesApi::class, DelicateCoroutinesApi::class)
+class CallSignalChecksTest {
+    private lateinit var mainThread: ExecutorCoroutineDispatcher
+    private lateinit var mainThreadOf: Thread
+    private val ringer = mockk<IncomingRinger>(relaxed = true)
+    private val deliveryLog = mockk<DeliveryLog>(relaxed = true)
+    /** The threads the signature checks ran on. */
+    private val checkThreads = CopyOnWriteArrayList<Thread>()
+    /** Stand-in Ed25519 check, per signature (the text of the signal's signature). */
+    private var ed25519: (String) -> Boolean = { true }
+    /** The caller's ML-DSA key as stored on the phone (empty: a contact stored without it). */
+    private var storedMlDsaKey = byteArrayOf(3)
+    /** What the relay's key lookup says (a stand-in: it is asked only when a check fails or a key is missing). */
+    private var keyLookup: com.sotto.app.crypto.KeyCheck = com.sotto.app.crypto.KeyCheck.Mismatch("the stand-in's")
+    /** The relay's answer to a lookup of [STRANGER]'s keys: none until a test gives one. */
+    private val strangerLookup = kotlinx.coroutines.CompletableDeferred<com.sotto.app.crypto.KeyCheck>()
+    private val strangerAsked = CountDownLatch(1)
+    private var manager: CallManager? = null
+    /** Where the notice of a call that didn't ring goes. */
+    private val messages = mockk<MessageRepository>(relaxed = true)
+    /** The chats' messages as the database holds them, by id: what the call history has. */
+    private val history = ConcurrentHashMap<String, MessageEntity>()
+    private val messageDao = mockk<MessageDao>(relaxed = true) {
+        coEvery { getById(any()) } answers { history[firstArg()] }
+        coEvery { insert(any()) } answers { firstArg<MessageEntity>().let { history[it.id] = it } }
+    }
+    private val notifications = mockk<ChatNotificationManager>(relaxed = true)
+
+    @Before
+    fun setUp() {
+        mockkStatic(SystemClock::class, Log::class, Base64::class)
+        every { SystemClock.elapsedRealtime() } answers { System.nanoTime() / 1_000_000 }
+        every { Log.d(any(), any()) } returns 0
+        every { Log.i(any(), any()) } returns 0
+        every { Log.w(any(), any<String>()) } returns 0
+        every { Log.w(any(), any<String>(), any()) } returns 0
+        every { Log.e(any(), any(), any()) } returns 0
+        every { Base64.decode(any<String>(), any()) } answers { firstArg<String>().toByteArray() }
+        every { Base64.encodeToString(any(), any()) } answers { String(firstArg<ByteArray>()) }
+        mainThread = newSingleThreadContext("main")
+        mainThreadOf = runBlocking(mainThread) { Thread.currentThread() }
+        Dispatchers.setMain(mainThread)
+    }
+
+    @After
+    fun tearDown() {
+        try {
+            manager?.stop()
+            // What the main thread is in the middle of (the end of a call) finishes before
+            // Dispatchers.Main goes: a task queued behind it runs.
+            runBlocking(mainThread) {}
+        } finally {
+            Dispatchers.resetMain()
+            mainThread.close()
+            unmockkStatic(SystemClock::class, Log::class, Base64::class)
+        }
+    }
+
+    private fun callManager(): CallManager {
+        val context = mockk<Context>(relaxed = true) {
+            every { getSystemService(Context.AUDIO_SERVICE) } returns mockk<AudioManager>(relaxed = true)
+            every { getSystemService(android.net.wifi.WifiManager::class.java) } returns mockk(relaxed = true)
+        }
+        val caller = ContactEntity(
+            userId = CALLER,
+            displayName = "Astrid",
+            publicIdentityKey = byteArrayOf(1),
+            publicSigningKey = byteArrayOf(2),
+            pqcSigningKey = storedMlDsaKey,
+        )
+        val contacts = mockk<ContactDao>(relaxed = true) {
+            coEvery { getByUserId(CALLER) } returns caller
+            coEvery { getByUserId(OTHER_CALLER) } returns caller.copy(userId = OTHER_CALLER, displayName = "Björn")
+            coEvery { getByUserId(STRANGER) } returns null
+            coEvery { getByUserId(GROUP_MEMBER) } returns caller.copy(userId = GROUP_MEMBER, displayName = "Linnea", groupOnly = true)
+            coEvery { getByUserId(UNVERIFIED) } returns caller.copy(userId = UNVERIFIED, displayName = "Sixten", verified = false)
+        }
+        val signatures = mockk<CryptoEngine>(relaxed = true) {
+            coEvery { verify(any(), any(), any()) } answers {
+                checkThreads += Thread.currentThread()
+                ed25519(String(secondArg<ByteArray>()))
+            }
+        }
+        val pqcSignatures = mockk<PqcProvider>(relaxed = true) {
+            every { verify(any(), any(), any()) } answers {
+                checkThreads += Thread.currentThread()
+                true
+            }
+        }
+        val socket = mockk<WebSocketClient>(relaxed = true) { every { incomingCallSignals } returns emptyFlow() }
+        // Made on the main thread, as the app does: what it starts there runs once it is made.
+        return runBlocking(mainThread) { CallManager(
+            context = context,
+            apiService = mockk(relaxed = true),
+            keyManager = mockk<KeyManager>(relaxed = true) { every { getUserId() } returns "me" },
+            cryptoEngine = signatures,
+            classicalKeyAgreement = mockk(relaxed = true),
+            pqcProvider = pqcSignatures,
+            webSocketClient = socket,
+            contactDao = contacts,
+            messageDao = messageDao,
+            conversationDao = mockk<ConversationDao>(relaxed = true) {
+                coEvery { getByContactId(any()) } returns null
+                // The caller has a chat with the user.
+                coEvery { getByContactId(CALLER) } returns com.sotto.app.data.local.entity.ConversationEntity(
+                    id = CHAT, contactId = CALLER, contactDisplayName = "Astrid", lastMessagePreview = null,
+                    lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true,
+                )
+                coEvery { getOrInsert(any()) } returns CHAT
+                coEvery { getByIdOnce(any()) } returns null
+            },
+            notificationManager = notifications,
+            keyVerifier = mockk<com.sotto.app.crypto.ContactKeyVerifier>(relaxed = true) {
+                coEvery { check(any()) } answers { keyLookup }
+                coEvery { check(STRANGER) } coAnswers {
+                    strangerAsked.countDown()
+                    strangerLookup.await()
+                }
+            },
+            callNotifier = mockk(relaxed = true),
+            blockedUserDao = mockk(relaxed = true),
+            networkMonitor = mockk(relaxed = true),
+            settingsRepository = mockk(relaxed = true),
+            ringer = ringer,
+            inPersonVerifier = mockk(relaxed = true),
+            deliveryLog = deliveryLog,
+            messages = javax.inject.Provider { messages },
+        ) }.also { manager = it }
+    }
+
+    private fun signal(type: String, callId: String = CALL, signature: String = type, from: String = CALLER) = CallSignalDto(
+        senderId = from,
+        signalType = type,
+        callId = callId,
+        encryptedPayload = "e",
+        signature = signature,
+        pqcSignature = "p",
+        kemCiphertext = "k",
+    )
+
+    /** The call manager's call once it is [status], or null if it isn't within [WAIT_MS]. */
+    private fun CallManager.awaitCall(status: CallStatus) = runBlocking {
+        withTimeoutOrNull(WAIT_MS) { callState.first { it?.status == status } }
+    }
+
+    @Test
+    fun `an offer's signatures are checked away from the main thread`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+        assertEquals("Both signatures were checked", 2, checkThreads.size)
+        assertTrue("Checked on the main thread: $checkThreads", checkThreads.none { it === mainThreadOf })
+    }
+
+    @Test
+    fun `a hangup whose checks are done before its offer's still comes after the offer`() {
+        val hangupChecked = CountDownLatch(1)
+        ed25519 = { signature ->
+            if (signature == "call_hangup") {
+                hangupChecked.countDown()
+            } else {
+                // The offer's check is done only after the hangup's, and a moment more: long
+                // enough for the hangup to be back on the main thread first.
+                hangupChecked.await(WAIT_MS, TimeUnit.MILLISECONDS)
+                Thread.sleep(200)
+            }
+            true
+        }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        made.handleIncomingSignal(signal("call_hangup"))
+        // In the order they came: the phone rang, and the hangup ended that call. The other way
+        // round the hangup would wait for an offer, which would then show as missed without
+        // ringing: there'd be no call to end.
+        val ended = made.awaitCall(CallStatus.ENDED)
+        assertEquals(CALL, ended?.callId)
+        assertEquals(CallDirection.INCOMING, ended?.direction)
+    }
+
+    @Test
+    fun `a redial whose checks are done before the hangup's still comes after the hangup`() {
+        val redialChecked = CountDownLatch(1)
+        ed25519 = { signature ->
+            when (signature) {
+                "redial" -> redialChecked.countDown()
+                "call_hangup" -> {
+                    // The hangup's check is done only after the redial's, and a moment more.
+                    redialChecked.await(WAIT_MS, TimeUnit.MILLISECONDS)
+                    Thread.sleep(200)
+                }
+            }
+            true
+        }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        made.handleIncomingSignal(signal("call_hangup"))
+        made.handleIncomingSignal(signal("call_offer", callId = REDIAL, signature = "redial"))
+        // In the order they came: the first call ended, then the redial rang. The other way round
+        // the redial would find the first call ringing and get "busy".
+        val ringing = runBlocking {
+            withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.callId == REDIAL && it.status == CallStatus.RINGING } }
+        }
+        assertNotNull("The redial should ring; the call is ${made.callState.value}", ringing)
+    }
+
+    @Test
+    fun `someone else's call whose checks are done before a hangup's still comes after the hangup`() {
+        val otherChecked = CountDownLatch(1)
+        ed25519 = { signature ->
+            when (signature) {
+                "other" -> otherChecked.countDown()
+                "call_hangup" -> {
+                    otherChecked.await(WAIT_MS, TimeUnit.MILLISECONDS)
+                    Thread.sleep(200)
+                }
+            }
+            true
+        }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        made.handleIncomingSignal(signal("call_hangup"))
+        made.handleIncomingSignal(signal("call_offer", callId = REDIAL, signature = "other", from = OTHER_CALLER))
+        // The first call ended, then the other one rang; the other way round it would get "busy".
+        val ringing = runBlocking {
+            withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.peerId == OTHER_CALLER && it.status == CallStatus.RINGING } }
+        }
+        assertNotNull("The other call should ring; the call is ${made.callState.value}", ringing)
+    }
+
+    @Test
+    fun `a stranger's call whose keys were looked up still comes after an earlier hangup`() {
+        strangerLookup.complete(
+            com.sotto.app.crypto.KeyCheck.Unknown(
+                com.sotto.app.crypto.VerifiedKeys(STRANGER, byteArrayOf(1), byteArrayOf(2), byteArrayOf(4), byteArrayOf(3)),
+            ),
+        )
+        ed25519 = { signature ->
+            if (signature == "call_hangup") {
+                // The hangup's check is done only after the stranger's keys were looked up.
+                strangerAsked.await(WAIT_MS, TimeUnit.MILLISECONDS)
+                Thread.sleep(200)
+            }
+            true
+        }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        made.handleIncomingSignal(signal("call_hangup"))
+        made.handleIncomingSignal(signal("call_offer", callId = REDIAL, signature = "stranger", from = STRANGER))
+        val ringing = runBlocking {
+            withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.peerId == STRANGER && it.status == CallStatus.RINGING } }
+        }
+        assertNotNull("The stranger's call should ring; the call is ${made.callState.value}", ringing)
+    }
+
+    @Test
+    fun `a call doesn't wait for a stranger's signal whose keys are being looked up`() {
+        val made = callManager()
+        // The relay doesn't answer the lookup of the stranger's keys.
+        made.handleIncomingSignal(signal("call_ice_candidate", from = STRANGER))
+        made.handleIncomingSignal(signal("call_offer"))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+    }
+
+    @Test
+    fun `an offer from a phone whose clock is 9 minutes behind rings`() {
+        // The relay lets each phone's clock be 5 minutes off: two phones can be 10 apart.
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", callId = "$UUID.${System.currentTimeMillis() - 9 * 60_000}"))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+    }
+
+    @Test
+    fun `an offer from a phone whose clock is 9 minutes ahead rings`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", callId = "$UUID.${System.currentTimeMillis() + 9 * 60_000}"))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+    }
+
+    @Test
+    fun `an offer from 20 minutes ago doesn't ring, and Diagnostics says why`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", callId = "$UUID.${System.currentTimeMillis() - 20 * 60_000}"))
+        verify(timeout = WAIT_MS) {
+            deliveryLog.callNotRung(CallNotRung.CLOCK, match { it in 20 * 60_000L..21 * 60_000L }, any())
+        }
+        assertNull(made.callState.value)
+    }
+
+    @Test
+    fun `an offer whose signature doesn't check out doesn't ring, and Diagnostics says why`() {
+        ed25519 = { false }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        verify(timeout = WAIT_MS) { deliveryLog.callNotRung(CallNotRung.SIGNATURE, any(), any()) }
+        assertNull(made.callState.value)
+    }
+
+    @Test
+    fun `an offer 14 minutes ahead of the phone's clock doesn't ring, and Diagnostics says it was ahead`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", callId = "$UUID.${System.currentTimeMillis() + 14 * 60_000}"))
+        verify(timeout = WAIT_MS) {
+            deliveryLog.callNotRung(CallNotRung.CLOCK, match { it in -14 * 60_000L..-13 * 60_000L }, any())
+        }
+        assertNull(made.callState.value)
+    }
+
+    @Test
+    fun `an offer from a contact whose ML-DSA key can't be looked up is said to lack keys`() {
+        storedMlDsaKey = byteArrayOf()
+        keyLookup = com.sotto.app.crypto.KeyCheck.Unavailable
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        verify(timeout = WAIT_MS) { deliveryLog.callNotRung(CallNotRung.NO_KEYS, any(), any()) }
+        assertNull(made.callState.value)
+    }
+
+    @Test
+    fun `an offer whose signature fails while the caller's new keys can't be looked up is said to lack keys`() {
+        ed25519 = { false }
+        keyLookup = com.sotto.app.crypto.KeyCheck.Unavailable
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        verify(timeout = WAIT_MS) { deliveryLog.callNotRung(CallNotRung.NO_KEYS, any(), any()) }
+        assertNull(made.callState.value)
+    }
+
+    @Test
+    fun `another signal that doesn't check out leaves Diagnostics alone`() {
+        ed25519 = { false }
+        callManager().handleIncomingSignal(signal("call_ice_candidate"))
+        // Dropped (its keys weren't changed ones either): Diagnostics would have been told by now.
+        verify(timeout = WAIT_MS) { Log.w(any(), match<String> { it.startsWith("Call signal signature verification failed") }, any()) }
+        verify(exactly = 0) { deliveryLog.callNotRung(any(), any(), any()) }
+    }
+
+    // --- A call that never rang on the other phone (#126)
+
+    /** Our call [OUR_CALL] to [CALLER], its offer out, as the call screen starts it. */
+    private fun CallManager.calling() = runBlocking(mainThread) { offerSentForTest(OUR_CALL, CALLER, "Astrid") }
+
+    /** The user hangs up, on the main thread as the call screen does. */
+    private fun CallManager.hangUp() = runBlocking(mainThread) { hangup() }
+
+    /**
+     * No missed-call notice went out. The notice is sent from a coroutine of its own once the call
+     * has ended, so there is nothing to wait for when it rightly isn't sent: a moment is given for
+     * one that wrongly is. (A slow machine can only make this miss a notice, never fail wrongly.)
+     */
+    private fun assertNoNotice() {
+        Thread.sleep(300)
+        coVerify(exactly = 0) { messages.sendMissedCallNotice(any(), any()) }
+    }
+
+    /** Waits until the call is in its chat's history: what is decided as it ends has been, by then. */
+    private fun awaitRecorded(callId: String): MessageEntity? = runBlocking {
+        withTimeoutOrNull(WAIT_MS) {
+            while (history["call-$callId"] == null) kotlinx.coroutines.delay(5)
+            history["call-$callId"]
+        }
+    }
+
+    @Test
+    fun `a call of ours that nothing came back for tells the other phone it was missed`() {
+        val made = callManager()
+        made.calling()
+        made.hangUp()
+        coVerify(timeout = WAIT_MS) { messages.sendMissedCallNotice(CALLER, OUR_CALL) }
+    }
+
+    @Test
+    fun `a call of ours that rang on the other phone tells it nothing`() {
+        val made = callManager()
+        made.calling()
+        made.handleIncomingSignal(signal("call_ringing", callId = OUR_CALL))
+        assertNotNull("The other phone should ring", made.awaitCall(CallStatus.RINGING))
+        made.hangUp()
+        assertNotNull(awaitRecorded(OUR_CALL))
+        assertNoNotice()
+    }
+
+    @Test
+    fun `a call of ours ended while the other phone's ringing is still being checked tells it nothing`() {
+        val hungUp = CountDownLatch(1)
+        ed25519 = { signature ->
+            // The ringing's check is held until the user has hung up.
+            if (signature == "call_ringing") hungUp.await(WAIT_MS, TimeUnit.MILLISECONDS)
+            true
+        }
+        val made = callManager()
+        made.calling()
+        made.handleIncomingSignal(signal("call_ringing", callId = OUR_CALL))
+        made.hangUp()
+        hungUp.countDown()
+        assertNotNull(awaitRecorded(OUR_CALL))
+        assertNoNotice()
+    }
+
+    @Test
+    fun `a call of ours the other phone was busy for tells it nothing`() {
+        val made = callManager()
+        made.calling()
+        made.handleIncomingSignal(signal("call_busy", callId = OUR_CALL))
+        assertEquals(MessageState.CALL_OUTGOING_MISSED.name, awaitRecorded(OUR_CALL)?.state)
+        coVerify(exactly = 0) { messages.sendMissedCallNotice(any(), any()) }
+    }
+
+    @Test
+    fun `a call told of goes in the history as missed, at the time it started, with a notification`() {
+        val made = callManager()
+        val started = System.currentTimeMillis() - 90_000
+        val callId = "$UUID.$started"
+        runBlocking { made.recordMissedCallNotice(CALLER, callId, sentAt = started + 61_000) }
+        val row = history["call-$callId"]
+        assertEquals(MessageState.CALL_MISSED.name, row?.state)
+        assertEquals(started, row?.timestamp)
+        assertEquals(CALLER, row?.senderId)
+        coVerify { notifications.showMissedCallNotification(CALLER, "Astrid", CHAT) }
+    }
+
+    @Test
+    fun `a call told of by someone known only from a group adds nothing`() {
+        val made = callManager()
+        val callId = "$UUID.${System.currentTimeMillis()}"
+        runBlocking { made.recordMissedCallNotice(GROUP_MEMBER, callId, System.currentTimeMillis()) }
+        coVerify(exactly = 0) { messageDao.insert(any()) }
+        coVerify(exactly = 0) { notifications.showMissedCallNotification(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a call told of by someone not verified whose chat is gone adds nothing`() {
+        val made = callManager()
+        val callId = "$UUID.${System.currentTimeMillis()}"
+        runBlocking { made.recordMissedCallNotice(UNVERIFIED, callId, System.currentTimeMillis()) }
+        coVerify(exactly = 0) { messageDao.insert(any()) }
+        coVerify(exactly = 0) { notifications.showMissedCallNotification(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a call told of twice is in the history once`() {
+        val made = callManager()
+        val callId = "$UUID.${System.currentTimeMillis()}"
+        runBlocking {
+            listOf(
+                async(Dispatchers.Default) { made.recordMissedCallNotice(CALLER, callId, System.currentTimeMillis()) },
+                async(Dispatchers.Default) { made.recordMissedCallNotice(CALLER, callId, System.currentTimeMillis()) },
+            ).awaitAll()
+        }
+        coVerify(exactly = 1) { messageDao.insert(match { it.id == "call-$callId" }) }
+        coVerify(exactly = 1) { notifications.showMissedCallNotification(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a call told of that is in the history already adds nothing`() {
+        val made = callManager()
+        val callId = "$UUID.${System.currentTimeMillis()}"
+        // It rang here, and was answered.
+        history["call-$callId"] = MessageEntity(
+            id = "call-$callId", conversationId = CHAT, senderId = CALLER, recipientId = "me",
+            encryptedBody = ByteArray(0), nonce = ByteArray(0), plaintext = "42",
+            state = MessageState.CALL_INCOMING.name, timestamp = 1L, expiresAt = null, isOutgoing = false,
+        )
+        runBlocking { made.recordMissedCallNotice(CALLER, callId, System.currentTimeMillis()) }
+        assertEquals(MessageState.CALL_INCOMING.name, history["call-$callId"]?.state)
+        coVerify(exactly = 0) { messageDao.insert(any()) }
+        coVerify(exactly = 0) { notifications.showMissedCallNotification(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a call told of while it rings here is left to the call`() {
+        val made = callManager()
+        val callId = "$UUID.${System.currentTimeMillis()}"
+        made.handleIncomingSignal(signal("call_offer", callId = callId))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+        runBlocking { made.recordMissedCallNotice(CALLER, callId, System.currentTimeMillis()) }
+        assertNull(history["call-$callId"])
+        coVerify(exactly = 0) { notifications.showMissedCallNotification(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a call told of before its offer comes doesn't ring when the offer does`() {
+        val made = callManager()
+        val callId = "$UUID.${System.currentTimeMillis()}"
+        runBlocking { made.recordMissedCallNotice(CALLER, callId, System.currentTimeMillis()) }
+        made.handleIncomingSignal(signal("call_offer", callId = callId))
+        // The offer is taken as one whose call is over: it would look for the call in the history.
+        coVerify(timeout = WAIT_MS, exactly = 2) { messageDao.getById("call-$callId") }
+        assertNull(made.callState.value)
+        coVerify(exactly = 1) { messageDao.insert(any()) }
+        coVerify(exactly = 1) { notifications.showMissedCallNotification(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a call told of while its entry from ringing here is being written isn't written twice`() {
+        // The call's entry is held up on its way to the database (only the first write of it).
+        val writing = java.util.concurrent.CountDownLatch(1)
+        val written = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val firstWrite = java.util.concurrent.atomic.AtomicBoolean(true)
+        coEvery { messageDao.insert(any()) } coAnswers {
+            val row = firstArg<MessageEntity>()
+            if (row.id == "call-$CALL" && firstWrite.getAndSet(false)) {
+                writing.countDown()
+                written.await()
+            }
+            history[row.id] = row
+        }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+        made.handleIncomingSignal(signal("call_hangup"))
+        assertTrue("The call's entry should be on its way", writing.await(WAIT_MS, TimeUnit.MILLISECONDS))
+        // The caller calls again at once: this phone's call is that one now.
+        made.handleIncomingSignal(signal("call_offer", callId = REDIAL, signature = "redial"))
+        runBlocking { withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.callId == REDIAL } } }
+        runBlocking { made.recordMissedCallNotice(CALLER, CALL, System.currentTimeMillis()) }
+        written.complete(Unit)
+        assertNotNull(awaitRecorded(CALL))
+        coVerify(exactly = 1) { messageDao.insert(match { it.id == "call-$CALL" }) }
+        coVerify(exactly = 1) { notifications.showMissedCallNotification(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a call told of has the time in its id, unless that time can't be the call's`() {
+        val sentAt = 1_765_300_000_000L
+        assertEquals(sentAt - 70_000, missedCallTime("$UUID.${sentAt - 70_000}", sentAt))
+        // The caller's clock ahead of the relay's.
+        assertEquals(sentAt, missedCallTime("$UUID.${sentAt + 60_000}", sentAt))
+        assertEquals(sentAt, missedCallTime("$UUID.${sentAt - MISSED_CALL_NOTICE_WINDOW_MS - 1}", sentAt))
+        assertEquals(sentAt, missedCallTime("call-1", sentAt))
+    }
+
+    private companion object {
+        const val CALLER = "caller"
+        const val OTHER_CALLER = "other-caller"
+        /** Not a contact: their keys are looked up on the relay. */
+        const val STRANGER = "stranger"
+        /** Known only from a group they share with the user (ContactEntity.groupOnly). */
+        const val GROUP_MEMBER = "group-member"
+        /** A contact not verified, with no chat on the phone (it was deleted). */
+        const val UNVERIFIED = "unverified"
+        /** Without a time at its end, so never too old to ring for. */
+        const val CALL = "call-1"
+        const val REDIAL = "call-2"
+        const val UUID = "3f2b5c1e-1111-4222-8333-944455556666"
+        const val WAIT_MS = 10_000L
+        /** A call of ours. */
+        const val OUR_CALL = "$UUID.1765300000000"
+        const val CHAT = "chat"
+    }
+}

@@ -42,3 +42,10 @@ fun UiText.asString(): String {
     LocalConfiguration.current
     return resolve(LocalContext.current)
 }
+
+/**
+ * [named] with the person's name ("Bjorn changed their keys"), or [unnamed] ("They …") when
+ * there is no name to put in.
+ */
+fun namedText(name: String?, @StringRes named: Int, @StringRes unnamed: Int): UiText =
+    name?.takeIf { it.isNotBlank() }?.let { UiText.res(named, it) } ?: UiText.res(unnamed)

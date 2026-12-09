@@ -490,8 +490,13 @@ class SettingsViewModel @Inject constructor(
                 val current = settingsRepository.getPrivacySettings().first()
                 settingsRepository.updatePrivacySettings(current.copy(localDataRetentionDays = days))
             }
-            // Apply now rather than at the next periodic cleanup.
-            try { messageRepository.deleteExpiredMessages() } catch (_: Exception) {}
+            // Apply now rather than at the next periodic cleanup. A cancelled screen stops here.
+            try {
+                messageRepository.deleteExpiredMessages()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
         }
     }
 

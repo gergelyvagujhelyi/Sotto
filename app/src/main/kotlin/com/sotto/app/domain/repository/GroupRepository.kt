@@ -68,6 +68,12 @@ interface GroupRepository {
 
     /** The group chat on screen (no notification or unread for it), or null. */
     fun setActiveGroup(groupId: String?)
+    /**
+     * The group [groupId] is on screen: nothing in it is unread, and its messages are marked seen.
+     * Its clear takes its turn with received messages being counted, in the order they ask: call it
+     * without suspending first (CoroutineStart.UNDISPATCHED), right after [setActiveGroup] when the
+     * group is opened, so a message counted after the group is closed again waits for it (#119).
+     */
     suspend fun markRead(groupId: String)
 
     /** Sends whatever copies are queued or were interrupted, and retries control packets. Returns whether some still wait. */
