@@ -140,10 +140,14 @@ class MessageRepositoryImpl @Inject constructor(
         } catch (e: Exception) {
             0 // settings unreadable: skip retention, but still do the rest
         }
-        sweepWhole { messageDao.sweepExpired(now) }
-        if (retentionDays > 0) sweepWhole { messageDao.sweepOlderThan(now - retentionDays * DAY_MS) }
+        val failed = listOfNotNull(
+            sweepWhole { messageDao.sweepExpired(now) },
+            if (retentionDays > 0) sweepWhole { messageDao.sweepOlderThan(now - retentionDays * DAY_MS) } else null,
+        ).firstOrNull()
         runCatching { groups.get().prune() }
         sweepMedia()
+        // Passed on once the rest is done: a background job that asked tries again.
+        failed?.let { throw it }
     }
 
     /**
@@ -153,16 +157,21 @@ class MessageRepositoryImpl @Inject constructor(
      * of the chats that lost unread messages, which still list them. Not to be stopped between
      * them (a background job is, when the connection goes): which chats lost what is only known
      * here, and the next sweep deletes nothing and wouldn't look again. A delete that fails
-     * names no chat, and one step failing doesn't stop the rest.
+     * names no chat and is returned, for the rest of the sweep to be done first; a step after
+     * it that fails doesn't stop the next.
      */
-    private suspend fun sweepWhole(delete: suspend () -> com.sotto.app.data.local.dao.Swept) {
+    private suspend fun sweepWhole(delete: suspend () -> com.sotto.app.data.local.dao.Swept): Throwable? {
         // A job that was told to stop goes no further than the delete it was in: coming out of
         // the block below doesn't notice by itself.
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-            val swept = delete()
-            if (swept.deleted > 0) runCatching { conversationDao.clearPreviewsWithoutMessage() }
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val swept = runCatching { delete() }.getOrElse { return@withContext it }
+            if (swept.deleted > 0) {
+                runCatching { conversationDao.clearPreviewsWithoutMessage() }
+                runCatching { groups.get().dropLinesOfGoneMessages() }
+            }
             swept.lostUnread.forEach { chat -> runCatching { unreadMessagesGone(chat) } }
+            null
         }
     }
 
@@ -1630,9 +1639,7 @@ class MessageRepositoryImpl @Inject constructor(
             albumId = media?.media?.album,
             albumIndex = media?.media?.albumIndex ?: 0,
         )
-        // Counted as unread in the step that stores it, unless its chat is open (MessageDao.insertReceived).
-        val activeWhenStored = conversationId == activeConversationId
-        messageDao.insertReceived(entity, countUnread = !activeWhenStored)
+        messageDao.insert(entity)
         receivedIds.add(dto.messageId)
         if (entity.mediaState == com.sotto.app.domain.model.FileState.DIRECT.wire) {
             // Offered phone to phone: take it when we may (our own consent, Wi-Fi); else
@@ -1648,16 +1655,12 @@ class MessageRepositoryImpl @Inject constructor(
         val shownText = messageDao.previewOf(entity, context)
 
         val isActive = conversationId == activeConversationId
-        // Opened since it was stored and counted: it is on screen, and counts no more.
-        if (!activeWhenStored && isActive) conversationDao.clearUnread(conversationId)
         updateConversationPreview(
             conversationId,
             dto.senderId,
             shownText,
             dto.timestamp,
-            // Counted when it was stored. Only a chat that was open then and has been closed
-            // since (declining a file offer above takes a moment) counts it here.
-            incrementUnread = activeWhenStored && !isActive,
+            incrementUnread = !isActive,
         )
 
         // Show notification for messages outside the active conversation

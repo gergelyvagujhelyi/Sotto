@@ -1397,16 +1397,11 @@ class GroupRepositoryImpl @Inject constructor(
             groupMessageId = packet.id,
             relayId = inbound.relayId,
         )
-        // Counted as unread in the step that stores it, unless the group is open (MessageDao.insertReceived).
-        val activeWhenStored = activeGroupId == group.id
-        messageDao.insertReceived(entity, countUnread = !activeWhenStored)
+        messageDao.insert(entity)
         val senderName = nameOf(group.id, packet.sender)
-        val shown = shownText(entity)
         val active = activeGroupId == group.id
-        // Opened since it was stored and counted: it is on screen, and counts no more.
-        if (!activeWhenStored && active) groupDao.clearUnread(group.id)
-        // Closed since: it counts after all.
-        groupDao.updatePreview(group.id, withSender(shown, senderName), inbound.timestamp, if (activeWhenStored && !active) 1 else 0)
+        val shown = shownText(entity)
+        groupDao.updatePreview(group.id, withSender(shown, senderName), inbound.timestamp, if (active) 0 else 1)
         if (!active) env.notifyMessage(group, packet.sender, senderName, shown, isReaction = false, names = memberNames(group.id))
     }
 
@@ -1602,6 +1597,9 @@ class GroupRepositoryImpl @Inject constructor(
         val group = groupDao.get(groupId) ?: return
         if (activeGroupId != groupId) runCatching { env.refreshAfterUnsend(group, memberNames(groupId)) }
     }
+
+    /** No group's line in the chat list keeps the words of a message that is gone (deleted by the sweep). */
+    suspend fun dropLinesOfGoneMessages() = groupDao.clearPreviewsWithoutMessage()
 
     /** Drops what belongs to messages that are gone, and held packets nobody came for. */
     suspend fun prune() {

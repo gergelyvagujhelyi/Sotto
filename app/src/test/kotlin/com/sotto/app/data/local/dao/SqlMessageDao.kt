@@ -1,6 +1,5 @@
 package com.sotto.app.data.local.dao
 
-import com.sotto.app.data.local.entity.MessageEntity
 import io.mockk.mockk
 
 /**
@@ -25,15 +24,6 @@ internal class SqlMessageDao(private val db: ScratchDb, rest: MessageDao = mockk
     override suspend fun deleteExpired(now: Long) = db.run(DELETE_EXPIRED_SQL, "now" to now)
     override suspend fun deleteAllOlderThan(beforeTimestamp: Long) = db.run(DELETE_ALL_OLDER_THAN_SQL, "beforeTimestamp" to beforeTimestamp)
 
-    override suspend fun insert(message: MessageEntity) = db.insert(
-        "messages", "id" to message.id, "conversationId" to message.conversationId, "senderId" to message.senderId,
-        "recipientId" to message.recipientId, "plaintext" to message.plaintext, "state" to message.state,
-        "timestamp" to message.timestamp, "expiresAt" to message.expiresAt, "isOutgoing" to if (message.isOutgoing) 1 else 0,
-    )
-    override suspend fun raiseChatUnread(conversationId: String) { db.run(RAISE_UNREAD_SQL, "conversationId" to conversationId) }
-    override suspend fun raiseGroupUnread(id: String) { db.run(RAISE_GROUP_UNREAD_SQL, "id" to id) }
-
-    override suspend fun insertReceived(message: MessageEntity, countUnread: Boolean) = super.insertReceived(message, countUnread)
     override suspend fun wipeReceivedUnsent(chatId: String, messageId: String) = super.wipeReceivedUnsent(chatId, messageId)
     override suspend fun sweepExpired(now: Long) = super.sweepExpired(now)
     override suspend fun sweepOlderThan(beforeTimestamp: Long) = super.sweepOlderThan(beforeTimestamp)

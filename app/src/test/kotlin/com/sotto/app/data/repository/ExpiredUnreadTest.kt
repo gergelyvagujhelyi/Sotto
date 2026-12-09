@@ -250,6 +250,35 @@ class ExpiredUnreadTest {
     }
 
     @Test
+    fun `a delete that fails doesn't keep the rest of the sweep from being done, and is still passed on`() = runTest {
+        every { settings.getPrivacySettings() } returns flowOf(PrivacySettings(localDataRetentionDays = 30))
+        coEvery { messageDao.sweepExpired(any()) } throws IllegalStateException("database is busy")
+
+        val result = runCatching { repo.deleteExpiredMessages() }
+
+        coVerify { messageDao.sweepOlderThan(any()) }
+        coVerify { groupRepo.prune() }
+        // The background job that asked tries again.
+        assertTrue(result.isFailure)
+    }
+
+    @Test
+    fun `a sweep that is stopped during its delete still takes the messages' words off a group's line`() = runTest {
+        var cleared = false
+        coEvery { groupRepo.dropLinesOfGoneMessages() } coAnswers { yield(); cleared = true }
+        val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
+            coEvery { messageDao.sweepExpired(any()) } coAnswers {
+                this@launch.cancel()
+                Swept(deleted = 1, lostUnread = emptyList())
+            }
+            repo.deleteExpiredMessages()
+        }
+        sweep.join()
+
+        assertTrue(cleared)
+    }
+
+    @Test
     fun `one chat whose notification can't be brought up to date doesn't stop the next`() = runTest {
         expiredUnreadIn("conv", "group")
         coEvery { notifications.refreshAfterUnsend("conv", any(), any()) } throws IllegalStateException("no such channel")

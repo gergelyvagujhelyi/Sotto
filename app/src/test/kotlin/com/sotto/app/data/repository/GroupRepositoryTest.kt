@@ -1220,19 +1220,6 @@ class GroupRepositoryTest {
     }
 
     @Test
-    fun `a message for a group that is opened as it arrives isn't left counted, nor notified`() = runTest {
-        val id = fika()
-        bjorn.notified.clear()
-        astrid.repo.sendText(id, "Ett")
-        // Bjorn opens the group in the moment the message is stored (and counted, the group being closed then).
-        bjorn.messageDao.afterStore = { bjorn.repo.setActiveGroup(id) }
-        bjorn.fetch()
-
-        assertEquals(0, bjorn.group(id)!!.unreadCount)
-        assertEquals(emptyList<Pair<String, String>>(), bjorn.notified)
-    }
-
-    @Test
     fun `the sweep puts right a group's count that is higher than the messages there are for it`() = runTest {
         val id = fika()
         astrid.repo.sendText(id, "Ett")

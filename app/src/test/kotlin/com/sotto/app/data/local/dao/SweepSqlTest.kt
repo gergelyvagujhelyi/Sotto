@@ -130,44 +130,6 @@ class SweepSqlTest {
         assertEquals(1L, unreadOf("conversations", "c1"))
     }
 
-    private fun arriving(text: String, chat: String, expiresAt: Long? = null) = com.sotto.app.data.local.entity.MessageEntity(
-        id = "$chat/$text", conversationId = chat, senderId = "astrid", recipientId = "me",
-        encryptedBody = ByteArray(0), nonce = ByteArray(0), plaintext = text, state = "DELIVERED",
-        timestamp = 20, expiresAt = expiresAt, isOutgoing = false,
-    )
-
-    @Test
-    fun `a received message is stored and counted as unread in one step`() = runTest {
-        chat("c1", unread = 1)
-        group("g1", unread = 0)
-        chat("open", unread = 0)
-
-        dao.insertReceived(arriving("Hej", "c1"), countUnread = true)
-        dao.insertReceived(arriving("Hej", "g1"), countUnread = true)
-        // Its chat is open: stored, and not counted.
-        dao.insertReceived(arriving("Hej", "open"), countUnread = false)
-
-        assertEquals(listOf("Hej"), left("c1"))
-        assertEquals(2L, unreadOf("conversations", "c1"))
-        assertEquals(1L, unreadOf("groups", "g1"))
-        assertEquals(listOf("Hej"), left("open"))
-        assertEquals(0L, unreadOf("conversations", "open"))
-    }
-
-    @Test
-    fun `a message that arrives as an older unread one disappears leaves the chat counting just itself`() = runTest {
-        chat("c1", unread = 1)
-        received("Borta", "c1", expiresAt = 100)
-
-        // Stored and counted together: the sweep can't come between the two, where the new
-        // message looked like the one unread message, and the one disappearing stayed in the count.
-        dao.insertReceived(arriving("Ny", "c1", expiresAt = 900), countUnread = true)
-        assertEquals(Swept(deleted = 1, lostUnread = listOf("c1")), dao.sweepExpired(now = 500))
-
-        assertEquals(listOf("Ny"), left("c1"))
-        assertEquals(1L, unreadOf("conversations", "c1"))
-    }
-
     @Test
     fun `a group's count that is higher than the messages there are for it is put right`() {
         // As versions before this one left it: an unread message disappeared and stayed in the count.
