@@ -380,7 +380,16 @@ class SettingsViewModel @Inject constructor(
             settingsMutex.withLock {
                 val current = settingsRepository.getPrivacySettings().first()
                 // Before they are on: no receipt owed from while they were off goes out.
-                if (enabled && !current.readReceipts) receiptManager.receiptsTurningOn()
+                if (enabled && !current.readReceipts) {
+                    try {
+                        receiptManager.receiptsTurningOn()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // The setting is the user's either way; an owed receipt left behind is rare.
+                        android.util.Log.w("SettingsViewModel", "Dropping owed read receipts failed: ${e.message}")
+                    }
+                }
                 settingsRepository.updatePrivacySettings(
                     current.copy(readReceipts = enabled),
                 )

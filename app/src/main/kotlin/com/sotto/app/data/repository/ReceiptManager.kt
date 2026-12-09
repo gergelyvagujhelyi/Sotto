@@ -61,14 +61,6 @@ class ReceiptManager @Inject constructor(
         settingsRepository.get().getPrivacySettings().first().readReceipts
 
     /**
-     * The user is looking at [conversationId]: mark its messages seen and tell the sender. A
-     * message is marked seen at once; a receipt that can't go out now (no connection) stays owed
-     * (MessageEntity.receiptOwed) and is sent the next time the chat is read, instead of being
-     * lost. Receipts cover recent messages only: history from before receipts were turned on is
-     * marked seen without telling anyone. Without receipts (turned off, a request, someone
-     * blocked) nothing is owed, and a receipt that was owed is dropped.
-     */
-    /**
      * Read receipts are about to be turned on: drop every receipt still owed, so that none goes
      * out for a message read while they were off. Reading with receipts off owes nothing and drops
      * what was owed, but the update to database 22 can't see the setting: it marks messages that
@@ -76,6 +68,14 @@ class ReceiptManager @Inject constructor(
      */
     suspend fun receiptsTurningOn() = markMutex.withLock { messageDao.dropOwedReceipts() }
 
+    /**
+     * The user is looking at [conversationId]: mark its messages seen and tell the sender. A
+     * message is marked seen at once; a receipt that can't go out now (no connection) stays owed
+     * (MessageEntity.receiptOwed) and is sent the next time the chat is read, instead of being
+     * lost. Receipts cover recent messages only: history from before receipts were turned on is
+     * marked seen without telling anyone. Without receipts (turned off, a request, someone
+     * blocked) nothing is owed, and a receipt that was owed is dropped.
+     */
     suspend fun markConversationRead(conversationId: String) = markMutex.withLock {
         val conversation = conversationDao.getByIdOnce(conversationId)
         val peerId = conversation?.contactId
