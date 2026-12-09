@@ -23,7 +23,9 @@ internal class ScratchDb : AutoCloseable {
 
     init {
         val dir = File("schemas/com.sotto.app.data.local.AppDatabase")
-        val newest = dir.listFiles().orEmpty().mapNotNull { it.nameWithoutExtension.toIntOrNull() }.max()
+        // Gradle runs unit tests in the app module's folder, where Room exports the schemas.
+        val newest = dir.listFiles().orEmpty().mapNotNull { it.nameWithoutExtension.toIntOrNull() }.maxOrNull()
+            ?: error("No database schema in ${dir.absolutePath}")
         val entities = Json.parseToJsonElement(File(dir, "$newest.json").readText())
             .jsonObject["database"]!!.jsonObject["entities"]!!.jsonArray.map { it.jsonObject }
         conn.createStatement().use { st ->

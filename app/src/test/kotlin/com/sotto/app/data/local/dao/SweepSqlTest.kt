@@ -1,6 +1,5 @@
 package com.sotto.app.data.local.dao
 
-import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -149,24 +148,4 @@ class SweepSqlTest {
         assertEquals(0L, unreadOf("groups", "g1"))
         assertEquals(0L, unreadOf("conversations", "c2"))
     }
-}
-
-/** [MessageDao]'s sweeps on a [ScratchDb]: each query here runs the DAO's own SQL, and the sweeps are the DAO's own. */
-private class SqlMessageDao(private val db: ScratchDb, rest: MessageDao = mockk()) : MessageDao by rest {
-    private fun count(sql: String, vararg args: Pair<String, Any?>) = (db.query(sql, *args).single().single() as Long).toInt()
-
-    override suspend fun chatsCountingUnread() =
-        db.query(CHATS_COUNTING_UNREAD_SQL).map { UnreadCount(it[0] as String, (it[1] as Long).toInt()) }
-    override suspend fun unreadExpiredIn(chatId: String, unread: Int, now: Long) =
-        count(UNREAD_EXPIRED_SQL, "chatId" to chatId, "unread" to unread, "now" to now)
-    override suspend fun unreadOlderThanIn(chatId: String, unread: Int, beforeTimestamp: Long) =
-        count(UNREAD_OLDER_THAN_SQL, "chatId" to chatId, "unread" to unread, "beforeTimestamp" to beforeTimestamp)
-    override suspend fun lowerChatUnread(conversationId: String, by: Int) { db.run(LOWER_UNREAD_SQL, "conversationId" to conversationId, "by" to by) }
-    override suspend fun lowerGroupUnread(id: String, by: Int) { db.run(LOWER_GROUP_UNREAD_SQL, "id" to id, "by" to by) }
-    override suspend fun deleteExpired(now: Long) = db.run(DELETE_EXPIRED_SQL, "now" to now)
-    override suspend fun deleteAllOlderThan(beforeTimestamp: Long) = db.run(DELETE_ALL_OLDER_THAN_SQL, "beforeTimestamp" to beforeTimestamp)
-
-    // The interface's own bodies, not the delegate's.
-    override suspend fun sweepExpired(now: Long) = super.sweepExpired(now)
-    override suspend fun sweepOlderThan(beforeTimestamp: Long) = super.sweepOlderThan(beforeTimestamp)
 }

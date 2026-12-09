@@ -1432,16 +1432,15 @@ class GroupRepositoryImpl @Inject constructor(
         val row = messageDao.getById(GroupIds.rowId(group.id, target.sender, target.id)) ?: return
         if (row.groupId != group.id || row.isOutgoing || row.senderId != packet.sender) return
         if (!receivedUnsendable(row.state)) return
-        // Asked while it still has its state. Not every message that isn't marked seen is counted:
-        // one that came while the chat was open isn't, nor one read while no receipt could go out.
-        val countedUnread = messageDao.countsAsUnread(group.id, row.id, group.unreadCount)
-        wipeUnsent(messageDao, mediaStore, row, MessageState.UNSENT)
+        // Emptied, and one fewer unread if the group counted it.
+        val countedUnread = wipeReceivedUnsent(messageDao, mediaStore, row)
         groupDao.deleteReactionsFor(row.id)
-        // Unread, it no longer counts as unread.
-        if (countedUnread) groupDao.lowerUnread(group.id, 1)
+        // Nor more unread than there are messages for it: a count left too high is put right here.
+        if (row.state == MessageState.DELIVERED.name) groupDao.capUnreadToUnseen(group.id)
         row.attachmentId?.let { id -> runCatching { transport.get().deleteAttachment(id) } }
         notePreviewUnsent(group.id, row, nameOf(group.id, row.senderId))
-        if (activeGroupId != group.id) runCatching { env.refreshAfterUnsend(group, memberNames(group.id)) }
+        // A notification lists the messages the group counts: one that wasn't counted isn't in it.
+        if (countedUnread && activeGroupId != group.id) runCatching { env.refreshAfterUnsend(group, memberNames(group.id)) }
     }
 
     /** The group list shows the note when [row] (or for an album's photo, the album) was the group's latest message. */

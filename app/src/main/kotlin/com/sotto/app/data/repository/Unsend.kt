@@ -14,6 +14,23 @@ import com.sotto.app.domain.model.UnsendPayload
 internal suspend fun wipeUnsent(messageDao: MessageDao, mediaStore: MediaStore, row: MessageEntity, state: MessageState) {
     require(state.isUnsent) { "Not an unsent state" }
     messageDao.wipeUnsent(row.id, state.name)
+    dropUnsent(messageDao, mediaStore, row)
+}
+
+/**
+ * As [wipeUnsent], for a message that was received: it is UNSENT from now on, and its chat or
+ * group counts one unread message fewer if it was one of those it counts, in the same step
+ * ([MessageDao.wipeReceivedUnsent]). Returns whether it was, which is also whether the chat's
+ * notification lists it.
+ */
+internal suspend fun wipeReceivedUnsent(messageDao: MessageDao, mediaStore: MediaStore, row: MessageEntity): Boolean {
+    val countedUnread = messageDao.wipeReceivedUnsent(row.conversationId, row.id)
+    dropUnsent(messageDao, mediaStore, row)
+    return countedUnread
+}
+
+/** What an unsent message leaves outside its own row: the words of replies quoting it, and its files. */
+private suspend fun dropUnsent(messageDao: MessageDao, mediaStore: MediaStore, row: MessageEntity) {
     messageDao.setQuotesOf(row.conversationId, row.id, UnsendPayload.UNSENT_QUOTE)
     if (row.mediaKind != null || row.hdKey != null) {
         // A voice message or photo, a file, or a photo's HD copy: the same names the files have.

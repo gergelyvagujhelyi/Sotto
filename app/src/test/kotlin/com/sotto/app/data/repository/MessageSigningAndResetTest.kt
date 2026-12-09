@@ -45,6 +45,7 @@ import org.junit.Test
  */
 class MessageSigningAndResetTest {
     private val messageDao = mockk<MessageDao>(relaxed = true)
+    private val notifications = mockk<ChatNotificationManager>(relaxed = true)
     private val transfers = mockk<com.sotto.app.worker.FileTransfers>(relaxed = true)
     private val mediaStore = mockk<com.sotto.app.data.media.MediaStore>(relaxed = true)
     private val conversationDao = mockk<ConversationDao>(relaxed = true)
@@ -106,7 +107,7 @@ class MessageSigningAndResetTest {
             keyManager = keyManager,
             pqcProvider = pqcProvider,
             sessionResetSender = sessionResetSender,
-            notificationManager = mockk<ChatNotificationManager>(relaxed = true),
+            notificationManager = notifications,
             keyVerifier = mockk<ContactKeyVerifier>(relaxed = true),
             settingsRepository = javax.inject.Provider { throw IllegalStateException("no settings in this test") },
             blockedUserDao = blockedUserDao,
@@ -654,9 +655,9 @@ class MessageSigningAndResetTest {
         timestamp = 900L, expiresAt = null, isOutgoing = false,
     )
 
-    private suspend fun receiveUnsend(of: String, unread: Int = 0) {
+    private suspend fun receiveUnsend(of: String) {
         coEvery { contactDao.getByUserId("peer") } returns pqcContact
-        coEvery { conversationDao.getByContactId("peer") } returns conversation(true).copy(unreadCount = unread)
+        coEvery { conversationDao.getByContactId("peer") } returns conversation(true)
         coEvery { cryptoEngine.decrypt(any(), any()) } returns com.sotto.app.domain.model.UnsendPayload.encode(of).toByteArray()
         coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("u1"))
         repo.fetchPendingAndWait()
@@ -666,7 +667,8 @@ class MessageSigningAndResetTest {
     fun `a contact's unsend empties their message and is no message of its own`() = runTest {
         coEvery { messageDao.getById("m1") } returns received("m1")
         receiveUnsend("m1")
-        coVerify { messageDao.wipeUnsent("m1", MessageState.UNSENT.name) }
+        // Emptied and taken off the chat's unread count in one step of the database (UnreadSqlTest).
+        coVerify { messageDao.wipeReceivedUnsent("conv", "m1") }
         coVerify { messageDao.setQuotesOf("conv", "m1", com.sotto.app.domain.model.UnsendPayload.UNSENT_QUOTE) }
         coVerify(exactly = 0) { messageDao.insert(any()) }
         coVerify { apiService.acknowledgeMessages(AckRequest(listOf("u1"))) }
@@ -679,6 +681,7 @@ class MessageSigningAndResetTest {
         coEvery { messageDao.getById("other") } returns received("other", from = "someone-else")
         receiveUnsend("other")
         coVerify(exactly = 0) { messageDao.wipeUnsent(any(), any()) }
+        coVerify(exactly = 0) { messageDao.wipeReceivedUnsent(any(), any()) }
     }
 
     @Test
@@ -735,27 +738,33 @@ class MessageSigningAndResetTest {
     }
 
     @Test
-    fun `an unsent message that counted as unread is one fewer unread`() = runTest {
+    fun `an unsent message that counted as unread goes from the chat's notification`() = runTest {
         coEvery { messageDao.getById("m1") } returns received("m1")
-        // Asked of the chat's own count, and before the message is emptied: afterwards it never counts.
-        coEvery { messageDao.countsAsUnread("conv", "m1", 2) } returns true
-        receiveUnsend("m1", unread = 2)
-        coVerifyOrder {
-            messageDao.countsAsUnread("conv", "m1", 2)
-            messageDao.wipeUnsent("m1", MessageState.UNSENT.name)
-            conversationDao.lowerUnread("conv", 1)
-        }
+        coEvery { messageDao.wipeReceivedUnsent("conv", "m1") } returns true
+        receiveUnsend("m1")
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", any()) }
     }
 
     @Test
-    fun `an unsent message that didn't count as unread leaves the count alone`() = runTest {
-        // Read without a connection, or come while the chat was open: not marked seen, and not counted.
+    fun `an unsent message that didn't count as unread leaves the chat's notification alone`() = runTest {
+        // Read without a connection, or come while the chat was open: not marked seen, not counted,
+        // and in no notification. What the chat's notification shows (a reaction, say) stays.
         coEvery { messageDao.getById("m1") } returns received("m1")
-        coEvery { messageDao.countsAsUnread("conv", "m1", any()) } returns false
-        receiveUnsend("m1", unread = 1)
-        coVerify { messageDao.wipeUnsent("m1", MessageState.UNSENT.name) }
-        coVerify(exactly = 0) { conversationDao.lowerUnread(any(), any()) }
-        coVerify(exactly = 0) { conversationDao.capUnreadToUnseen(any()) }
+        coEvery { messageDao.wipeReceivedUnsent("conv", "m1") } returns false
+        receiveUnsend("m1")
+        coVerify { messageDao.wipeReceivedUnsent("conv", "m1") }
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+    }
+
+    @Test
+    fun `after an unsend the chat counts no more unread than there are messages for it`() = runTest {
+        // A count left too high (an unread message that disappeared stayed in it) is put right here.
+        coEvery { messageDao.getById("m1") } returns received("m1")
+        receiveUnsend("m1")
+        coVerifyOrder {
+            messageDao.wipeReceivedUnsent("conv", "m1")
+            conversationDao.capUnreadToUnseen("conv")
+        }
     }
 
     private fun conversation(approved: Boolean) = com.sotto.app.data.local.entity.ConversationEntity(
