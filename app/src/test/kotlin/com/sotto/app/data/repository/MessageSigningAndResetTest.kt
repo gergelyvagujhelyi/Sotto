@@ -740,21 +740,21 @@ class MessageSigningAndResetTest {
     }
 
     @Test
-    fun `an unsent message that counted as unread goes from the chat's notification`() = runTest {
-        coEvery { messageDao.getById("m1") } returns received("m1")
-        coEvery { messageDao.wipeReceivedUnsent("conv", "m1") } returns true
-        receiveUnsend("m1")
-        coVerify { notifications.refreshAfterUnsend("conv", "peer", any()) }
-    }
-
-    @Test
-    fun `an unsent message that didn't count as unread leaves the chat's notification alone`() = runTest {
-        // Read without a connection, or come while the chat was open: not marked seen, not counted,
-        // and in no notification. What the chat's notification shows (a reaction, say) stays.
+    fun `an unsent message has the chat's notification brought up to date, counted as unread or not`() = runTest {
+        // A notification can show a message the count doesn't cover (one that came as the chat was
+        // being closed): the words of an unsent message mustn't stay in the shade either way.
         coEvery { messageDao.getById("m1") } returns received("m1")
         coEvery { messageDao.wipeReceivedUnsent("conv", "m1") } returns false
         receiveUnsend("m1")
         coVerify { messageDao.wipeReceivedUnsent("conv", "m1") }
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", any()) }
+    }
+
+    @Test
+    fun `an unsend for the open chat touches no notification`() = runTest {
+        coEvery { messageDao.getById("m1") } returns received("m1")
+        repo.setActiveConversation("conv")
+        receiveUnsend("m1")
         coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
     }
 

@@ -1104,9 +1104,9 @@ class GroupRepositoryTest {
     }
 
     @Test
-    fun `an unsent message that wasn't counted as unread leaves the group's notification alone`() = runTest {
+    fun `an unsent message that wasn't counted as unread still has the group's notification brought up to date`() = runTest {
         val id = fika()
-        // Cecilia has the chat open: the message isn't counted, and no notification lists it.
+        // Cecilia has the chat open: the message isn't counted.
         cecilia.repo.setActiveGroup(id)
         astrid.repo.sendText(id, "Ett")
         cecilia.fetch()
@@ -1116,9 +1116,10 @@ class GroupRepositoryTest {
         astrid.repo.unsend(cecilia.messageDao.messagesIn(id).single().id)
         cecilia.fetch()
 
-        // Whatever the group's notification shows now (a reaction, say), this message wasn't in it.
+        // A notification can show a message the count doesn't cover: its words mustn't stay in the shade.
         assertEquals(MessageState.UNSENT.name, cecilia.messageDao.messagesIn(id).single().state)
-        assertEquals(emptyList<String>(), cecilia.refreshed)
+        assertEquals(listOf("Fika"), cecilia.refreshed)
+        assertEquals(0, cecilia.group(id)!!.unreadCount)
     }
 
     @Test

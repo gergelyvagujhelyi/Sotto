@@ -1741,16 +1741,17 @@ class MessageRepositoryImpl @Inject constructor(
         if (target.isOutgoing || target.senderId != senderId || target.groupId != null || target.conversationId != conversation.id) return
         if (!receivedUnsendable(target.state)) return
         // Emptied, and one fewer unread if the chat counted it.
-        val countedUnread = wipeReceivedUnsent(messageDao, mediaStore, target)
+        wipeReceivedUnsent(messageDao, mediaStore, target)
         // Nor more unread than there are messages for it: a count left too high is put right here.
         // Not for a request, which counts its "wants to connect": that is no message.
         if (conversation.isApproved && target.state == MessageState.DELIVERED.name) conversationDao.capUnreadToUnseen(conversation.id)
         // Its file is no longer anyone's to fetch (the sender drops it from the store too).
         target.attachmentId?.let { id -> runCatching { apiService.deleteAttachment(id) } }
         notePreviewUnsent(target)
-        // A notification lists the messages the chat counts: one that wasn't counted isn't in it,
-        // and what it shows (a reaction, say) stays.
-        if (countedUnread && conversation.id != activeConversationId) {
+        // Whether it was counted or not: a notification can show a message the count doesn't
+        // cover (one that came as the chat was being closed), and an unsent message's words
+        // mustn't stay in the shade.
+        if (conversation.id != activeConversationId) {
             runCatching {
                 notificationManager.refreshAfterUnsend(conversation.id, senderId, contactDao.getByUserId(senderId)?.displayName ?: senderId.take(8))
             }
