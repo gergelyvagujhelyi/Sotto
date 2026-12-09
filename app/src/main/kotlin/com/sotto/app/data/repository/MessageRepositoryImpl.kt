@@ -1652,7 +1652,9 @@ class MessageRepositoryImpl @Inject constructor(
         val conversationId = getOrCreateConversationId(senderId)
         val isActive = conversationId == activeConversationId
         val wantsToConnect = context.getString(R.string.chat_preview_wants_to_connect)
-        updateConversationPreview(conversationId, senderId, wantsToConnect, timestamp, incrementUnread = !isActive)
+        // A line for the chat list, not a message: it isn't counted as unread. What they write
+        // counts itself, so their first message is one unread message, not two.
+        updateConversationPreview(conversationId, senderId, wantsToConnect, timestamp)
         if (!isActive) {
             notificationManager.showMessageNotification(
                 senderId = senderId,

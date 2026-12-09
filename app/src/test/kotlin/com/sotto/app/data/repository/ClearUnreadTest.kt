@@ -12,14 +12,16 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ClearUnreadTest {
     private val conversationDao = mockk<ConversationDao>(relaxed = true)
+    private val messageDao = mockk<MessageDao>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
     private val repository = ConversationRepositoryImpl(
         conversationDao = conversationDao,
-        messageDao = mockk<MessageDao>(relaxed = true),
+        messageDao = messageDao,
         contactDao = mockk<ContactDao>(relaxed = true),
         notificationManager = dagger.Lazy { notifications },
         blockedUserDao = mockk<BlockedUserDao>(relaxed = true),
@@ -39,5 +41,120 @@ class ClearUnreadTest {
 
         coVerify { conversationDao.clearUnread("conv-1") }
         verify { notifications.cancelNotification("conv-1", "peer-1") }
+    }
+
+    /** A message request as the chat list holds it: not accepted yet. */
+    private fun request() = ConversationEntity(
+        id = "conv-1", contactId = "peer-1", contactDisplayName = "Cecilia", lastMessagePreview = "Wants to connect",
+        lastMessageTimestamp = 1_000L, unreadCount = 1, isEncrypted = true, isApproved = false,
+    )
+
+    /** A request with its notification in the shade, and [unread] messages of theirs. */
+    private fun requestWaits(unread: Int = 0) {
+        coEvery { conversationDao.getByIdOnce("conv-1") } returns request()
+        coEvery { messageDao.countUnseenIncoming("conv-1") } returns unread
+        every { notifications.isShowing("conv-1") } returns true
+    }
+
+    private fun nothingPosted() =
+        coVerify(exactly = 0) { notifications.showMessageNotification(any(), any(), any(), any(), any(), any()) }
+
+    @Test
+    fun `accepting a request with nothing to read clears its Wants to connect notification`() = runTest {
+        requestWaits()
+
+        repository.approveConversation("conv-1")
+
+        coVerify { conversationDao.approve("conv-1") }
+        // Only the message notification: a missed call is still to be seen in the chat.
+        verify { notifications.cancelNotification("conv-1", null) }
+        nothingPosted()
+    }
+
+    @Test
+    fun `accepting a request with unread messages keeps the notification that lists them`() = runTest {
+        requestWaits(unread = 2)
+
+        repository.approveConversation("conv-1")
+
+        coVerify { conversationDao.approve("conv-1") }
+        verify(exactly = 0) { notifications.cancelNotification(any(), any()) }
+        nothingPosted()
+    }
+
+    @Test
+    fun `accepting a request leaves only their messages counted as unread`() = runTest {
+        // A request from before "Wants to connect" stopped being counted has one too many.
+        requestWaits()
+
+        repository.approveConversation("conv-1")
+
+        coVerify { conversationDao.capUnreadToUnseen("conv-1") }
+    }
+
+    @Test
+    fun `a message that comes while the request is accepted keeps its notification`() = runTest {
+        requestWaits()
+        // Nothing to read when Accept looks; the message is there once its notification was taken away.
+        coEvery { messageDao.countUnseenIncoming("conv-1") } returnsMany listOf(0, 1)
+
+        repository.approveConversation("conv-1")
+
+        verify { notifications.cancelNotification("conv-1", null) }
+        // With its sound: the message's own notification may have been cut off mid-alert.
+        coVerify { notifications.showMessageNotification("peer-1", "Cecilia", "", "conv-1", isReaction = false, silent = false) }
+    }
+
+    @Test
+    fun `accepting a request in its open chat posts no notification for it`() = runTest {
+        requestWaits()
+        // The open chat shows no notification, and a message that comes now posts none.
+        every { notifications.isShowing("conv-1") } returns false
+        coEvery { messageDao.countUnseenIncoming("conv-1") } returnsMany listOf(0, 1)
+
+        repository.approveConversation("conv-1")
+
+        coVerify { conversationDao.approve("conv-1") }
+        verify(exactly = 0) { notifications.cancelNotification(any(), any()) }
+        nothingPosted()
+    }
+
+    @Test
+    fun `a notification that can't be handled doesn't stop the request being accepted`() = runTest {
+        requestWaits()
+        every { notifications.cancelNotification(any(), any()) } throws IllegalStateException("no notification service")
+
+        repository.approveConversation("conv-1")
+
+        coVerify { conversationDao.approve("conv-1") }
+        coVerify { conversationDao.capUnreadToUnseen("conv-1") }
+    }
+
+    @Test
+    fun `adding someone whose request waits accepts it the same way`() = runTest {
+        requestWaits()
+        coEvery { conversationDao.getByContactId("peer-1") } returns request()
+
+        assertEquals("conv-1", repository.getOrCreateConversation("peer-1"))
+
+        coVerify { conversationDao.approve("conv-1") }
+        coVerify { conversationDao.capUnreadToUnseen("conv-1") }
+        verify { notifications.cancelNotification("conv-1", null) }
+    }
+
+    @Test
+    fun `adding someone whose chat was just made as accepted settles nothing of a request`() = runTest {
+        // A verified contact's name made the chat between this phone's look and its insert:
+        // it is no request, and its notification is theirs to keep.
+        coEvery { conversationDao.getByContactId("peer-1") } returns null
+        coEvery { conversationDao.getOrInsert(any()) } returns "conv-1"
+        coEvery { conversationDao.getByIdOnce("conv-1") } returns request().copy(isApproved = true)
+        coEvery { messageDao.countUnseenIncoming("conv-1") } returns 0
+        every { notifications.isShowing("conv-1") } returns true
+
+        assertEquals("conv-1", repository.getOrCreateConversation("peer-1"))
+
+        coVerify(exactly = 0) { conversationDao.capUnreadToUnseen(any()) }
+        verify(exactly = 0) { notifications.cancelNotification(any(), any()) }
     }
 }

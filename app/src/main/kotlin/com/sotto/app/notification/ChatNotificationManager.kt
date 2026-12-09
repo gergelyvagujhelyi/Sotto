@@ -354,6 +354,9 @@ class ChatNotificationManager @Inject constructor(
         )
     }
 
+    /** Whether [conversationId]'s message notification is in the shade now. */
+    fun isShowing(conversationId: String): Boolean = isShowing(conversationId.hashCode() and Int.MAX_VALUE)
+
     private fun isShowing(id: Int): Boolean =
         context.getSystemService(NotificationManager::class.java)?.activeNotifications?.any { it.id == id } == true
 
@@ -486,21 +489,29 @@ class ChatNotificationManager @Inject constructor(
             ?.firstOrNull { it.id == id }
             ?.notification?.extras?.getInt(EXTRA_MISSED_CALLS, 1)
 
-    /** Drop the summary once no chat notification is left under it. */
-    private fun cancelEmptyGroupSummary() {
-        val active = context.getSystemService(NotificationManager::class.java)?.activeNotifications ?: return
-        if (active.none { it.id != GROUP_SUMMARY_ID && it.notification.group == GROUP_CHATS }) {
+    /** What Android lists as shown for Sotto now; null when it can't be asked. */
+    private fun shown(): List<ShownNotification>? =
+        context.getSystemService(NotificationManager::class.java)?.activeNotifications
+            ?.map { ShownNotification(it.id, it.notification.group, it.postTime) }
+
+    /** Drop the summary once no chat notification is left under it. [gone]: cancelled a moment ago ([summaryStandsAlone]). */
+    private fun cancelEmptyGroupSummary(gone: List<ShownNotification> = emptyList()) {
+        val shown = shown() ?: return
+        if (summaryStandsAlone(shown, gone, GROUP_SUMMARY_ID, GROUP_CHATS)) {
             NotificationManagerCompat.from(context).cancel(GROUP_SUMMARY_ID)
         }
     }
 
     fun cancelNotification(conversationId: String, contactId: String? = null) {
         val compat = NotificationManagerCompat.from(context)
-        compat.cancel(conversationId.hashCode() and Int.MAX_VALUE)
-        if (contactId != null) {
-            compat.cancel((MISSED_CALL_PREFIX + contactId).hashCode() and Int.MAX_VALUE)
-        }
-        cancelEmptyGroupSummary()
+        val ids = setOfNotNull(
+            conversationId.hashCode() and Int.MAX_VALUE,
+            contactId?.let { (MISSED_CALL_PREFIX + it).hashCode() and Int.MAX_VALUE },
+        )
+        // As they show now, to know them again in what Android lists after they are cancelled.
+        val gone = shown().orEmpty().filter { it.id in ids }
+        ids.forEach { compat.cancel(it) }
+        cancelEmptyGroupSummary(gone)
     }
 
     private fun hasNotificationPermission(): Boolean {
@@ -533,3 +544,16 @@ class ChatNotificationManager @Inject constructor(
         private const val EXTRA_MISSED_CALLS = "com.sotto.app.MISSED_CALLS"
     }
 }
+
+/** A notification as Android lists it: its id, its group, and when it was posted. */
+internal data class ShownNotification(val id: Int, val group: String?, val postedAt: Long)
+
+/**
+ * Whether the summary [summaryId] of [group] has nothing left under it, going by what Android
+ * lists as [shown]. [gone] are notifications cancelled a moment ago, as they were listed before:
+ * Android takes one off its list a little after the call returns, and while it was still listed
+ * it kept the summary in the shade with nothing under it.
+ */
+internal fun summaryStandsAlone(shown: List<ShownNotification>, gone: List<ShownNotification>, summaryId: Int, group: String): Boolean =
+    // "In gone" is the very one that was cancelled: one posted since under its id has another time.
+    shown.none { it.id != summaryId && it.group == group && it !in gone }
