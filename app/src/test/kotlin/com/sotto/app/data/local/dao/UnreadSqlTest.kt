@@ -10,8 +10,10 @@ import org.junit.Test
 /**
  * What a chat's notification lists and counts, by the DAO's own SQL on a real database.
  *
- * A received message is 'DELIVERED' until it is read, and 'SEEN' from then on. One read while its
- * read receipt couldn't go out ("read without a connection" below) is 'SEEN' with the receipt owed.
+ * A received message is 'DELIVERED' until it is read, and 'SEEN' from then on (one read while its
+ * read receipt couldn't go out is 'SEEN' with the receipt owed). One that came as its chat was
+ * being closed wasn't counted, and may not have been marked seen: "not counted" below is such a
+ * row. Up to 0.7.52 a message read without a connection stayed 'DELIVERED' too.
  */
 class UnreadSqlTest {
     private val db = ScratchDb()
@@ -31,9 +33,9 @@ class UnreadSqlTest {
         "plaintext" to text, "state" to state, "timestamp" to at, "isOutgoing" to 0,
     )
 
-    /** A received message that was read while its read receipt couldn't go out. */
-    private fun readOffline(text: String, chat: String, at: Long, from: String = "astrid") = db.insert(
-        "messages", "id" to "$chat/$text", "conversationId" to chat, "senderId" to from, "recipientId" to "me",
+    /** A received message read while its read receipt couldn't go out: seen, the receipt owed. */
+    private fun readOffline(text: String, chat: String, at: Long) = db.insert(
+        "messages", "id" to "$chat/$text", "conversationId" to chat, "senderId" to "astrid", "recipientId" to "me",
         "plaintext" to text, "state" to "SEEN", "timestamp" to at, "isOutgoing" to 0, "receiptOwed" to 1,
     )
 
@@ -50,25 +52,41 @@ class UnreadSqlTest {
 
     private fun toNotify(id: String) = db.query(UNREAD_TO_NOTIFY_SQL, "id" to id).single().single()
 
+    private fun countsAsUnread(chat: String, text: String) =
+        db.query(COUNTS_AS_UNREAD_SQL, "chatId" to chat, "messageId" to "$chat/$text").single().single() == 1L
+
+    private fun setUnread(table: String, id: String, unread: Int) =
+        db.run("UPDATE $table SET unreadCount = :unread WHERE id = :id", "unread" to unread, "id" to id)
+
     private fun stateOf(chat: String, text: String) =
         db.query("SELECT state, plaintext FROM messages WHERE id = :id", "id" to "$chat/$text").single()
 
     private fun unreadOf(table: String, id: String) = db.query("SELECT unreadCount FROM $table WHERE id = :id", "id" to id).single().single()
 
     @Test
-    fun `a notification lists what came since the chat was opened, not what was read without a connection`() {
+    fun `a notification lists what came since the chat was opened, not what came while it was open`() {
         chat("c1", unread = 1)
-        readOffline("Ett", "c1", at = 10)
-        readOffline("Två", "c1", at = 20)
+        received("Ett", "c1", at = 10) // not counted
+        received("Två", "c1", at = 20) // not counted
         received("Tre", "c1", at = 30) // came after the chat was closed
         assertEquals(listOf("Tre"), listed("c1"))
         assertEquals(1L, toNotify("c1"))
     }
 
     @Test
-    fun `a message held back is unread whatever time the relay gave it`() {
+    fun `messages read without a connection are neither listed nor counted, whatever the count`() {
+        // Up to 0.7.52 they weren't marked seen, and a count too high listed and counted them.
+        chat("c1", unread = 2)
+        readOffline("Ett", "c1", at = 10)
+        received("Två", "c1", at = 20)
+        assertEquals(listOf("Två"), listed("c1"))
+        assertEquals(1L, toNotify("c1"))
+    }
+
+    @Test
+    fun `the unread ones are the last to arrive, whatever time the relay gave them`() {
         chat("c1", unread = 1)
-        readOffline("Nyare", "c1", at = 30)
+        received("Nyare", "c1", at = 30) // not counted
         received("Fördröjt", "c1", at = 20) // held back: here after it, with an earlier time
         assertEquals(listOf("Fördröjt"), listed("c1"))
     }
@@ -112,20 +130,10 @@ class UnreadSqlTest {
     }
 
     @Test
-    fun `a message read without a connection is neither listed nor counted`() {
+    fun `a chat that counts nothing as unread lists nothing`() {
         chat("c1", unread = 0)
-        readOffline("Ett", "c1", at = 10)
+        received("Ett", "c1", at = 10) // not counted
         assertEquals(emptyList<Any?>(), listed("c1"))
-        assertEquals(0L, toNotify("c1"))
-    }
-
-    @Test
-    fun `a message not marked seen is listed though the count doesn't cover it`() {
-        // It came as the chat was being closed: not counted, and not read either. The number
-        // stays the count's.
-        chat("c1", unread = 0)
-        received("Ett", "c1", at = 10)
-        assertEquals(listOf("Ett"), listed("c1"))
         assertEquals(0L, toNotify("c1"))
     }
 
@@ -142,7 +150,7 @@ class UnreadSqlTest {
     @Test
     fun `a group's notification lists what the group counts as unread, with who wrote it`() {
         group("g1", unread = 2)
-        readOffline("Ett", "g1", at = 10, from = "astrid")
+        received("Ett", "g1", at = 10, from = "astrid") // not counted
         received("Två", "g1", at = 20, from = "bjorn")
         received("Tre", "g1", at = 30, from = "astrid")
         assertEquals(listOf("bjorn: Två", "astrid: Tre"), listedInGroup("g1"))
@@ -150,9 +158,9 @@ class UnreadSqlTest {
     }
 
     @Test
-    fun `a group message read without a connection is neither listed nor counted`() {
+    fun `a group that counts nothing as unread lists nothing`() {
         group("g1", unread = 0)
-        readOffline("Ett", "g1", at = 10)
+        received("Ett", "g1", at = 10)
         assertEquals(emptyList<Any?>(), listedInGroup("g1"))
         assertEquals(0L, toNotify("g1"))
     }
@@ -167,14 +175,51 @@ class UnreadSqlTest {
     }
 
     @Test
-    fun `a limit below nothing lists nothing`() {
-        // A LIMIT below nothing would be no limit at all.
+    fun `a message counts as unread when it is among the last to arrive, as many as its chat counts`() {
         chat("c1", unread = 1)
+        received("Ett", "c1", at = 30) // not counted
+        received("Två", "c1", at = 20) // the unread one: the last to arrive, whatever its time
+        assertTrue(countsAsUnread("c1", "Två"))
+        assertFalse(countsAsUnread("c1", "Ett"))
+        setUnread("conversations", "c1", 2)
+        assertTrue(countsAsUnread("c1", "Ett"))
+        setUnread("conversations", "c1", 0)
+        assertFalse(countsAsUnread("c1", "Två"))
+    }
+
+    @Test
+    fun `in a group it is the group's count that says`() {
         group("g1", unread = 1)
+        received("Ett", "g1", at = 10) // not counted
+        received("Två", "g1", at = 20)
+        assertTrue(countsAsUnread("g1", "Två"))
+        assertFalse(countsAsUnread("g1", "Ett"))
+    }
+
+    @Test
+    fun `a seen message, the user's own and another chat's never count as unread`() {
+        chat("c1", unread = 3)
+        received("Läst", "c1", at = 10, state = "SEEN")
+        sent("Mitt", "c1", at = 20, state = "DELIVERED")
+        received("Annat", "c2", at = 30)
+        assertFalse(countsAsUnread("c1", "Läst"))
+        assertFalse(countsAsUnread("c1", "Mitt"))
+        // The other chat's message, asked of this chat.
+        assertFalse(db.query(COUNTS_AS_UNREAD_SQL, "chatId" to "c1", "messageId" to "c2/Annat").single().single() == 1L)
+        assertFalse(countsAsUnread("c1", "Finns inte"))
+    }
+
+    @Test
+    fun `a count below nothing lists and counts nothing`() {
+        // Nothing writes one; a LIMIT below nothing would be no limit at all.
+        chat("c1", unread = -1)
+        group("g1", unread = -1)
         received("Ett", "c1", at = 10)
         received("Två", "g1", at = 20)
-        assertEquals(emptyList<Any?>(), listed("c1", limit = -1))
-        assertEquals(emptyList<Any?>(), listedInGroup("g1", limit = -1))
+        assertEquals(emptyList<Any?>(), listed("c1"))
+        assertEquals(emptyList<Any?>(), listedInGroup("g1"))
+        assertFalse(countsAsUnread("c1", "Ett"))
+        assertFalse(countsAsUnread("g1", "Två"))
     }
 
     @Test
@@ -196,11 +241,11 @@ class UnreadSqlTest {
     @Test
     fun `after the one unread message is unsent, nothing that was read is listed or counted in its place`() = runTest {
         chat("c1", unread = 1)
-        readOffline("Ett", "c1", at = 10)
-        readOffline("Två", "c1", at = 20)
+        received("Ett", "c1", at = 10) // not counted
+        received("Två", "c1", at = 20) // not counted
         received("Tre", "c1", at = 30)
 
-        dao.wipeReceivedUnsent("c1", "c1/Tre")
+        assertTrue(dao.wipeReceivedUnsent("c1", "c1/Tre"))
 
         assertEquals(listOf<Any?>("UNSENT", ""), stateOf("c1", "Tre"))
         assertEquals(0L, unreadOf("conversations", "c1"))
@@ -211,12 +256,12 @@ class UnreadSqlTest {
     @Test
     fun `an unsent message that was read is emptied, and the count stays`() = runTest {
         chat("c1", unread = 1)
-        readOffline("Läst utan nät", "c1", at = 10)
+        received("Läst utan nät", "c1", at = 10) // not counted
         received("Sedd", "c1", at = 20, state = "SEEN")
         received("Oläst", "c1", at = 30)
 
-        dao.wipeReceivedUnsent("c1", "c1/Läst utan nät")
-        dao.wipeReceivedUnsent("c1", "c1/Sedd")
+        assertFalse(dao.wipeReceivedUnsent("c1", "c1/Läst utan nät"))
+        assertFalse(dao.wipeReceivedUnsent("c1", "c1/Sedd"))
 
         assertEquals(listOf<Any?>("UNSENT", ""), stateOf("c1", "Läst utan nät"))
         assertEquals(listOf<Any?>("UNSENT", ""), stateOf("c1", "Sedd"))
@@ -230,32 +275,7 @@ class UnreadSqlTest {
         chat("c1", unread = 1)
         received("Oläst", "c1", at = 30)
 
-        dao.wipeReceivedUnsent("c1", "c1/Borta")
-
-        assertEquals(1L, unreadOf("conversations", "c1"))
-    }
-
-    @Test
-    fun `an unsent message that came while the chat was open, and isn't counted, takes nothing off the count`() = runTest {
-        // For a moment, until the open chat marks it seen, it isn't marked seen either.
-        chat("c1", unread = 1)
-        received("Medan öppen", "c1", at = 10)
-        received("Oläst", "c1", at = 20)
-
-        dao.wipeReceivedUnsent("c1", "c1/Medan öppen")
-
-        assertEquals(1L, unreadOf("conversations", "c1"))
-        assertEquals(listOf("Oläst"), listed("c1"))
-    }
-
-    @Test
-    fun `an unsend puts a count left too high right`() = runTest {
-        // An unread message that disappeared stayed in it (versions before 0.7.49).
-        chat("c1", unread = 3)
-        received("Sedd", "c1", at = 10, state = "SEEN")
-        received("Oläst", "c1", at = 20)
-
-        dao.wipeReceivedUnsent("c1", "c1/Sedd")
+        assertFalse(dao.wipeReceivedUnsent("c1", "c1/Borta"))
 
         assertEquals(1L, unreadOf("conversations", "c1"))
     }
@@ -267,7 +287,7 @@ class UnreadSqlTest {
         received("Ett", "g1", at = 10)
         received("Två", "g1", at = 20)
 
-        dao.wipeReceivedUnsent("g1", "g1/Ett")
+        assertTrue(dao.wipeReceivedUnsent("g1", "g1/Ett"))
 
         assertEquals(1L, unreadOf("groups", "g1"))
         assertEquals(2L, unreadOf("conversations", "c1"))
@@ -300,6 +320,8 @@ class UnreadSqlTest {
     fun `what is neither a chat nor a group counts nothing`() {
         received("Ett", "nowhere", at = 10)
         assertEquals(0L, toNotify("nowhere"))
+        assertEquals(emptyList<Any?>(), listed("nowhere"))
+        assertEquals(emptyList<Any?>(), listedInGroup("nowhere"))
     }
 
     private fun stands(message: String, reactor: String) = kotlinx.coroutines.runBlocking { dao.reactionStands(message, reactor) }

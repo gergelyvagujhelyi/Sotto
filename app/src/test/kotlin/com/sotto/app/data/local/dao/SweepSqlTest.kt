@@ -9,8 +9,10 @@ import org.junit.Test
  * Messages deleted because their time ran out, or because the history limit took them: what
  * that does to the unread counts, by the DAO's own SQL and its own sweep on a real database.
  *
- * A received message is 'DELIVERED' until it is read, and 'SEEN' from then on. One read while its
- * read receipt couldn't go out ("read without a connection" below) is 'SEEN' with the receipt owed.
+ * A received message is 'DELIVERED' until it is read, and 'SEEN' from then on (one read while its
+ * read receipt couldn't go out is 'SEEN' with the receipt owed). One that came as its chat was
+ * being closed wasn't counted, and may not have been marked seen: "not counted" below is such a
+ * row. Up to 0.7.52 a message read without a connection stayed 'DELIVERED' too.
  */
 class SweepSqlTest {
     private val db = ScratchDb()
@@ -32,7 +34,7 @@ class SweepSqlTest {
         "plaintext" to text, "state" to state, "timestamp" to at, "expiresAt" to expiresAt, "isOutgoing" to 0,
     )
 
-    /** A received message that was read while its read receipt couldn't go out. */
+    /** A received message read while its read receipt couldn't go out: seen, the receipt owed. */
     private fun readOffline(text: String, chat: String, at: Long = 10, expiresAt: Long? = null) = db.insert(
         "messages", "id" to "$chat/$text", "conversationId" to chat, "senderId" to "astrid", "recipientId" to "me",
         "plaintext" to text, "state" to "SEEN", "timestamp" to at, "expiresAt" to expiresAt, "isOutgoing" to 0, "receiptOwed" to 1,
@@ -66,14 +68,14 @@ class SweepSqlTest {
     }
 
     @Test
-    fun `messages read without a connection go without a count changing or a chat being named`() = runTest {
-        // Nothing unread: both were read, and wait for their receipt.
+    fun `messages that weren't counted go without a count changing or a chat being named`() = runTest {
+        // Nothing unread: both came while the chat was open.
         chat("c1", unread = 0)
-        readOffline("Ett", "c1", expiresAt = 100)
-        readOffline("Två", "c1", expiresAt = 100)
+        received("Ett", "c1", expiresAt = 100)
+        received("Två", "c1", expiresAt = 100)
         // One unread, which stays; the one read before it goes.
         chat("c2", unread = 1)
-        readOffline("Läst", "c2", expiresAt = 100)
+        received("Läst", "c2", expiresAt = 100)
         received("Oläst", "c2", expiresAt = 900)
 
         assertEquals(Swept(deleted = 3, lostUnread = emptyList()), dao.sweepExpired(now = 500))
@@ -85,7 +87,7 @@ class SweepSqlTest {
     @Test
     fun `only the unread ones among the messages that go come off the count`() = runTest {
         chat("c1", unread = 2)
-        readOffline("Läst", "c1", expiresAt = 100)
+        received("Läst", "c1", expiresAt = 100) // not counted
         received("Oläst, borta", "c1", expiresAt = 100)
         received("Oläst, kvar", "c1", expiresAt = 900)
 
@@ -196,8 +198,8 @@ class SweepSqlTest {
 
     @Test
     fun `a count left too high is put right where messages read without a connection wait for their receipt`() = runTest {
-        // Up to 0.7.52 these stayed not marked seen until their receipt went out, and the count
-        // stayed one too high (#113).
+        // Up to 0.7.52 these weren't marked seen until their receipt went out, and the count stayed
+        // one too high with them (#113).
         chat("c1", unread = 2)
         readOffline("Läst", "c1")
         received("Oläst", "c1")
@@ -209,6 +211,17 @@ class SweepSqlTest {
 
         assertEquals(1L, unreadOf("conversations", "c1"))
         assertEquals(0L, unreadOf("groups", "g1"))
+    }
+
+    @Test
+    fun `a message read without a connection goes without a count changing`() = runTest {
+        chat("c1", unread = 1)
+        readOffline("Läst", "c1", expiresAt = 100)
+        received("Oläst", "c1", expiresAt = 900)
+
+        assertEquals(Swept(deleted = 1, lostUnread = emptyList()), dao.sweepExpired(now = 500))
+
+        assertEquals(1L, unreadOf("conversations", "c1"))
     }
 
     @Test
@@ -240,10 +253,9 @@ class SweepSqlTest {
         received("Borta", "c1", expiresAt = 100) // the unread one, its time up
         received("Ny", "c1", expiresAt = 900) // just stored; the receive path counts it a moment later
 
-        // A sweep in between takes "Borta" off the count (#115 was a sweep that took "Ny" for the
-        // chat's one unread message, and "Borta" went without the count going down).
-        assertEquals(Swept(deleted = 1, lostUnread = listOf("c1")), dao.sweepExpired(now = 500))
-        assertEquals(0L, unreadOf("conversations", "c1"))
+        // A sweep in between takes "Ny" for the chat's one unread message, and "Borta" goes
+        // without the count going down (#115).
+        assertEquals(Swept(deleted = 1, lostUnread = emptyList()), dao.sweepExpired(now = 500))
         counted("conversations", "c1", "Ny")
 
         // One unread message: "Ny". The count no longer goes to two until the next sweep.
@@ -257,7 +269,7 @@ class SweepSqlTest {
         received("Borta", "g1", expiresAt = 100)
         received("Ny", "g1", expiresAt = 900)
 
-        assertEquals(Swept(deleted = 1, lostUnread = listOf("g1")), dao.sweepExpired(now = 500))
+        assertEquals(Swept(deleted = 1, lostUnread = emptyList()), dao.sweepExpired(now = 500))
         counted("groups", "g1", "Ny")
 
         assertEquals(1L, unreadOf("groups", "g1"))
@@ -278,8 +290,10 @@ class SweepSqlTest {
 
     @Test
     fun `a message is counted as before when nothing went in between`() = runTest {
+        // Not marked seen, and not in the count. Two messages not marked
+        // seen and none counted: there is room for the new one.
         chat("c1", unread = 0)
-        readOffline("Läst", "c1")
+        received("Läst", "c1")
         received("Ny", "c1")
         counted("conversations", "c1", "Ny")
         assertEquals(1L, unreadOf("conversations", "c1"))
@@ -341,13 +355,13 @@ class SweepSqlTest {
     @Test
     fun `the history limit takes unread messages off the count by their age`() = runTest {
         chat("c1", unread = 2)
-        readOffline("Läst, gammalt", "c1", at = 10)
+        received("Läst, gammalt", "c1", at = 10) // not counted
         received("Oläst, gammalt", "c1", at = 20)
         received("Oläst, nytt", "c1", at = 900)
         group("g1", unread = 1)
         received("Gammalt i gruppen", "g1", at = 30)
         chat("c2", unread = 0)
-        readOffline("Läst", "c2", at = 40)
+        received("Läst", "c2", at = 40) // not counted
 
         assertEquals(Swept(deleted = 4, lostUnread = listOf("c1", "g1")), dao.sweepOlderThan(beforeTimestamp = 500))
 

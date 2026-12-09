@@ -1450,9 +1450,11 @@ class GroupRepositoryImpl @Inject constructor(
         val row = messageDao.getById(GroupIds.rowId(group.id, target.sender, target.id)) ?: return
         if (row.groupId != group.id || row.isOutgoing || row.senderId != packet.sender) return
         if (!receivedUnsendable(row.state)) return
-        // Emptied, and the group counts no more unread than are left (one fewer if it counted it).
+        // Emptied, and one fewer unread if the group counted it.
         wipeReceivedUnsent(messageDao, mediaStore, row)
         groupDao.deleteReactionsFor(row.id)
+        // Nor more unread than there are messages for it: a count left too high is put right here.
+        if (row.state == MessageState.DELIVERED.name) groupDao.capUnreadToUnseen(group.id)
         row.attachmentId?.let { id -> runCatching { transport.get().deleteAttachment(id) } }
         notePreviewUnsent(group.id, row, nameOf(group.id, row.senderId))
         // Whether it was counted or not: an unsent message's words mustn't stay in the shade.

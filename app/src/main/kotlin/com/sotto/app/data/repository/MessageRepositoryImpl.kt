@@ -1869,8 +1869,10 @@ class MessageRepositoryImpl @Inject constructor(
         val conversation = conversationDao.getByContactId(senderId) ?: return
         if (target.isOutgoing || target.senderId != senderId || target.groupId != null || target.conversationId != conversation.id) return
         if (!receivedUnsendable(target.state)) return
-        // Emptied, and the chat counts no more unread than are left (one fewer if it counted it).
+        // Emptied, and one fewer unread if the chat counted it.
         wipeReceivedUnsent(messageDao, mediaStore, target)
+        // Nor more unread than there are messages for it: a count left too high is put right here.
+        if (target.state == MessageState.DELIVERED.name) conversationDao.capUnreadToUnseen(conversation.id)
         // Its file is no longer anyone's to fetch (the sender drops it from the store too).
         target.attachmentId?.let { id -> runCatching { apiService.deleteAttachment(id) } }
         notePreviewUnsent(target)

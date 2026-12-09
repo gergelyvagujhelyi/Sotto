@@ -7,7 +7,7 @@ import com.sotto.app.data.local.dao.GroupDao
 import com.sotto.app.data.local.dao.MessageDao
 import com.sotto.app.data.local.dao.UnreadCount
 import com.sotto.app.data.local.dao.UnseenGroupText
-import com.sotto.app.data.local.dao.UnseenGroupMessage
+import com.sotto.app.data.local.dao.OwedGroupReceipt
 import com.sotto.app.data.local.entity.ContactEntity
 import com.sotto.app.data.local.entity.ConversationEntity
 import com.sotto.app.data.local.entity.GroupEntity
@@ -66,7 +66,7 @@ class FakeGroupDao : GroupDao {
     fun lowerUnread(id: String, by: Int) {
         groups[id]?.let { groups[id] = it.copy(unreadCount = maxOf(it.unreadCount - by, 0)) }
     }
-    fun capUnreadToUnseen(id: String) {
+    override suspend fun capUnreadToUnseen(id: String) {
         groups[id]?.let { groups[id] = it.copy(unreadCount = minOf(it.unreadCount, messages.countUnseenIncoming(id))) }
     }
     override suspend fun groupsCountingTooMany() =
@@ -208,25 +208,28 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
     override suspend fun markSeen(ids: List<String>) { ids.forEach { id -> rows[id]?.let { rows[id] = it.copy(state = "SEEN") } } }
     override suspend fun getGroupReceiptsOwed(groupId: String, since: Long, limit: Int) =
         rows.values.filter { it.conversationId == groupId && it.groupId != null && !it.isOutgoing && it.state == "SEEN" && it.receiptOwed && it.timestamp >= since }
-            .sortedBy { it.timestamp }.take(limit).map { UnseenGroupMessage(it.id, it.senderId, it.relayId) }
-    /** The received messages of a chat that aren't marked seen: the unread ones, what a cap counts. */
-    fun countUnseenIncoming(conversationId: String) = unseen(conversationId).size
+            .sortedBy { it.timestamp }.take(limit).map { OwedGroupReceipt(it.id, it.senderId, it.relayId) }
+    /** The received messages of a chat that aren't marked seen: what the cap after an unsend counts. */
+    fun countUnseenIncoming(conversationId: String) =
+        rows.values.count { it.conversationId == conversationId && !it.isOutgoing && it.state == "DELIVERED" }
     /** The groups whose unread counts the queries below read and lower. One-to-one chats' counts aren't kept here. */
     var groups: FakeGroupDao? = null
+    private fun unreadOf(groupId: String) =
+        (groups?.groups?.get(groupId) ?: error("FakeMessageDao keeps unread counts for groups only: $groupId is none")).unreadCount
 
     // As the queries: rows keeps the order the messages were stored in, as rowid does.
-    private fun unseen(chatId: String) =
-        rows.values.filter { it.conversationId == chatId && !it.isOutgoing && it.state == "DELIVERED" }
+    private fun countedUnread(chatId: String, unread: Int) =
+        rows.values.filter { it.conversationId == chatId && !it.isOutgoing && it.state == "DELIVERED" }.takeLast(unread.coerceAtLeast(0))
     override suspend fun getUnseenGroupTexts(groupId: String, limit: Int) =
-        unseen(groupId).takeLast(limit.coerceAtLeast(0)).map { UnseenGroupText(it.senderId, it.plaintext, it.timestamp) }
+        countedUnread(groupId, minOf(limit, unreadOf(groupId))).map { UnseenGroupText(it.senderId, it.plaintext, it.timestamp) }
+    override suspend fun countsAsUnread(chatId: String, messageId: String) =
+        countedUnread(chatId, unreadOf(chatId)).any { it.id == messageId }
     override suspend fun chatsCountingUnread() =
         groups?.groups?.values.orEmpty().filter { it.unreadCount > 0 }.map { UnreadCount(it.id, it.unreadCount) }
-    override suspend fun unreadExpiredIn(chatId: String, now: Long) =
-        unseen(chatId).count { it.expiresAt != null && it.expiresAt!! < now }
-    override suspend fun unreadOlderThanIn(chatId: String, beforeTimestamp: Long) =
-        unseen(chatId).count { it.timestamp < beforeTimestamp }
-    override suspend fun capChatUnreadToUnseen(conversationId: String) {}
-    override suspend fun capGroupUnreadToUnseen(id: String) { groups?.capUnreadToUnseen(id) }
+    override suspend fun unreadExpiredIn(chatId: String, unread: Int, now: Long) =
+        countedUnread(chatId, unread).count { it.expiresAt != null && it.expiresAt!! < now }
+    override suspend fun unreadOlderThanIn(chatId: String, unread: Int, beforeTimestamp: Long) =
+        countedUnread(chatId, unread).count { it.timestamp < beforeTimestamp }
     // The DAO runs both statements for an id, which is a chat's or a group's: for a group this one finds nothing.
     override suspend fun lowerChatUnread(conversationId: String, by: Int) {}
     override suspend fun lowerGroupUnread(id: String, by: Int) { groups?.lowerUnread(id, by) }

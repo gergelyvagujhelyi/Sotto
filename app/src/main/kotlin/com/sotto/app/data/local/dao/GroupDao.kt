@@ -12,7 +12,7 @@ import com.sotto.app.data.local.entity.GroupOutboxEntity
 import com.sotto.app.data.local.entity.GroupReactionEntity
 import kotlinx.coroutines.flow.Flow
 
-/** [MessageDao.capGroupUnreadToUnseen]; in a constant for UnreadSqlTest, which runs it on SQLite. */
+/** In a constant for UnreadSqlTest, which runs it on SQLite. */
 internal const val CAP_GROUP_UNREAD_TO_UNSEEN_SQL =
     "UPDATE groups SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
         "WHERE messages.conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id = :id"
@@ -86,6 +86,10 @@ interface GroupDao {
 
     @Query("UPDATE groups SET unreadCount = 0 WHERE id = :id")
     suspend fun clearUnread(id: String)
+
+    /** As [ConversationDao.capUnreadToUnseen], for a group. */
+    @Query(CAP_GROUP_UNREAD_TO_UNSEEN_SQL)
+    suspend fun capUnreadToUnseen(id: String)
 
     @Query(GROUPS_COUNTING_TOO_MANY_SQL)
     suspend fun groupsCountingTooMany(): List<String>

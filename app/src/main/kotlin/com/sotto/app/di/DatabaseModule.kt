@@ -449,20 +449,22 @@ object DatabaseModule {
      * one read without a connection wasn't marked seen, and a chat's unread messages were the last
      * to arrive not marked seen, as many as its unread count (#113). From 22 a message is marked
      * seen when it is read, and the receipt it still owes is a column of its own. So the others not
-     * marked seen, older than those last ones in their chat or group, were read: they are marked
-     * seen, with their receipt owed (not in a request, which gets no receipt). Afterwards a
-     * received message not marked seen is an unread one.
+     * marked seen, older than those last ones in their chat or group, were read (or came while
+     * the chat was open): they are marked seen, with their receipt owed, which 21 would have sent
+     * at the next read too (not in a request, which gets no receipt). The counts stay as they were.
      */
     internal val MIGRATION_21_22 = object : Migration(21, 22) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL("ALTER TABLE `messages` ADD COLUMN `receiptOwed` INTEGER NOT NULL DEFAULT 0")
-            // The state isn't changed here, so the messages this counts stay the same throughout.
+            // Each chat's not-seen messages numbered from the last to arrive, once (a window
+            // function: SQLCipher's SQLite has them); those past its unread count were read.
             db.execSQL(
-                "UPDATE `messages` SET `receiptOwed` = 1 WHERE `isOutgoing` = 0 AND `state` = 'DELIVERED' " +
-                    "AND (SELECT COUNT(*) FROM `messages` AS `later` WHERE `later`.`conversationId` = `messages`.`conversationId` " +
-                    "AND `later`.`isOutgoing` = 0 AND `later`.`state` = 'DELIVERED' AND `later`.`rowid` > `messages`.`rowid`) >= " +
-                    "MAX(COALESCE((SELECT `unreadCount` FROM `conversations` WHERE `id` = `messages`.`conversationId`), " +
-                    "(SELECT `unreadCount` FROM `groups` WHERE `id` = `messages`.`conversationId`), 0), 0)",
+                "UPDATE `messages` SET `receiptOwed` = 1 WHERE `rowid` IN (SELECT `seq` FROM (" +
+                    "SELECT `rowid` AS `seq`, `conversationId` AS `chat`, " +
+                    "ROW_NUMBER() OVER (PARTITION BY `conversationId` ORDER BY `rowid` DESC) AS `place` " +
+                    "FROM `messages` WHERE `isOutgoing` = 0 AND `state` = 'DELIVERED') WHERE `place` > " +
+                    "MAX(COALESCE((SELECT `unreadCount` FROM `conversations` WHERE `id` = `chat`), " +
+                    "(SELECT `unreadCount` FROM `groups` WHERE `id` = `chat`), 0), 0))",
             )
             db.execSQL("UPDATE `messages` SET `state` = 'SEEN' WHERE `receiptOwed` = 1")
             db.execSQL(
@@ -532,12 +534,13 @@ object DatabaseModule {
     /**
      * Every schema step, oldest first; a test checks they lead from version 1 to the newest.
      *
-     * The rowid of a row in `messages` is its place in the order of arrival: a notification lists
-     * a chat's unread messages in that order, the last to arrive last, and the last ones when there
-     * are more than it shows (MessageDao.getUnseenIncomingTexts). Which messages are unread doesn't
-     * depend on it since version 22 (their state says). A step that rebuilds that table should
-     * still copy its rows `ORDER BY rowid`, and VACUUM, which can renumber the rows of a table
-     * whose key is a text, could put a notification's lines out of order.
+     * The rowid of a row in `messages` is its place in the order of arrival. A notification lists
+     * a chat's unread messages in that order, and they are the last to arrive that aren't marked
+     * seen, as many as the chat counts (MessageDao.getUnseenIncomingTexts): since version 22 a
+     * message read without a connection is marked seen, so that only tells apart the unread ones
+     * from one that came while the chat was open and wasn't marked seen. A step that rebuilds that
+     * table has to copy its rows `ORDER BY rowid`, and nothing may run VACUUM, which renumbers the
+     * rows of a table whose key is a text.
      */
     internal val MIGRATIONS: Array<Migration>
         get() = arrayOf(
