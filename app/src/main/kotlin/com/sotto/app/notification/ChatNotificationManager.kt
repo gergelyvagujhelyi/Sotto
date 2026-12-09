@@ -289,8 +289,9 @@ class ChatNotificationManager @Inject constructor(
         }
         if (content.count > 1) builder.setNumber(content.count)
 
-        postOn(SoundKind.MESSAGES, notificationId, builder)
+        // Before it is posted: a cancel from now on (the chat opened) forgets it again.
         postedReactions[notificationId] = Posted(reaction)
+        postOn(SoundKind.MESSAGES, notificationId, builder)
         postGroupSummary(visibility)
     }
 
@@ -396,8 +397,9 @@ class ChatNotificationManager @Inject constructor(
             builder.setStyle(style)
         }
         if (content.count > 1) builder.setNumber(content.count)
-        postOn(SoundKind.GROUPS, notificationId, builder)
+        // Before it is posted: a cancel from now on (the group opened) forgets it again.
         postedReactions[notificationId] = Posted(reaction)
+        postOn(SoundKind.GROUPS, notificationId, builder)
         postGroupSummary(visibility)
     }
 
@@ -627,22 +629,24 @@ class ChatNotificationManager @Inject constructor(
      */
     @Synchronized
     private fun postOn(kind: SoundKind, id: Int, builder: NotificationCompat.Builder) =
-        post(id, builder.setChannelId(channelId(kind)).build())
+        post(id, builder.setChannelId(channelId(kind)).build(), chat = true)
 
     /**
      * Post [notification] if notifications are allowed. The callers check first too, but the
      * user can take the permission back at any moment, and then Android throws instead.
      */
-    private fun post(id: Int, notification: android.app.Notification) {
+    private fun post(id: Int, notification: android.app.Notification, chat: Boolean = false) {
         if (!hasNotificationPermission()) return
         val at = android.os.SystemClock.elapsedRealtime()
-        // Swiped away, it no longer counts as just posted ([dismissed]). The summary is never asked about.
-        if (id != GROUP_SUMMARY_ID) notification.deleteIntent = dismissIntent(id, at)
+        // A chat's notification swiped away no longer counts as just posted ([dismissed]).
+        if (chat) notification.deleteIntent = dismissIntent(id, at)
+        // Before it is posted: a cancel from now on (the chat opened) forgets it again.
+        postedAt[id] = at
         try {
             NotificationManagerCompat.from(context).notify(id, notification)
-            postedAt[id] = at
         } catch (_: SecurityException) {
             // The permission went away just now: nothing to show.
+            postedAt.remove(id, at)
         }
     }
 

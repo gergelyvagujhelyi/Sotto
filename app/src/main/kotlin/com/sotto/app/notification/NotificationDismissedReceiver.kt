@@ -6,7 +6,7 @@ import android.content.Intent
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
-/** A chat or missed-call notification was swiped away: see [ChatNotificationManager.dismissed]. */
+/** A chat's notification was swiped away: see [ChatNotificationManager.dismissed]. */
 @AndroidEntryPoint
 class NotificationDismissedReceiver : BroadcastReceiver() {
 
