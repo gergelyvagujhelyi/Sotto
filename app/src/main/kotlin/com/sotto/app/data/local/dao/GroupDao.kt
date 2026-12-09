@@ -17,11 +17,14 @@ internal const val CAP_GROUP_UNREAD_TO_UNSEEN_SQL =
     "UPDATE groups SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
         "WHERE messages.conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id = :id"
 
-internal const val CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL =
-    "UPDATE groups SET unreadCount = (SELECT COUNT(*) FROM messages " +
-        "WHERE messages.conversationId = groups.id AND isOutgoing = 0 AND state = 'DELIVERED') " +
-        "WHERE unreadCount > (SELECT COUNT(*) FROM messages " +
-        "WHERE messages.conversationId = groups.id AND isOutgoing = 0 AND state = 'DELIVERED')"
+/** As [CHATS_COUNTING_TOO_MANY_SQL], for groups. */
+internal const val GROUPS_COUNTING_TOO_MANY_SQL =
+    "SELECT id FROM groups WHERE CASE WHEN unreadCount > 0 THEN unreadCount > (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = groups.id AND isOutgoing = 0 AND state = 'DELIVERED') ELSE 0 END"
+
+internal const val CAP_GROUP_UNREAD_TO_UNSEEN_IN_SQL =
+    "UPDATE groups SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = groups.id AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id IN (:ids)"
 
 @Dao
 interface GroupDao {
@@ -84,9 +87,20 @@ interface GroupDao {
     @Query(CAP_GROUP_UNREAD_TO_UNSEEN_SQL)
     suspend fun capUnreadToUnseen(id: String)
 
-    /** As [ConversationDao.capAllUnreadToUnseen], for every group. */
-    @Query(CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL)
-    suspend fun capAllUnreadToUnseen()
+    @Query(GROUPS_COUNTING_TOO_MANY_SQL)
+    suspend fun groupsCountingTooMany(): List<String>
+
+    /** [capUnreadToUnseen] for the groups [ids]. */
+    @Query(CAP_GROUP_UNREAD_TO_UNSEEN_IN_SQL)
+    suspend fun capUnreadToUnseenIn(ids: List<String>)
+
+    /** As [ConversationDao.lowerCountsLeftTooHigh], for groups. */
+    @Transaction
+    suspend fun lowerCountsLeftTooHigh(): List<String> {
+        val ids = groupsCountingTooMany()
+        ids.chunked(500).forEach { capUnreadToUnseenIn(it) }
+        return ids
+    }
 
     /** Drop previews whose message is gone (it disappeared): as for 1:1 chats, no plaintext stays in the list. */
     @Query(

@@ -67,7 +67,8 @@ class ExpiredUnreadTest {
         // A group's id is no chat's.
         coEvery { conversationDao.getByIdOnce("group") } returns null
         coEvery { contactDao.getByUserId("peer") } returns astrid
-        // Nothing is due, unless a test says so.
+        // No count left too high, and nothing due, unless a test says so.
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } returns emptyList()
         coEvery { messageDao.sweepExpired(any()) } returns Swept(deleted = 0, lostUnread = emptyList())
         coEvery { messageDao.sweepOlderThan(any()) } returns Swept(deleted = 0, lostUnread = emptyList())
 
@@ -279,19 +280,43 @@ class ExpiredUnreadTest {
     }
 
     @Test
-    fun `every sweep puts right a chat's count that is higher than the messages there are for it`() = runTest {
+    fun `every sweep puts right a chat's count that is higher than the messages there are for it, and its notification`() = runTest {
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } returns listOf("conv")
+
         repo.deleteExpiredMessages()
 
-        coVerify { conversationDao.capAllUnreadToUnseen() }
+        coVerify { conversationDao.lowerCountsLeftTooHigh() }
+        // It gave the old number: it lists what is unread now, and goes when nothing is.
+        coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
+    }
+
+    @Test
+    fun `a corrected count of the open chat touches no notification`() = runTest {
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } returns listOf("conv")
+        repo.setActiveConversation("conv")
+
+        repo.deleteExpiredMessages()
+
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
     }
 
     @Test
     fun `counts that can't be put right just now don't stop the sweep`() = runTest {
-        coEvery { conversationDao.capAllUnreadToUnseen() } throws IllegalStateException("database is busy")
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } throws IllegalStateException("database is busy")
 
         repo.deleteExpiredMessages()
 
         coVerify { groupRepo.prune() }
+    }
+
+    @Test
+    fun `a job stopped while counts are put right stops there`() = runTest {
+        coEvery { conversationDao.lowerCountsLeftTooHigh() } throws kotlinx.coroutines.CancellationException("stopped")
+
+        val result = runCatching { repo.deleteExpiredMessages() }
+
+        assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        coVerify(exactly = 0) { groupRepo.prune() }
     }
 
     @Test

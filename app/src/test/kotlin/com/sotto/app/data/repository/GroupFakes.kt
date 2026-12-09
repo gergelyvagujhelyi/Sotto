@@ -60,7 +60,9 @@ class FakeGroupDao : GroupDao {
     override suspend fun capUnreadToUnseen(id: String) {
         groups[id]?.let { groups[id] = it.copy(unreadCount = minOf(it.unreadCount, messages.countUnseenIncoming(id))) }
     }
-    override suspend fun capAllUnreadToUnseen() { groups.keys.toList().forEach { capUnreadToUnseen(it) } }
+    override suspend fun groupsCountingTooMany() =
+        groups.values.filter { it.unreadCount > 0 && it.unreadCount > messages.countUnseenIncoming(it.id) }.map { it.id }
+    override suspend fun capUnreadToUnseenIn(ids: List<String>) { ids.forEach { capUnreadToUnseen(it) } }
     override suspend fun clearPreviewsWithoutMessage() {
         groups.replaceAll { _, g ->
             if (g.lastMessagePreview != null && messages.rows.values.none { it.conversationId == g.id && it.timestamp == g.lastMessageTimestamp }) {

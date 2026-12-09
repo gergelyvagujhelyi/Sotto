@@ -1228,9 +1228,12 @@ class GroupRepositoryTest {
         bjorn.messageDao.rows.remove(bjorn.messageDao.messagesIn(id).single().id)
         assertEquals(1, bjorn.group(id)!!.unreadCount)
 
+        bjorn.refreshed.clear()
         bjorn.repo.prune()
 
         assertEquals(0, bjorn.group(id)!!.unreadCount)
+        // Its notification gave the old number: brought up to date.
+        assertTrue("Fika" in bjorn.refreshed)
     }
 
     @Test

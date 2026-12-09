@@ -12,11 +12,14 @@ internal const val CAP_UNREAD_TO_UNSEEN_SQL =
     "UPDATE conversations SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
         "WHERE messages.conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id = :conversationId"
 
-internal const val CAP_ALL_UNREAD_TO_UNSEEN_SQL =
-    "UPDATE conversations SET unreadCount = (SELECT COUNT(*) FROM messages " +
-        "WHERE messages.conversationId = conversations.id AND isOutgoing = 0 AND state = 'DELIVERED') " +
-        "WHERE unreadCount > (SELECT COUNT(*) FROM messages " +
-        "WHERE messages.conversationId = conversations.id AND isOutgoing = 0 AND state = 'DELIVERED')"
+/** Chats whose count is higher than their received messages not marked seen. Only chats that count something are looked into. */
+internal const val CHATS_COUNTING_TOO_MANY_SQL =
+    "SELECT id FROM conversations WHERE CASE WHEN unreadCount > 0 THEN unreadCount > (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = conversations.id AND isOutgoing = 0 AND state = 'DELIVERED') ELSE 0 END"
+
+internal const val CAP_UNREAD_TO_UNSEEN_IN_SQL =
+    "UPDATE conversations SET unreadCount = MIN(unreadCount, (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = conversations.id AND isOutgoing = 0 AND state = 'DELIVERED')) WHERE id IN (:ids)"
 
 @Dao
 interface ConversationDao {
@@ -79,15 +82,28 @@ interface ConversationDao {
     @Query(CAP_UNREAD_TO_UNSEEN_SQL)
     suspend fun capUnreadToUnseen(conversationId: String)
 
+    @Query(CHATS_COUNTING_TOO_MANY_SQL)
+    suspend fun chatsCountingTooMany(): List<String>
+
+    /** [capUnreadToUnseen] for the chats [ids]. */
+    @Query(CAP_UNREAD_TO_UNSEEN_IN_SQL)
+    suspend fun capUnreadToUnseenIn(ids: List<String>)
+
     /**
-     * [capUnreadToUnseen] for every chat whose count is higher than that. Only a received message
-     * that isn't marked seen is ever counted (a request's "Wants to connect" isn't, since 0.7.49),
-     * so a higher count is one left behind: by a version before 0.7.49, which kept an unread
-     * message that disappeared in the count until the chat was opened, or by a message stored
-     * as another one's time ran out. It never raises a count, and touches no row that is right.
+     * [capUnreadToUnseen] for every chat whose count is higher than that, and those chats: their
+     * notifications still give the old number. Only a received message that isn't marked seen is
+     * ever counted (a request's "Wants to connect" isn't, since 0.7.49), so a higher count is one
+     * left behind: by a version before 0.7.49, which kept an unread message that disappeared in
+     * the count until the chat was opened, or by a message stored as another one's time ran out.
+     * It never raises a count, and touches no row that is right.
      */
-    @Query(CAP_ALL_UNREAD_TO_UNSEEN_SQL)
-    suspend fun capAllUnreadToUnseen()
+    @androidx.room.Transaction
+    suspend fun lowerCountsLeftTooHigh(): List<String> {
+        val ids = chatsCountingTooMany()
+        // SQLite takes so many values in one statement; there are rarely more than a few.
+        ids.chunked(500).forEach { capUnreadToUnseenIn(it) }
+        return ids
+    }
 
     @Query("UPDATE conversations SET needsSessionReset = :needsReset WHERE contactId = :contactId")
     suspend fun setNeedsSessionReset(contactId: String, needsReset: Boolean)

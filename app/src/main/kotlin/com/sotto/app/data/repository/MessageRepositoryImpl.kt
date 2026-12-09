@@ -144,13 +144,24 @@ class MessageRepositoryImpl @Inject constructor(
             sweepWhole { messageDao.sweepExpired(now) },
             if (retentionDays > 0) sweepWhole { messageDao.sweepOlderThan(now - retentionDays * DAY_MS) } else null,
         ).firstOrNull()
-        // No chat counts more unread than there are messages for it (a group's: in prune).
-        runCatching { conversationDao.capAllUnreadToUnseen() }
-        runCatching { groups.get().prune() }
+        // No chat counts more unread than there are messages for it (a group's: in prune), and the
+        // notification of one whose count went down no longer gives the old number.
+        tryOrNull { conversationDao.lowerCountsLeftTooHigh() }?.forEach { chat -> tryOrNull { unreadMessagesGone(chat) } }
+        tryOrNull { groups.get().prune() }
         sweepMedia()
         // Passed on once the rest is done: a background job that asked tries again.
         failed?.let { throw it }
     }
+
+    /** [block]'s result, or null when it fails. A stopped job stops here: its cancellation is passed on. */
+    private suspend fun <T> tryOrNull(block: suspend () -> T): T? =
+        try {
+            block()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
 
     /**
      * One delete of the sweep, whole: the delete, which takes the unread messages among what it
@@ -181,7 +192,8 @@ class MessageRepositoryImpl @Inject constructor(
      * Unread messages of the chat or group [id] were deleted: a disappearing message whose time
      * ran out, or one the history limit took. Its notification, if it shows, no longer lists
      * them, and goes when nothing unread is left. Until this, the text of a message that had
-     * disappeared stayed in the notification shade for as long as the chat wasn't opened.
+     * disappeared stayed in the notification shade for as long as the chat wasn't opened. Also
+     * for a chat whose count was found too high and lowered (ConversationDao.lowerCountsLeftTooHigh).
      */
     private suspend fun unreadMessagesGone(id: String) {
         val chat = conversationDao.getByIdOnce(id) ?: return groups.get().unreadMessagesGone(id)
