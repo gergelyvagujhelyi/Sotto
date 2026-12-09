@@ -389,9 +389,10 @@ class CallManager @Inject constructor(
                 logDebug("Creating SDP offer")
                 val sdp = webRtcEngine?.createOffer()
                     ?: throw IllegalStateException("WebRTC engine not initialized")
-                if (_callState.value?.callId != callId) {
+                if (_callState.value?.callId != callId || link !== callLink) {
                     // Ended while the offer was made: hung up, or it gave way to the peer's
                     // call when both called at once. Sent now, the peer would note a missed call.
+                    // (A call hung up keeps its id on the end screen for a moment: its link is gone.)
                     logDebug("Call ended before its offer went out: not sending it")
                     return@launch
                 }
