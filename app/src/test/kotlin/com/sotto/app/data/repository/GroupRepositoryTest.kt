@@ -1237,6 +1237,23 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `an invitation whose group's count is put right keeps its notification`() = runTest {
+        val id = fika()
+        astrid.repo.sendText(id, "Ett")
+        fetchAll()
+        // A count left too high on a group Bjorn is invited to again: its notification is the
+        // invitation's, which is no stored message, and rebuilt it would go before he answers.
+        bjorn.messageDao.rows.remove(bjorn.messageDao.messagesIn(id).single().id)
+        bjorn.groupDao.setStatus(id, GroupStatus.INVITED.wire)
+        bjorn.refreshed.clear()
+
+        bjorn.repo.prune()
+
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
+        assertEquals(emptyList<String>(), bjorn.refreshed)
+    }
+
+    @Test
     fun `a message that was read while no receipt could go out disappears without the group's notification being touched`() = runTest {
         val id = fika()
         astrid.repo.setTimer(id, 3_600_000)
