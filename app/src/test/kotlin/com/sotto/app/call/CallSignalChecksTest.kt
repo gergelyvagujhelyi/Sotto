@@ -493,6 +493,19 @@ class CallSignalChecksTest {
     }
 
     @Test
+    fun `a call told of before its offer comes doesn't ring when the offer does`() {
+        val made = callManager()
+        val callId = "$UUID.${System.currentTimeMillis()}"
+        runBlocking { made.recordMissedCallNotice(CALLER, callId, System.currentTimeMillis()) }
+        made.handleIncomingSignal(signal("call_offer", callId = callId))
+        // The offer is taken as one whose call is over: it would look for the call in the history.
+        coVerify(timeout = WAIT_MS, exactly = 2) { messageDao.getById("call-$callId") }
+        assertNull(made.callState.value)
+        coVerify(exactly = 1) { messageDao.insert(any()) }
+        coVerify(exactly = 1) { notifications.showMissedCallNotification(any(), any(), any()) }
+    }
+
+    @Test
     fun `a call told of has the time in its id, unless that time can't be the call's`() {
         val sentAt = 1_765_300_000_000L
         assertEquals(sentAt - 70_000, missedCallTime("$UUID.${sentAt - 70_000}", sentAt))

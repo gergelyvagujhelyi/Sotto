@@ -1591,7 +1591,16 @@ class MessageRepositoryImpl @Inject constructor(
         if (MissedCallPayload.isMissedCall(plaintextStr)) {
             if (newSenderKeys == null) {
                 recordSessionPqcStatus(dto.senderId)
-                MissedCallPayload.decode(plaintextStr)?.let { calls.get().recordMissedCallNotice(dto.senderId, it, dto.timestamp) }
+                MissedCallPayload.decode(plaintextStr)?.let { callId ->
+                    try {
+                        calls.get().recordMissedCallNotice(dto.senderId, callId, dto.timestamp)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Taken all the same: its ratchet key is used up, it can't be read again.
+                        if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.e("MessageRepo", "Missed-call notice failed: ${e.message}", e)
+                    }
+                }
             }
             receivedIds.add(dto.messageId)
             return

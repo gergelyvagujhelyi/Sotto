@@ -199,8 +199,8 @@ class CallManager @Inject constructor(
     private class CallLink(val callId: String, val isCaller: Boolean) {
         /** call_answer already taken: a replayed or repeated one must not reset the call. */
         var answered = false
-        /** Caller: the offer went to the relay (or is on its way). */
-        var offerSent = false
+        /** Caller: true once the offer reached the relay, false if it didn't; null until it is sent. */
+        var offerOut: CompletableDeferred<Boolean>? = null
         /**
          * Caller: a signal of this call came from the phone called (ringing, answer, busy …): it had
          * the offer. A call over without one never rang there, and that phone is told (#126).
@@ -394,11 +394,15 @@ class CallManager @Inject constructor(
                     direct = if (callLink.directOffered) 1 else 0,
                     quality = callLink.qualityOffered,
                 )
-                // Set before the send: a hangup while it is on its way may still leave it with the relay.
-                callLink.offerSent = true
-                val result = sendSignal(peerId, "call_offer", callId, json.encodeToString(offer))
+                // Set before the send: a hangup while it is on its way waits for how it went.
+                val offerOut = CompletableDeferred<Boolean>().also { callLink.offerOut = it }
+                var result: Boolean? = null
+                try {
+                    result = sendSignal(peerId, "call_offer", callId, json.encodeToString(offer))
+                } finally {
+                    offerOut.complete(result != null)
+                }
                 if (result == null) {
-                    callLink.offerSent = false
                     logWarn("call_offer failed to send — network error")
                     endCall(if (hasInternet()) CallStatus.FAILED else CallStatus.NO_NETWORK, callId)
                     return@launch
@@ -443,7 +447,7 @@ class CallManager @Inject constructor(
     /** For a test: a call of ours whose offer is out, as [initiateCall] leaves it (WebRTC can't run in one). */
     @androidx.annotation.VisibleForTesting
     internal fun offerSentForTest(callId: String, peerId: String, peerDisplayName: String) {
-        startOutgoing(callId, peerId, peerDisplayName).offerSent = true
+        startOutgoing(callId, peerId, peerDisplayName).offerOut = CompletableDeferred(true)
     }
 
     /** Whether the phone has a network that reaches the internet; a call needs one to start. */
@@ -1340,11 +1344,14 @@ class CallManager @Inject constructor(
         // Its offer is gone from the relay after 2 minutes; this waits there like any message, so
         // that phone still learns of the call when it is back (#126). Not for a call that gave way
         // to the peer's (record = false): that one rings at once.
-        if (record && endingState != null && endingLink != null && endingLink.isCaller &&
-            endingLink.callId == endingState.callId && endingLink.offerSent && !endingLink.peerReached
+        val offerOut = endingLink?.offerOut
+        if (record && endingState != null && endingLink != null && offerOut != null && endingLink.isCaller &&
+            endingLink.callId == endingState.callId && !endingLink.peerReached
         ) {
             scope.launch(Dispatchers.IO) {
                 try {
+                    // Hung up while the offer was on its way: only if it got there.
+                    if (!offerOut.await()) return@launch
                     messages.get().sendMissedCallNotice(endingState.peerId, endingState.callId)
                     logInfo("Told the other phone of the call it didn't ring for")
                 } catch (e: Exception) {
@@ -1508,9 +1515,19 @@ class CallManager @Inject constructor(
      * [sentAt] is when the relay took the notice; the entry has the call's own time.
      */
     internal suspend fun recordMissedCallNotice(callerId: String, callId: String, sentAt: Long) {
+        val ringsHere = signalMutex.withLock {
+            if (_callState.value?.callId == callId) return@withLock true
+            // Its offer may still come (the relay keeps it for 2 minutes, and the notice may come
+            // first): the call is over, so that offer is a missed call, without ringing.
+            callsEndedBeforeOffer["$callerId|$callId"] = System.currentTimeMillis()
+            while (callsEndedBeforeOffer.size > MAX_EARLY_CALLS) {
+                callsEndedBeforeOffer.remove(callsEndedBeforeOffer.keys.first())
+            }
+            false
+        }
+        if (ringsHere) return
         // Under the lock the late offers' missed calls are checked and recorded under: one entry.
         missedCallLock.withLock {
-            if (_callState.value?.callId == callId) return
             if (messageDao.getById("call-$callId") != null) return
             val caller = contactDao.getByUserId(callerId) ?: return
             val missed = CallState(
