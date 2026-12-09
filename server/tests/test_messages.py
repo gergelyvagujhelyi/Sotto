@@ -216,3 +216,55 @@ async def test_send_without_pqc_signature_is_refused(client: AsyncClient):
     body["pqc_signature"] = ""
     assert (await client.post("/v1/messages/send", json=body, headers=_auth(alice))).status_code == 422
     assert (await client.get("/v1/messages/pending", headers=_auth(bob))).json() == []
+
+
+@pytest.mark.asyncio
+async def test_a_send_is_answered_before_the_push_to_a_phone_without_a_socket(client: AsyncClient, monkeypatch):
+    """The message is stored before the push goes out, so the sender's answer (its one tick)
+    doesn't wait for Firebase. Awaited, that call made such sends 0.15 to 0.3 s slower, and
+    seconds slower at times."""
+    import asyncio
+    import app.routers.messages as messages
+
+    firebase_answers = asyncio.Event()
+    started: list[dict] = []
+    done: list[dict] = []
+
+    async def slow_push(**kwargs):
+        started.append(kwargs)
+        await firebase_answers.wait()
+        done.append(kwargs)
+        return True
+
+    async def until(condition):
+        for _ in range(200):
+            if condition():
+                return
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(messages, "send_push_notification", slow_push)
+    alice = await _bootstrap_user(client, "alice_push_later")
+    bob = await _bootstrap_user(client, "bob_push_later")
+    register = await client.post("/v1/push/register", json={"fid": "fid_bob_push_later"}, headers=_auth(bob))
+    assert register.status_code == 200
+
+    # Bob has no socket: his phone must be woken by push.
+    send = client.post(
+        "/v1/messages/send",
+        json={"recipient_id": bob["user_id"], "encrypted_body": "x", "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "n"},
+        headers=_auth(alice),
+    )
+    resp = await asyncio.wait_for(send, timeout=3)
+    assert resp.status_code == 200
+    assert done == []  # answered while Firebase hasn't answered yet
+
+    # The push still goes out, to Bob's phone.
+    await until(lambda: started)
+    assert [p["recipient_id"] for p in started] == [bob["user_id"]]
+    assert started[0]["fid"] == "fid_bob_push_later"
+    firebase_answers.set()
+    await until(lambda: done)
+    assert len(done) == 1
+    assert [m["message_id"] for m in (await client.get("/v1/messages/pending", headers=_auth(bob))).json()] == [
+        resp.json()["message_id"]
+    ]

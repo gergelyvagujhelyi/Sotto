@@ -6,11 +6,13 @@ The client fetches encrypted envelopes directly from this server after wake-up.
 
 import asyncio
 import logging
+import time
 import warnings
 from datetime import timedelta
 from typing import Optional
 
 from app.config import FIREBASE_CREDENTIALS
+from app.services.metrics import metrics
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +147,12 @@ async def send_push_notification(
                 ),
                 **target,
             )
-        await asyncio.to_thread(messaging.send, message)
+        # How long Firebase takes goes into /metrics, as totals: no timeline of pushes.
+        started = time.monotonic()
+        try:
+            await asyncio.to_thread(messaging.send, message)
+        finally:
+            metrics.record_push(time.monotonic() - started)
         return True
     except Exception as e:
         error_name = type(e).__name__

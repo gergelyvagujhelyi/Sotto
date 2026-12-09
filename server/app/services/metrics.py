@@ -20,6 +20,9 @@ from app.config import METRICS_TOKEN
 
 _MAX_METRIC_KEYS = 10_000
 
+# A call to Firebase this long or longer counts as slow (push_slow_total).
+SLOW_PUSH_SECONDS = 1.0
+
 
 class Metrics:
     def __init__(self) -> None:
@@ -28,6 +31,19 @@ class Metrics:
         self._request_errors: dict[str, int] = defaultdict(int)
         self._latency_sum: dict[str, float] = defaultdict(float)
         self.active_ws_connections = 0
+        self._push_count = 0
+        self._push_seconds_sum = 0.0
+        self._push_seconds_max = 0.0
+        self._push_slow_count = 0
+
+    def record_push(self, duration: float) -> None:
+        """One call to Firebase to send a push, sent or refused: how long it took."""
+        with self._lock:
+            self._push_count += 1
+            self._push_seconds_sum += duration
+            self._push_seconds_max = max(self._push_seconds_max, duration)
+            if duration >= SLOW_PUSH_SECONDS:
+                self._push_slow_count += 1
 
     def record(self, method: str, path: str, status: int, duration: float) -> None:
         key = f'{method} {path}'
@@ -68,6 +84,19 @@ class Metrics:
             lines.append("# HELP ws_active_connections Current WebSocket connections")
             lines.append("# TYPE ws_active_connections gauge")
             lines.append(f"ws_active_connections {self.active_ws_connections}")
+
+            lines.append("# HELP push_requests_total Calls to Firebase to send a push")
+            lines.append("# TYPE push_requests_total counter")
+            lines.append(f"push_requests_total {self._push_count}")
+            lines.append("# HELP push_duration_seconds_sum Time those calls took")
+            lines.append("# TYPE push_duration_seconds_sum counter")
+            lines.append(f"push_duration_seconds_sum {self._push_seconds_sum:.6f}")
+            lines.append(f"# HELP push_slow_total Calls that took {SLOW_PUSH_SECONDS:g} s or more")
+            lines.append("# TYPE push_slow_total counter")
+            lines.append(f"push_slow_total {self._push_slow_count}")
+            lines.append("# HELP push_duration_seconds_max The longest call since the relay started")
+            lines.append("# TYPE push_duration_seconds_max gauge")
+            lines.append(f"push_duration_seconds_max {self._push_seconds_max:.6f}")
 
         return "\n".join(lines) + "\n"
 
