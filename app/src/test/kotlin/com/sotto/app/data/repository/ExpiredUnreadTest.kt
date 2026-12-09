@@ -123,13 +123,25 @@ class ExpiredUnreadTest {
     }
 
     @Test
+    fun `a request's notification is brought up to date as a request's`() = runTest {
+        // Rebuilt from what is stored alone, a request whose only message disappeared lost its
+        // notification, while the chat list still showed the request.
+        coEvery { conversationDao.getByIdOnce("req") } returns conv.copy(id = "req", isApproved = false)
+        expiredUnreadIn("req")
+
+        repo.deleteExpiredMessages()
+
+        coVerify { notifications.refreshAfterUnsend("req", "peer", "Astrid", request = true) }
+    }
+
+    @Test
     fun `a group's notification is the group's to bring up to date`() = runTest {
         expiredUnreadIn("group")
 
         repo.deleteExpiredMessages()
 
         coVerify { groupRepo.unreadMessagesGone("group") }
-        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any(), any()) }
     }
 
     @Test
@@ -149,7 +161,7 @@ class ExpiredUnreadTest {
 
         repo.deleteExpiredMessages()
 
-        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any(), any()) }
     }
 
     @Test
@@ -158,17 +170,17 @@ class ExpiredUnreadTest {
 
         repo.deleteExpiredMessages()
 
-        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any(), any()) }
         coVerify(exactly = 0) { groupRepo.unreadMessagesGone(any()) }
-        // Their words leave the chat list all the same.
-        coVerify { conversationDao.clearPreviewsWithoutMessage() }
+        // Their words leave the group list all the same (a chat's line goes in the delete: SweepSqlTest).
+        coVerify { groupRepo.dropLinesOfGoneMessages() }
     }
 
     @Test
     fun `a sweep that fails after the messages are gone still brings their notifications up to date`() = runTest {
         expiredUnreadIn("conv")
-        // The chat list's lines can't be cleared just now: the messages are deleted all the same.
-        coEvery { conversationDao.clearPreviewsWithoutMessage() } throws IllegalStateException("database is busy")
+        // The group list's lines can't be cleared just now: the messages are deleted all the same.
+        coEvery { groupRepo.dropLinesOfGoneMessages() } throws IllegalStateException("database is busy")
 
         runCatching { repo.deleteExpiredMessages() }
 
@@ -182,7 +194,7 @@ class ExpiredUnreadTest {
 
         runCatching { repo.deleteExpiredMessages() }
 
-        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any(), any()) }
         coVerify(exactly = 0) { groupRepo.unreadMessagesGone(any()) }
     }
 
@@ -200,7 +212,7 @@ class ExpiredUnreadTest {
     @Test
     fun `a sweep that is stopped once the messages are gone still brings their notifications up to date`() = runTest {
         // Where a stopped job would notice and leave: each call to the database after it was stopped.
-        coEvery { conversationDao.clearPreviewsWithoutMessage() } coAnswers { yield() }
+        coEvery { groupRepo.dropLinesOfGoneMessages() } coAnswers { yield() }
         coEvery { conversationDao.getByIdOnce("conv") } coAnswers { yield(); conv }
         coEvery { contactDao.getByUserId("peer") } coAnswers { yield(); astrid }
         val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -231,23 +243,6 @@ class ExpiredUnreadTest {
 
         coVerify { notifications.refreshAfterUnsend("conv", "peer", "Astrid") }
         coVerify(exactly = 0) { messageDao.sweepOlderThan(any()) }
-    }
-
-    @Test
-    fun `a sweep that is stopped during its delete still takes the messages' words off the chat list`() = runTest {
-        // The next sweep deletes nothing, and so wouldn't look at the chat list's lines again.
-        var cleared = false
-        coEvery { conversationDao.clearPreviewsWithoutMessage() } coAnswers { yield(); cleared = true }
-        val sweep = launch(start = CoroutineStart.UNDISPATCHED) {
-            coEvery { messageDao.sweepExpired(any()) } coAnswers {
-                this@launch.cancel()
-                Swept(deleted = 1, lostUnread = emptyList())
-            }
-            repo.deleteExpiredMessages()
-        }
-        sweep.join()
-
-        assertTrue(cleared)
     }
 
     @Test
@@ -299,7 +294,7 @@ class ExpiredUnreadTest {
 
         repo.deleteExpiredMessages()
 
-        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any(), any()) }
         coVerify(exactly = 0) { notifications.cancelNotification(any(), any()) }
     }
 
@@ -321,7 +316,7 @@ class ExpiredUnreadTest {
 
         repo.deleteExpiredMessages()
 
-        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any(), any()) }
     }
 
     @Test
@@ -375,7 +370,7 @@ class ExpiredUnreadTest {
 
         repo.deleteExpiredMessages()
 
-        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any()) }
+        coVerify(exactly = 0) { notifications.refreshAfterUnsend(any(), any(), any(), any()) }
         coVerify(exactly = 0) { notifications.cancelNotification(any(), any()) }
     }
 

@@ -104,4 +104,15 @@ class ReactionPayloadTest {
         assertTrue(long, long.endsWith("…") && long.length == 60)
         assertEquals(UiText.res(R.string.chat_reaction_notification, "👍"), reactionNotificationText("👍", ""))
     }
+
+    @Test
+    fun `a reaction to a disappearing message doesn't quote it`() {
+        // Its notification isn't brought up to date when the message disappears: the words stayed.
+        fun mine(expiresAt: Long?) = com.sotto.app.data.local.entity.MessageEntity(
+            id = "m1", conversationId = "conv", senderId = "me", recipientId = "peer", encryptedBody = ByteArray(0),
+            nonce = ByteArray(0), plaintext = "Hemligt", state = "SEEN", timestamp = 1L, expiresAt = expiresAt, isOutgoing = true,
+        )
+        assertEquals("Hemligt", com.sotto.app.data.repository.quotedInReaction(mine(null)) { it.plaintext })
+        assertEquals("", com.sotto.app.data.repository.quotedInReaction(mine(5_000L)) { it.plaintext })
+    }
 }

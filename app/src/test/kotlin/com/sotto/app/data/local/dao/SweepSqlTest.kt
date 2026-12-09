@@ -39,6 +39,12 @@ class SweepSqlTest {
 
     private fun unreadOf(table: String, id: String) = db.query("SELECT unreadCount FROM $table WHERE id = :id", "id" to id).single().single()
 
+    /** The chat list's line for [chat]: [text], at the time [at] (the message's own time, if it names one). */
+    private fun line(chat: String, text: String, at: Long) =
+        db.run("UPDATE conversations SET lastMessagePreview = :text, lastMessageTimestamp = :at WHERE id = :id", "text" to text, "at" to at, "id" to chat)
+
+    private fun lineOf(chat: String) = db.query("SELECT lastMessagePreview FROM conversations WHERE id = :id", "id" to chat).single().single()
+
     private fun left(chat: String) = db.query("SELECT plaintext FROM messages WHERE conversationId = :chat ORDER BY rowid", "chat" to chat).map { it[0] }
 
     @Test
@@ -214,6 +220,44 @@ class SweepSqlTest {
         assertEquals(listOf("c1"), chats.lowerCountsLeftTooHigh())
 
         assertEquals(1L, unreadOf("conversations", "c1"))
+    }
+
+    @Test
+    fun `a chat whose line was a message that disappeared loses the line, and a line that names no message stays`() = runTest {
+        chat("c1", unread = 0)
+        received("Borta", "c1", at = 10, expiresAt = 100)
+        line("c1", "Borta", at = 10)
+        // Older than its line, which stays.
+        chat("c2", unread = 0)
+        received("Gammalt", "c2", at = 10, expiresAt = 100)
+        received("Nytt", "c2", at = 20)
+        line("c2", "Nytt", at = 20)
+        // A request, and a chat accepted with nothing written in it yet: lines that name no message.
+        db.insert("conversations", "id" to "ny", "contactId" to "contact of ny", "isApproved" to 0)
+        line("ny", "Wants to connect", at = 30)
+        chat("tyst", unread = 0)
+        line("tyst", "Wants to connect", at = 40)
+
+        dao.sweepExpired(now = 500)
+
+        assertEquals(null, lineOf("c1"))
+        assertEquals("Nytt", lineOf("c2"))
+        assertEquals("Wants to connect", lineOf("ny"))
+        assertEquals("Wants to connect", lineOf("tyst"))
+    }
+
+    @Test
+    fun `the history limit takes the line of a chat whose last message it took, and no other`() = runTest {
+        chat("c1", unread = 0)
+        received("Gammalt", "c1", at = 10)
+        line("c1", "Gammalt", at = 10)
+        chat("tyst", unread = 0)
+        line("tyst", "Wants to connect", at = 20)
+
+        dao.sweepOlderThan(beforeTimestamp = 500)
+
+        assertEquals(null, lineOf("c1"))
+        assertEquals("Wants to connect", lineOf("tyst"))
     }
 
     @Test

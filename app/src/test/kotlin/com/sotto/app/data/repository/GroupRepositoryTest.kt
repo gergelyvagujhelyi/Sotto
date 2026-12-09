@@ -919,6 +919,21 @@ class GroupRepositoryTest {
         assertEquals(mapOf("cecilia" to "👍"), astrid.groupDao.getReactions(row).associate { it.reactorId to it.emoji })
     }
 
+    @Test
+    fun `a reaction to a disappearing message is notified without its words`() = runTest {
+        // Nothing brings the reaction's notification up to date when the message disappears.
+        val id = fika()
+        astrid.repo.setTimer(id, 3_600_000)
+        fetchAll()
+        astrid.repo.sendText(id, "Hemligt")
+        fetchAll()
+        val atBjorn = bjorn.messageDao.messagesIn(id).single()
+        bjorn.repo.react(id, atBjorn.toMessage(), "❤️")
+        fetchAll()
+        val reaction = astrid.notified.single { it.second.contains("Reacted ❤️") }
+        assertFalse(reaction.second, reaction.second.contains("Hemligt"))
+    }
+
     // ── Unsending (ADR-36) ─────────────────────────────────────────────────
 
     @Test

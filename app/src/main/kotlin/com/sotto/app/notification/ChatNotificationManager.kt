@@ -41,8 +41,14 @@ class ChatNotificationManager @Inject constructor(
     /** One chat notification is read up and posted at a time; see [NotificationTurn]. */
     private val turn = NotificationTurn()
 
-    /** When each notification was last posted (elapsedRealtime), by its id; see [justPosted]. */
+    /**
+     * When each notification was last posted (elapsedRealtime), by its id; see [justPosted].
+     * Forgotten when it is cancelled or swiped away: what is gone doesn't count as just posted.
+     */
     private val postedAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+
+    /** How many times each notification was cancelled, by its id: whether it was, during a refresh. */
+    private val cancels = java.util.concurrent.ConcurrentHashMap<Int, Int>()
 
     init {
         createNotificationChannels()
@@ -61,8 +67,7 @@ class ChatNotificationManager @Inject constructor(
         groupsChannel = SoundChannelIds.GROUPS.current(existing)
         // Older generations left by a sound change that stopped halfway.
         val stale = SoundChannelIds.MESSAGES.stale(existing, messagesChannel) + SoundChannelIds.GROUPS.stale(existing, groupsChannel)
-        stale.forEach { manager.deleteNotificationChannel(it) }
-        if (stale.isNotEmpty()) cancelEmptyGroupSummary()
+        if (stale.isNotEmpty()) deleteChannels(manager, stale)
 
         val missedCallChannel = NotificationChannel(
             CHANNEL_MISSED_CALLS,
@@ -148,10 +153,19 @@ class ChatNotificationManager @Inject constructor(
         }
         manager.createNotificationChannel(replacement)
         if (kind == SoundKind.GROUPS) groupsChannel = newId else messagesChannel = newId
-        ids.stale(manager.notificationChannels.map { it.id }, keep = newId)
-            .forEach { manager.deleteNotificationChannel(it) }
-        // The deleted channel's notifications went with it; the summary over them may be all that's left.
-        cancelEmptyGroupSummary()
+        deleteChannels(manager, ids.stale(manager.notificationChannels.map { it.id }, keep = newId))
+    }
+
+    /**
+     * Deletes the channels [ids]. Their notifications go with them, and the summary over them may
+     * be all that's left: it goes then. Android still lists them for a moment after the call,
+     * so they are left out by how they were listed before ([summaryStandsAlone]).
+     */
+    private fun deleteChannels(manager: NotificationManager, ids: List<String>) {
+        val gone = shown().orEmpty().filter { it.channel in ids }
+        ids.forEach { manager.deleteNotificationChannel(it) }
+        gone.forEach { postedAt.remove(it.id) }
+        cancelEmptyGroupSummary(gone)
     }
 
     /**
@@ -182,7 +196,7 @@ class ChatNotificationManager @Inject constructor(
         silent: Boolean = false,
     ) = turn.take { postMessageNotification(senderId, senderName, messageBody, conversationId, isReaction, silent) }
 
-    /** [showMessageNotification], inside a turn. */
+    /** [showMessageNotification], inside a turn. [latestAt]: when [messageBody] came. */
     private suspend fun postMessageNotification(
         senderId: String,
         senderName: String,
@@ -190,6 +204,7 @@ class ChatNotificationManager @Inject constructor(
         conversationId: String?,
         isReaction: Boolean,
         silent: Boolean,
+        latestAt: Long = System.currentTimeMillis(),
     ) {
         if (!hasNotificationPermission()) return
 
@@ -210,7 +225,7 @@ class ChatNotificationManager @Inject constructor(
             senderName = senderName,
             unread = unread,
             unreadCount = conversationId?.let { messageDao.unreadToNotify(it) } ?: 0,
-            latest = NotifiedMessage(messageBody, System.currentTimeMillis()),
+            latest = NotifiedMessage(messageBody, latestAt),
             latestIsReaction = isReaction,
         )
 
@@ -249,6 +264,7 @@ class ChatNotificationManager @Inject constructor(
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(GROUP_CHATS)
             .setSilent(silent)
+        if (isReaction) builder.addExtras(keptReactionExtras(messageBody, latestAt, senderId, senderName, settings.lockScreenPreview))
         if (content.messages.isNotEmpty()) {
             val sender = Person.Builder().setName(senderName).setKey(senderId).build()
             val style = NotificationCompat.MessagingStyle(Person.Builder().setName(context.getString(R.string.notification_you)).build())
@@ -290,7 +306,7 @@ class ChatNotificationManager @Inject constructor(
         silent: Boolean = false,
     ) = turn.take { postGroupNotification(groupId, groupTitle, senderId, senderName, messageBody, isReaction, names, silent) }
 
-    /** [showGroupNotification], inside a turn. */
+    /** [showGroupNotification], inside a turn. [latestAt]: when [messageBody] came. */
     private suspend fun postGroupNotification(
         groupId: String,
         groupTitle: String,
@@ -300,6 +316,7 @@ class ChatNotificationManager @Inject constructor(
         isReaction: Boolean,
         names: Map<String, String>,
         silent: Boolean,
+        latestAt: Long = System.currentTimeMillis(),
     ) {
         if (!hasNotificationPermission()) return
         val settings = settingsRepository.getPrivacySettings().firstOrNull() ?: PrivacySettings()
@@ -314,7 +331,7 @@ class ChatNotificationManager @Inject constructor(
             senderName = groupTitle,
             unread = lines.map { it.second },
             unreadCount = messageDao.unreadToNotify(groupId),
-            latest = NotifiedMessage(messageBody, System.currentTimeMillis()),
+            latest = NotifiedMessage(messageBody, latestAt),
             latestIsReaction = isReaction,
         )
         val visibility = when (settings.lockScreenPreview) {
@@ -341,6 +358,7 @@ class ChatNotificationManager @Inject constructor(
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(GROUP_CHATS)
             .setSilent(silent)
+        if (isReaction) builder.addExtras(keptReactionExtras(messageBody, latestAt, senderId, senderName, settings.lockScreenPreview))
         if (content.messages.isNotEmpty()) {
             val style = NotificationCompat.MessagingStyle(Person.Builder().setName(context.getString(R.string.notification_you)).build())
                 .setConversationTitle(groupTitle)
@@ -364,37 +382,105 @@ class ChatNotificationManager @Inject constructor(
     /**
      * A message of [conversationId] was unsent (ADR-36), or deleted unread when its time ran out:
      * its notification, if it shows, lists only what's still unread, without a sound, and goes
-     * when nothing is left. (A reaction or "wants to connect" in it isn't stored, so it goes too.)
+     * when nothing is left. A reaction in it isn't stored: it is kept from the notification
+     * itself ([keptReaction]), and the notification stays for it. So does a [request]'s, not
+     * answered yet: with nothing of theirs left to read, it says again that they want to connect.
      */
-    suspend fun refreshAfterUnsend(conversationId: String, senderId: String, senderName: String) = turn.take {
+    suspend fun refreshAfterUnsend(conversationId: String, senderId: String, senderName: String, request: Boolean = false) = turn.take {
+        val id = conversationId.hashCode() and Int.MAX_VALUE
+        val cancelled = cancels[id]
+        val reaction = keptReaction(id)
         refreshNotification(
-            isShowing = { showsOrJustPosted(conversationId.hashCode() and Int.MAX_VALUE) },
+            isShowing = { showsOrJustPosted(id) },
             anythingUnread = { messageDao.getUnseenIncomingTexts(conversationId, 1).isNotEmpty() },
-            post = { postMessageNotification(senderId, senderName, "", conversationId, isReaction = false, silent = true) },
+            post = {
+                when {
+                    reaction != null -> postMessageNotification(
+                        senderId, senderName, reaction.text.orEmpty(), conversationId, isReaction = true, silent = true, latestAt = reaction.at,
+                    )
+                    request -> postMessageNotification(
+                        senderId, senderName, context.getString(R.string.chat_preview_wants_to_connect), conversationId,
+                        isReaction = false, silent = true,
+                    )
+                    else -> postMessageNotification(senderId, senderName, "", conversationId, isReaction = false, silent = true)
+                }
+            },
             cancel = { cancelNotification(conversationId) },
+            keepsLine = reaction != null || request,
+            cancelledSince = { cancels[id] != cancelled },
         )
     }
 
     /** As [refreshAfterUnsend], for a group's notification. [names]: the members' names, by id. */
     suspend fun refreshGroupAfterUnsend(groupId: String, groupTitle: String, names: Map<String, String>) = turn.take {
+        val id = groupId.hashCode() and Int.MAX_VALUE
+        val cancelled = cancels[id]
+        val reaction = keptReaction(id)
         refreshNotification(
-            isShowing = { showsOrJustPosted(groupId.hashCode() and Int.MAX_VALUE) },
+            isShowing = { showsOrJustPosted(id) },
             anythingUnread = { messageDao.getUnseenGroupTexts(groupId, 1).isNotEmpty() },
             post = {
-                // The sender of the line posted with it: the newest of what is unread.
-                messageDao.getUnseenGroupTexts(groupId, 1).lastOrNull()?.let { latest ->
+                if (reaction != null) {
+                    // Its line is the member's who reacted (none kept while previews were hidden: none listed then).
+                    val reactor = reaction.senderId.orEmpty()
                     postGroupNotification(
-                        groupId, groupTitle, latest.senderId, names[latest.senderId] ?: latest.senderId.take(8), "",
-                        isReaction = false, names = names, silent = true,
+                        groupId, groupTitle, reactor, names[reactor] ?: reaction.senderName.orEmpty(), reaction.text.orEmpty(),
+                        isReaction = true, names = names, silent = true, latestAt = reaction.at,
                     )
+                } else {
+                    // The sender of the line posted with it: the newest of what is unread.
+                    messageDao.getUnseenGroupTexts(groupId, 1).lastOrNull()?.let { latest ->
+                        postGroupNotification(
+                            groupId, groupTitle, latest.senderId, names[latest.senderId] ?: latest.senderId.take(8), "",
+                            isReaction = false, names = names, silent = true,
+                        )
+                    }
                 }
             },
             cancel = { cancelNotification(groupId) },
+            keepsLine = reaction != null,
+            cancelledSince = { cancels[id] != cancelled },
         )
     }
 
-    /** Whether [conversationId]'s message notification is in the shade now. */
-    fun isShowing(conversationId: String): Boolean = isShowing(conversationId.hashCode() and Int.MAX_VALUE)
+    /**
+     * What a reaction's notification keeps in its extras, to be listed again when it is rebuilt
+     * ([keptReaction]): when it came, and, only while previews show everything, its words and who
+     * reacted. With previews hidden the notification holds no words, and its extras hold none either.
+     */
+    private fun keptReactionExtras(text: String, at: Long, senderId: String, senderName: String, mode: LockScreenPreviewMode) = Bundle().apply {
+        putLong(EXTRA_REACTION_AT, at)
+        if (mode == LockScreenPreviewMode.SHOW_ALL) {
+            putString(EXTRA_REACTION_TEXT, text)
+            putString(EXTRA_REACTION_SENDER, senderId)
+            putString(EXTRA_REACTION_NAME, senderName)
+        }
+    }
+
+    /**
+     * The reaction the notification [id] shows, as it keeps it ([keptReactionExtras]); null when
+     * it shows none. Not one kept while previews were hidden, when they show everything now: its
+     * words weren't kept, and it goes as it did before.
+     */
+    private suspend fun keptReaction(id: Int): KeptReaction? {
+        val extras = context.getSystemService(NotificationManager::class.java)?.activeNotifications
+            ?.firstOrNull { it.id == id }?.notification?.extras ?: return null
+        if (!extras.containsKey(EXTRA_REACTION_AT)) return null
+        val kept = KeptReaction(
+            at = extras.getLong(EXTRA_REACTION_AT),
+            text = extras.getString(EXTRA_REACTION_TEXT),
+            senderId = extras.getString(EXTRA_REACTION_SENDER),
+            senderName = extras.getString(EXTRA_REACTION_NAME),
+        )
+        val mode = (settingsRepository.getPrivacySettings().firstOrNull() ?: PrivacySettings()).lockScreenPreview
+        return kept.takeIf { it.listable(mode) }
+    }
+
+    /**
+     * Whether [conversationId]'s message notification is in the shade now, or was posted a moment
+     * ago ([justPosted]): Android lists one a little after the call that posts it returns.
+     */
+    fun showsOrJustPosted(conversationId: String): Boolean = showsOrJustPosted(conversationId.hashCode() and Int.MAX_VALUE)
 
     private fun isShowing(id: Int): Boolean =
         context.getSystemService(NotificationManager::class.java)?.activeNotifications?.any { it.id == id } == true
@@ -509,15 +595,40 @@ class ChatNotificationManager @Inject constructor(
     /**
      * Post [notification] if notifications are allowed. The callers check first too, but the
      * user can take the permission back at any moment, and then Android throws instead.
+     * One at a time with [cancelEmptyGroupSummary], which mustn't take the summary away from
+     * under a notification being posted.
      */
+    @Synchronized
     private fun post(id: Int, notification: android.app.Notification) {
         if (!hasNotificationPermission()) return
+        val at = android.os.SystemClock.elapsedRealtime()
+        // Swiped away, it no longer counts as just posted ([dismissed]). The summary is never asked about.
+        if (id != GROUP_SUMMARY_ID) notification.deleteIntent = dismissIntent(id, at)
         try {
             NotificationManagerCompat.from(context).notify(id, notification)
-            postedAt[id] = android.os.SystemClock.elapsedRealtime()
+            postedAt[id] = at
         } catch (_: SecurityException) {
             // The permission went away just now: nothing to show.
         }
+    }
+
+    /** Tells [NotificationDismissedReceiver] that the notification [id] posted at [at] was swiped away. */
+    private fun dismissIntent(id: Int, at: Long): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        id,
+        Intent(context, NotificationDismissedReceiver::class.java)
+            .putExtra(NotificationDismissedReceiver.EXTRA_ID, id)
+            .putExtra(NotificationDismissedReceiver.EXTRA_POSTED_AT, at),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    /**
+     * The user swiped away the notification [id] that was posted at [at]: it no longer counts as
+     * just posted, so a refresh in the next moment doesn't put it back. Not one posted since
+     * under the same id.
+     */
+    fun dismissed(id: Int, at: Long) {
+        postedAt.remove(id, at)
     }
 
     /** Whether the notification [id] shows, or was posted a moment ago ([justPosted]). */
@@ -536,11 +647,17 @@ class ChatNotificationManager @Inject constructor(
     /** What Android lists as shown for Sotto now; null when it can't be asked. */
     private fun shown(): List<ShownNotification>? =
         context.getSystemService(NotificationManager::class.java)?.activeNotifications
-            ?.map { ShownNotification(it.id, it.notification.group, it.postTime) }
+            ?.map { ShownNotification(it.id, it.notification.group, it.postTime, it.notification.channelId) }
 
-    /** Drop the summary once no chat notification is left under it. [gone]: cancelled a moment ago ([summaryStandsAlone]). */
+    /**
+     * Drop the summary once no chat notification is left under it. [gone]: cancelled a moment ago
+     * ([summaryStandsAlone]). Android takes a group's notifications with its summary: one posted a
+     * moment ago, which it may not list yet, keeps it ([postedJustNow]).
+     */
+    @Synchronized
     private fun cancelEmptyGroupSummary(gone: List<ShownNotification> = emptyList()) {
         val shown = shown() ?: return
+        if (postedJustNow(postedAt, GROUP_SUMMARY_ID, android.os.SystemClock.elapsedRealtime())) return
         if (summaryStandsAlone(shown, gone, GROUP_SUMMARY_ID, GROUP_CHATS)) {
             NotificationManagerCompat.from(context).cancel(GROUP_SUMMARY_ID)
         }
@@ -554,7 +671,12 @@ class ChatNotificationManager @Inject constructor(
         )
         // As they show now, to know them again in what Android lists after they are cancelled.
         val gone = shown().orEmpty().filter { it.id in ids }
-        ids.forEach { compat.cancel(it) }
+        ids.forEach {
+            compat.cancel(it)
+            // Gone: not just posted any more, and a refresh going on doesn't put it back.
+            postedAt.remove(it)
+            cancels.merge(it, 1, Int::plus)
+        }
         cancelEmptyGroupSummary(gone)
     }
 
@@ -586,11 +708,36 @@ class ChatNotificationManager @Inject constructor(
         private const val MISSED_CALL_PREFIX = "missed-call-"
         /** In a missed-call notification's extras: how many calls it counts. */
         private const val EXTRA_MISSED_CALLS = "com.sotto.app.MISSED_CALLS"
+        /** In a chat notification's extras, when it shows a reaction: see [keptReactionExtras]. */
+        private const val EXTRA_REACTION_AT = "com.sotto.app.REACTION_AT"
+        private const val EXTRA_REACTION_TEXT = "com.sotto.app.REACTION_TEXT"
+        private const val EXTRA_REACTION_SENDER = "com.sotto.app.REACTION_SENDER"
+        private const val EXTRA_REACTION_NAME = "com.sotto.app.REACTION_NAME"
     }
 }
 
-/** A notification as Android lists it: its id, its group, and when it was posted. */
-internal data class ShownNotification(val id: Int, val group: String?, val postedAt: Long)
+/** A notification as Android lists it: its id, its group, when it was posted, and its channel. */
+internal data class ShownNotification(val id: Int, val group: String?, val postedAt: Long, val channel: String? = null)
+
+/**
+ * A reaction a chat's notification shows, as the notification keeps it: it is no stored
+ * message, and a notification rebuilt from what is stored would leave it out. [text],
+ * [senderId] and [senderName] are kept only while previews show everything.
+ */
+internal data class KeptReaction(val at: Long, val text: String?, val senderId: String?, val senderName: String?) {
+    /** Whether it can be listed under the preview setting [mode]: there its words are shown, and must have been kept. */
+    fun listable(mode: LockScreenPreviewMode): Boolean =
+        mode != LockScreenPreviewMode.SHOW_ALL || (text != null && senderId != null)
+}
+
+/**
+ * Whether a notification other than the summary [summaryId] was posted a moment ago, going by
+ * [postedAt] (when each was posted, by id; see [justPosted]), at [now]. Android lists one a
+ * little after the call that posts it, and takes the notifications under a summary it is told
+ * to cancel with it: a summary cancelled then took a message's notification just posted.
+ */
+internal fun postedJustNow(postedAt: Map<Int, Long>, summaryId: Int, now: Long): Boolean =
+    postedAt.any { (id, at) -> id != summaryId && justPosted(at, now) }
 
 /**
  * Whether the summary [summaryId] of [group] has nothing left under it, going by what Android

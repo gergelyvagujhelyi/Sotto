@@ -4,20 +4,27 @@ package com.sotto.app.notification
  * Brings a chat's notification up to date after a message it lists is gone (unsent, or deleted
  * unread when its time ran out): posted again with what is still unread, or taken down when
  * nothing is. A chat without a notification gets none. Called inside a [NotificationTurn].
+ *
+ * [keepsLine]: it shows a line that is no stored message and still stands (a reaction, or an
+ * unanswered request's "Wants to connect"), and is posted again with it even when nothing is
+ * unread. [cancelledSince]: whether it was taken down since the refresh began.
  */
 internal suspend fun refreshNotification(
     isShowing: () -> Boolean,
     anythingUnread: suspend () -> Boolean,
     post: suspend () -> Unit,
     cancel: () -> Unit,
+    keepsLine: Boolean = false,
+    cancelledSince: () -> Boolean = { false },
 ) {
     if (!isShowing()) return
-    if (!anythingUnread()) return cancel()
+    if (!keepsLine && !anythingUnread()) return cancel()
     post()
     // Opening a chat clears its unread count and then takes its notification down, outside any
     // turn. Had that happened since the first look, what was just posted would stay in the
-    // shade for a chat that is open and read: nothing is unread by now, so it goes again.
-    if (!anythingUnread()) cancel()
+    // shade for a chat that is open and read: it goes again. Nothing is unread by now; and the
+    // notification was taken down, which is all there is to tell by when it keeps a line.
+    if (cancelledSince() || (!keepsLine && !anythingUnread())) cancel()
 }
 
 /** How long after it was posted a notification counts as showing whatever Android lists; see [justPosted]. */

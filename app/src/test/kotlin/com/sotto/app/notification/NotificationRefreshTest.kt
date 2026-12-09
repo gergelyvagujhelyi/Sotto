@@ -9,14 +9,24 @@ import org.junit.Test
 class NotificationRefreshTest {
     private val did = mutableListOf<String>()
 
-    /** [unread]: what the database answers each time it is asked whether anything is unread. */
-    private suspend fun refresh(showing: Boolean, vararg unread: Boolean) {
+    /**
+     * [unread]: what the database answers each time it is asked whether anything is unread.
+     * [keepsLine]: it shows a reaction, or an unanswered request's "Wants to connect".
+     * [cancelledWhilePosting]: the chat was opened (its notification taken down) as it was posted.
+     */
+    private suspend fun refresh(showing: Boolean, vararg unread: Boolean, keepsLine: Boolean = false, cancelledWhilePosting: Boolean = false) {
         val answers = ArrayDeque(unread.toList())
+        var cancelled = false
         refreshNotification(
             isShowing = { showing },
             anythingUnread = { answers.removeFirst() },
-            post = { did += "post" },
+            post = {
+                did += "post"
+                if (cancelledWhilePosting) cancelled = true
+            },
             cancel = { did += "cancel" },
+            keepsLine = keepsLine,
+            cancelledSince = { cancelled },
         )
     }
 
@@ -44,6 +54,44 @@ class NotificationRefreshTest {
         // one posted just after that would stay in the shade for a chat that is open and read.
         refresh(showing = true, true, false)
         assertEquals(listOf("post", "cancel"), did)
+    }
+
+    @Test
+    fun `a notification that shows a reaction stays for it with nothing unread left`() = runTest {
+        // The reaction isn't stored: rebuilt from the unread messages alone, it went, and the
+        // notification with it.
+        refresh(showing = true, false, false, keepsLine = true)
+        assertEquals(listOf("post"), did)
+    }
+
+    @Test
+    fun `one that keeps a line goes when the chat is opened as it is posted`() = runTest {
+        // Nothing was unread before or after: only the notification being taken down tells.
+        refresh(showing = true, false, false, keepsLine = true, cancelledWhilePosting = true)
+        assertEquals(listOf("post", "cancel"), did)
+    }
+
+    @Test
+    fun `one taken down as it is posted goes again, whatever is unread`() = runTest {
+        refresh(showing = true, true, true, cancelledWhilePosting = true)
+        assertEquals(listOf("post", "cancel"), did)
+    }
+
+    @Test
+    fun `one that keeps a line isn't made for a chat without a notification`() = runTest {
+        refresh(showing = false, keepsLine = true)
+        assertEquals(emptyList<String>(), did)
+    }
+
+    @Test
+    fun `a kept reaction is listed again only with what it needs to be shown`() {
+        val withWords = KeptReaction(at = 1, text = "Reacted ❤️", senderId = "bjorn", senderName = "Björn")
+        val hidden = KeptReaction(at = 1, text = null, senderId = null, senderName = null)
+        for (mode in com.sotto.app.domain.model.LockScreenPreviewMode.entries) assertTrue(withWords.listable(mode))
+        // Kept while previews were hidden: no words, and none to show where they are shown.
+        assertFalse(hidden.listable(com.sotto.app.domain.model.LockScreenPreviewMode.SHOW_ALL))
+        assertTrue(hidden.listable(com.sotto.app.domain.model.LockScreenPreviewMode.HIDE_BODY))
+        assertTrue(hidden.listable(com.sotto.app.domain.model.LockScreenPreviewMode.HIDE_ALL))
     }
 
     @Test

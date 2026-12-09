@@ -10,16 +10,16 @@ internal data class NotifiedMessage(val text: String, val timestamp: Long)
 /** What a chat's notification says. */
 internal data class MessageNotificationContent(
     val title: String,
-    /** The collapsed line: the newest message, or how many there are when text is hidden. */
+    /** The collapsed line: the last message to arrive, or how many there are when text is hidden. */
     val text: UiText,
-    /** Every listed message, oldest first, for the conversation style; empty when text is hidden. */
+    /** Every listed message, in the order they arrived, for the conversation style; empty when text is hidden. */
     val messages: List<NotifiedMessage>,
     /** How many unread messages the chat has. */
     val count: Int,
 )
 
 /**
- * The notification for a chat with [unread] messages (the newest ones, oldest first) out of
+ * The notification for a chat with [unread] messages (the last to arrive, in that order) out of
  * [unreadCount], under the user's lock-screen preview setting [mode].
  *
  * It lists every message since the user last opened the chat, not only the newest: each new

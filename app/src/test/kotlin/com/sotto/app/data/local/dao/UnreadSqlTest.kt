@@ -74,11 +74,21 @@ class UnreadSqlTest {
     }
 
     @Test
-    fun `the listed messages are in the order of their times`() {
+    fun `the listed messages are in the order they arrived, the last to arrive last`() {
+        // The last one is the line a folded notification shows: the one that just came, not
+        // one held back that came late with an earlier time.
         chat("c1", unread = 2)
         received("Sent", "c1", at = 30)
         received("Tidigt", "c1", at = 20)
-        assertEquals(listOf("Tidigt", "Sent"), listed("c1"))
+        assertEquals(listOf("Sent", "Tidigt"), listed("c1"))
+    }
+
+    @Test
+    fun `a group's listed messages are in the order they arrived too`() {
+        group("g1", unread = 2)
+        received("Sent", "g1", at = 30, from = "bjorn")
+        received("Tidigt", "g1", at = 20, from = "cecilia")
+        assertEquals(listOf("bjorn: Sent", "cecilia: Tidigt"), listedInGroup("g1"))
     }
 
     @Test
