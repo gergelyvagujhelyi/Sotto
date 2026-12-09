@@ -409,6 +409,16 @@ class CallSignalChecksTest {
     /** The user hangs up, on the main thread as the call screen does. */
     private fun CallManager.hangUp() = runBlocking(mainThread) { hangup() }
 
+    /**
+     * No missed-call notice went out. The notice is sent from a coroutine of its own once the call
+     * has ended, so there is nothing to wait for when it rightly isn't sent: a moment is given for
+     * one that wrongly is. (A slow machine can only make this miss a notice, never fail wrongly.)
+     */
+    private fun assertNoNotice() {
+        Thread.sleep(300)
+        coVerify(exactly = 0) { messages.sendMissedCallNotice(any(), any()) }
+    }
+
     /** Waits until the call is in its chat's history: what is decided as it ends has been, by then. */
     private fun awaitRecorded(callId: String): MessageEntity? = runBlocking {
         withTimeoutOrNull(WAIT_MS) {
@@ -433,7 +443,7 @@ class CallSignalChecksTest {
         assertNotNull("The other phone should ring", made.awaitCall(CallStatus.RINGING))
         made.hangUp()
         assertNotNull(awaitRecorded(OUR_CALL))
-        coVerify(exactly = 0) { messages.sendMissedCallNotice(any(), any()) }
+        assertNoNotice()
     }
 
     @Test
@@ -450,7 +460,7 @@ class CallSignalChecksTest {
         made.hangUp()
         hungUp.countDown()
         assertNotNull(awaitRecorded(OUR_CALL))
-        coVerify(exactly = 0) { messages.sendMissedCallNotice(any(), any()) }
+        assertNoNotice()
     }
 
     @Test
