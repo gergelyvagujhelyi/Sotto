@@ -102,6 +102,12 @@ internal object CallToneSynth {
 
     fun durationMs(tone: CallTone): Long = (durationSec(tone) * 1000).toLong()
 
+    /**
+     * How loud [tone] plays (0-1, of the call volume). The end tone is as soft as the
+     * reconnected chime, about as loud as the reconnecting beeps.
+     */
+    fun volume(tone: CallTone): Float = if (tone == CallTone.ENDED) 0.3f else 1f
+
     /** 16-bit mono PCM at [sampleRate]; the louder tones peak at 70 % of full scale. */
     fun synthesize(tone: CallTone, sampleRate: Int = SAMPLE_RATE): ShortArray {
         val mix = DoubleArray((durationSec(tone) * sampleRate).toInt())
@@ -125,10 +131,11 @@ internal object CallToneSynth {
                 0.7
             }
             CallTone.ENDED -> {
-                // The same two notes going down: it's over.
-                pluck(mix, sampleRate, 0.0, 880.0, 0.8, 0.10) // A5
-                pluck(mix, sampleRate, 0.12, 659.25, 1.0, 0.20) // E5
-                0.7
+                // Two soft, low notes going down a fifth: it's over. Like the reconnected
+                // chime: a rounded touch and only a faint overtone, so it isn't harsh.
+                pluck(mix, sampleRate, 0.0, 659.25, 0.85, 0.12, attack = 0.02, overtone = 0.03) // E5
+                pluck(mix, sampleRate, 0.12, 440.0, 1.0, 0.22, attack = 0.02, overtone = 0.03) // A4
+                0.5
             }
             CallTone.BUSY -> {
                 // Three short beeps.
@@ -161,14 +168,22 @@ internal object CallToneSynth {
         }
     }
 
-    /** A note that starts softly and dies away, with a touch of overtone. */
-    private fun pluck(mix: DoubleArray, sampleRate: Int, startSec: Double, freq: Double, gain: Double, decaySec: Double) {
+    /** A note that starts softly ([attack] s) and dies away, with a touch of overtone. */
+    private fun pluck(
+        mix: DoubleArray,
+        sampleRate: Int,
+        startSec: Double,
+        freq: Double,
+        gain: Double,
+        decaySec: Double,
+        attack: Double = 0.004,
+        overtone: Double = 0.08,
+    ) {
         val start = (startSec * sampleRate).toInt()
-        val attack = 0.004
         for (i in start until mix.size) {
             val t = (i - start).toDouble() / sampleRate
             val rise = if (t < attack) 0.5 - 0.5 * cos(PI * t / attack) else 1.0
-            val sample = sin(2 * PI * freq * t) + 0.08 * exp(-t / 0.05) * sin(2 * PI * 2 * freq * t)
+            val sample = sin(2 * PI * freq * t) + overtone * exp(-t / 0.05) * sin(2 * PI * 2 * freq * t)
             mix[i] += gain * rise * exp(-t / decaySec) * sample
         }
     }
@@ -206,7 +221,7 @@ class CallSounds(private val scope: CoroutineScope) {
 
     /** Play [tone] once; a repeating tone goes through [startLoop]. */
     internal fun play(tone: CallTone) {
-        scope.launch(Dispatchers.Default) { playOnce(samplesOf(tone), CallToneSynth.SAMPLE_RATE, 1f) }
+        scope.launch(Dispatchers.Default) { playOnce(samplesOf(tone), CallToneSynth.SAMPLE_RATE, CallToneSynth.volume(tone)) }
     }
 
     /** Repeat [tone] until [stopLoop], in place of the one repeating now (if another). */

@@ -5,6 +5,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 ## Unreleased
 
 - **A softer chime when a call's connection is back** — The "Reconnected" chime was harsh and loud. It's now two lower notes (A4 to E5, before G5 to D6), with a slower attack, almost no overtone and no glassy tick. It's also about 10 dB quieter, about as loud as the beeps while the connection is lost. Not tried on a phone yet.
+- **A softer tone when a call ends** — The tone at the end of a call was harsh and loud too. It's now two lower notes going down (E5 to A4, before A5 to E5). It has the same rounded touch and faint overtone as the chime, and is as quiet as it: about 13 dB quieter than before. The tone when a call connects is unchanged. Not tried on a phone yet.
 
 ## 0.7.52 — 2026-12-09
 
