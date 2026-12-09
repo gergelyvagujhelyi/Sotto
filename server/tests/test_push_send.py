@@ -103,3 +103,59 @@ async def test_a_call_push_says_it_is_for_a_call(sent):
     # beside a connection that never got it. Still no sender, and nothing about the call.
     assert await push.send_push_notification(fid=FID, recipient_id="u1", sender_id="u2", for_call=True)
     assert sent[0].data == {"type": "call"}
+
+
+async def test_each_call_to_firebase_is_timed_in_the_metrics(sent):
+    # Totals only, in /metrics: the relay keeps no timeline of pushes.
+    from app.services.metrics import metrics
+
+    def total() -> int:
+        line = next(line for line in metrics.expose().splitlines() if line.startswith("push_requests_total "))
+        return int(line.split()[1])
+
+    before = total()
+    assert await push.send_push_notification(fid=FID, recipient_id="u1")
+    assert total() == before + 1
+
+
+async def test_a_refused_push_is_timed_too(monkeypatch, sent):
+    from app.services.metrics import metrics
+
+    def total() -> int:
+        line = next(line for line in metrics.expose().splitlines() if line.startswith("push_requests_total "))
+        return int(line.split()[1])
+
+    def refused(message, *a, **kw):
+        raise RuntimeError("Firebase is down")
+
+    monkeypatch.setattr(messaging, "send", refused)
+    before = total()
+    assert not await push.send_push_notification(fid=FID, recipient_id="u1")
+    assert total() == before + 1
+
+
+def test_push_metrics_count_slow_calls_and_keep_the_longest():
+    from app.services.metrics import Metrics, SLOW_PUSH_SECONDS
+
+    m = Metrics()
+    m.record_push(0.2)
+    m.record_push(SLOW_PUSH_SECONDS + 0.5)
+    lines = dict(line.split(" ", 1) for line in m.expose().splitlines() if line.startswith("push_"))
+    assert lines["push_requests_total"] == "2"
+    assert lines["push_slow_total"] == "1"
+    assert float(lines["push_duration_seconds_total"]) == pytest.approx(SLOW_PUSH_SECONDS + 0.7)
+    assert float(lines["push_duration_seconds_max"]) == pytest.approx(SLOW_PUSH_SECONDS + 0.5)
+
+
+def test_firebase_is_timed_in_its_thread(monkeypatch):
+    # The time is Firebase's own: a wait for a free thread before it isn't counted.
+    import time as _time
+    from app.services.metrics import Metrics
+
+    fresh = Metrics()
+    monkeypatch.setattr(push, "metrics", fresh)
+    push._send_timed(lambda message: _time.sleep(0.05), "message")
+    lines = dict(line.split(" ", 1) for line in fresh.expose().splitlines() if line.startswith("push_"))
+    assert lines["push_requests_total"] == "1"
+    assert 0.04 <= float(lines["push_duration_seconds_total"]) < 1.0
+
