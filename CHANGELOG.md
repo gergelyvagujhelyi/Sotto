@@ -4,7 +4,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
-- **A quick send goes straight to its tick** — Since 0.7.43 took out the send animation, a message has shown a clock from the moment it was sent until the relay had it, and then one tick. Most sends take a few tenths of a second, so the clock showed for a moment on each message; the animation used to cover that moment, and the tick seemed to come at once. The clock now shows only once a send has taken a second. Until then its place stays empty, so nothing moves when the tick comes. A send still going after 3 seconds says "Sending…" under the bubble, as before, and a message waiting to go again shows its clock at once.
+- **A quick send goes straight to its tick** — Since 0.7.43 took out the send animation, a message has shown a clock from the moment it was sent until the relay had it, and then one tick. Most sends take a few tenths of a second, so the clock showed for a moment on each message; the animation used to cover that moment, and the tick seemed to come at once. The clock now shows only once a send has taken a second. Until then its place stays empty, so nothing moves when the tick comes. A send still going after 3 seconds says "Sending…" under the bubble, as before. A message waiting to go again, and a file still going up after its message went, show their clock at once.
 
 ## 0.7.49 — 2026-12-09
 

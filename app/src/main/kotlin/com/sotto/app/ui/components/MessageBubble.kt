@@ -125,7 +125,7 @@ fun MessageBubble(
         mutableStateOf(!sending || clockDue(writtenAt, System.currentTimeMillis()))
     }
     LaunchedEffect(sending, writtenAt) {
-        if (!clockShows && writtenAt != null) {
+        if (sending && !clockShows && writtenAt != null) {
             kotlinx.coroutines.delay(clockWait(writtenAt, System.currentTimeMillis()))
             clockShows = true
         }
@@ -560,8 +560,9 @@ private fun TextWithTrailingMeta(
 @Composable
 private fun MessageStateIcon(state: MessageState, baseTint: Color, clockShows: Boolean = true) {
     if (state == MessageState.SENDING && !clockShows) {
-        // Its place is kept, so the time doesn't move when the tick comes.
-        Spacer(Modifier.size(StateIconSize))
+        // Its place is kept, so the time doesn't move when the tick comes; TalkBack still hears "Sending".
+        val sending = stringResource(R.string.chat_state_sending)
+        Spacer(Modifier.size(StateIconSize).semantics { contentDescription = sending })
         return
     }
     val (icon, tint) = when (state) {
