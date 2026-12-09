@@ -4,7 +4,10 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **A chat's notices name the person** — When the other person changed their keys or deleted their account, the chat said "They changed their keys", "They deleted their account", "Their keys changed" and so on: in the chat's history, in the notice above the message field and in the error a send or a reaction then gets. They now say who: "Bjorn changed their keys", "Bjorn has new keys", "Bjorn deleted their account" (in Hungarian "Bjorn lecserélte a kulcsait", "Bjorn kulcsai megváltoztak", "Bjorn törölte a fiókját"). The name is the one the chat shows at the top (for someone who set no name, the short id shown there), read when the chat is shown, so renaming the contact renames the notices in its history too. The message field itself keeps its short "They deleted their account", so a long name can't cut it off; the name is in the notice just above it (#71).
+
 - **Album photos keep the order you tap them in, where the phone's photo picker can do it** — The system photo picker gave the chosen photos back in its own order, so an album wasn't in the order you picked them (seen on the Android 13 test phone). Sotto now asks the picker for them in the order they were tapped. Newer pickers do that; older ones ignore the request and keep their own order, as before. The test phone's picker is an older one, so the change could not be seen there (#128).
+
 
 - **Set-up: the keyboard's Done key waits while the relay is being checked** — In the set-up's invite step, Continue does nothing while Sotto checks the relay, but the keyboard's Done key sent the field again, which dropped the check under way and started it over. Done now waits like Continue. Found by reading the code; not tried on a phone (#109).
 
