@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Set-up: the keyboard's Done key waits while the relay is being checked** — In the set-up's invite step, Continue does nothing while Sotto checks the relay, but the keyboard's Done key sent the field again, which dropped the check under way and started it over. Done now waits like Continue. Found by reading the code; not tried on a phone (#109).
+
 ## 0.7.51 — 2026-12-09
 
 - **A quick send goes straight to its tick** — Since 0.7.43 took out the send animation, a message has shown a clock from the moment it was sent until the relay had it, and then one tick. Most sends take a few tenths of a second, so the clock showed for a moment on each message; the animation used to cover that moment, and the tick seemed to come at once. The clock now shows only once a second has passed since the message was written (each photo of an album has its own second). Until then its place stays empty, so nothing moves when the tick comes. A send still going after 3 seconds says "Sending…" under the bubble, as before. A message that goes again after failing (a retry, or one waiting to go again), and a file still going up after its message went, show their clock at once.

@@ -233,13 +233,15 @@ private fun RelayChoiceStep(
     val relay = state.relay
     if (relay == null) {
         var text by rememberSaveable(state.input) { mutableStateOf(state.input) }
+        // Continue and the keyboard's Done key alike: not while the relay is being checked.
+        val submit = { if (!state.checking && text.isNotBlank()) onSubmit(text) }
         OnboardingPage(
             step = 1,
             hero = { HeroOrb(Icons.Rounded.Dns) },
             title = { PageTitle(stringResource(R.string.onboarding_invite_title)) },
             subtitle = stringResource(R.string.onboarding_invite_subtitle),
             primaryText = stringResource(if (state.checking) R.string.onboarding_checking else R.string.common_continue),
-            onPrimary = { if (!state.checking && text.isNotBlank()) onSubmit(text) },
+            onPrimary = submit,
         ) {
             AppTextField(
                 value = text,
@@ -247,7 +249,7 @@ private fun RelayChoiceStep(
                 placeholder = stringResource(R.string.onboarding_invite_placeholder),
                 maxLines = 4,
                 keyboardOptions = codeKeyboardOptions(KeyboardType.Uri, ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { if (text.isNotBlank()) onSubmit(text) }),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
                 errorMessage = state.error?.asString(),
                 modifier = Modifier.fillMaxWidth(),
             )
