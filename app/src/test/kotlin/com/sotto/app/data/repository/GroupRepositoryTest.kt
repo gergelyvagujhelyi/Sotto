@@ -56,7 +56,7 @@ class GroupRepositoryTest {
     inner class Phone(val account: TestAccount) {
         val me = account.userId
         val groupDao = FakeGroupDao()
-        val messageDao = FakeMessageDao().also { groupDao.messages = it }
+        val messageDao = FakeMessageDao().also { groupDao.messages = it; it.groups = groupDao }
         val contactDao = FakeContactDao()
         val conversationDao = FakeConversationDao()
         val blocked = FakeBlockedUserDao()
@@ -1155,15 +1155,35 @@ class GroupRepositoryTest {
         assertEquals(1, bjorn.group(id)!!.unreadCount)
         assertEquals(listOf("Fika" to "Cecilia: Snart borta"), bjorn.notified)
 
-        // The sweep (MessageRepositoryImpl.deleteExpiredMessages): who loses unread messages, the delete, each put right.
+        // The sweep (MessageRepositoryImpl.deleteExpiredMessages): the delete, which takes the unread
+        // ones off the count, then the notification of each chat that lost some.
         relay.clock += 3_600_001
-        val losing = bjorn.messageDao.chatsWithUnseenExpired(relay.clock)
-        bjorn.messageDao.deleteExpired(relay.clock)
-        assertEquals(listOf(id), losing)
-        losing.forEach { bjorn.repo.unreadMessagesGone(it) }
-
+        val swept = bjorn.messageDao.sweepExpired(relay.clock)
+        assertEquals(listOf(id), swept.lostUnread)
         assertEquals(0, bjorn.group(id)!!.unreadCount)
+        swept.lostUnread.forEach { bjorn.repo.unreadMessagesGone(it) }
         assertTrue("Fika" in bjorn.refreshed)
+    }
+
+    @Test
+    fun `a message that was read while no receipt could go out disappears without the group's notification being touched`() = runTest {
+        val id = fika()
+        astrid.repo.setTimer(id, 3_600_000)
+        fetchAll()
+        // Bjorn has the chat open: the message isn't counted, and stays unread to the table (no receipt yet).
+        bjorn.repo.setActiveGroup(id)
+        cecilia.repo.sendText(id, "Läst")
+        fetchAll()
+        bjorn.repo.setActiveGroup(null)
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
+        assertEquals(MessageState.DELIVERED.name, bjorn.messageDao.messagesIn(id).single { it.plaintext == "Läst" }.state)
+
+        relay.clock += 3_600_001
+        val swept = bjorn.messageDao.sweepExpired(relay.clock)
+
+        assertEquals(1, swept.deleted)
+        assertEquals(emptyList<String>(), swept.lostUnread)
+        assertEquals(0, bjorn.group(id)!!.unreadCount)
     }
 
     @Test

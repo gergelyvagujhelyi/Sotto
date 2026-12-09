@@ -133,15 +133,17 @@ class MessageRepositoryImpl @Inject constructor(
     }
 
     override suspend fun deleteExpiredMessages() {
-        // The chats that lose a message nobody read: looked up before it goes, put right after.
-        val unreadGoing = LinkedHashSet<String>()
+        // The chats that lost a message nobody had read. Their unread counts went down in the same
+        // step as the delete (MessageDao.sweepExpired); their notifications still list it.
+        val lostUnread = LinkedHashSet<String>()
         // Not to be stopped between the two (a background job is, when the connection goes): which
         // chats lost what is only known here, and the next sweep wouldn't find them again.
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
             try {
                 val now = System.currentTimeMillis()
-                unreadGoing += messageDao.chatsWithUnseenExpired(now)
-                var deleted = messageDao.deleteExpired(now)
+                val expired = messageDao.sweepExpired(now)
+                lostUnread += expired.lostUnread
+                var deleted = expired.deleted
                 // Message-history retention (Settings → Message history).
                 val retentionDays = try {
                     settingsRepository.get().getPrivacySettings().first().localDataRetentionDays
@@ -149,18 +151,18 @@ class MessageRepositoryImpl @Inject constructor(
                     0 // settings unreadable: skip retention, but still clear expired previews below
                 }
                 if (retentionDays > 0) {
-                    val before = now - retentionDays * DAY_MS
-                    unreadGoing += messageDao.chatsWithUnseenOlderThan(before)
-                    deleted += messageDao.deleteAllOlderThan(before)
+                    val old = messageDao.sweepOlderThan(now - retentionDays * DAY_MS)
+                    lostUnread += old.lostUnread
+                    deleted += old.deleted
                 }
                 if (deleted > 0) {
                     // Don't keep the plaintext of a deleted message in the conversation list.
                     conversationDao.clearPreviewsWithoutMessage()
                 }
             } finally {
-                // Nor count it as unread, nor keep it in a notification, whatever failed above
-                // once it was gone. One chat failing doesn't stop the rest.
-                unreadGoing.forEach { chat -> runCatching { unreadMessagesGone(chat) } }
+                // Nor in a notification, whatever failed above once it was gone. A delete that
+                // failed named no chat. One chat failing doesn't stop the rest.
+                lostUnread.forEach { chat -> runCatching { unreadMessagesGone(chat) } }
             }
         }
         runCatching { groups.get().prune() }
@@ -168,15 +170,13 @@ class MessageRepositoryImpl @Inject constructor(
     }
 
     /**
-     * Messages of the chat or group [id] were deleted without having been read: a disappearing
-     * message whose time ran out, or one the history limit took. It no longer counts them as
-     * unread, and its notification, if it shows, no longer lists them and goes when nothing
-     * unread is left. Until this, the text of a message that had disappeared stayed in the
-     * notification shade for as long as the chat wasn't opened.
+     * Unread messages of the chat or group [id] were deleted: a disappearing message whose time
+     * ran out, or one the history limit took. Its notification, if it shows, no longer lists
+     * them, and goes when nothing unread is left. Until this, the text of a message that had
+     * disappeared stayed in the notification shade for as long as the chat wasn't opened.
      */
     private suspend fun unreadMessagesGone(id: String) {
         val chat = conversationDao.getByIdOnce(id) ?: return groups.get().unreadMessagesGone(id)
-        conversationDao.capUnreadToUnseen(id)
         // The open chat shows no notification.
         if (id == activeConversationId) return
         notificationManager.refreshAfterUnsend(

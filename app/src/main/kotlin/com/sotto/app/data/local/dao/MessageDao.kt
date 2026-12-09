@@ -52,6 +52,48 @@ internal const val COUNTS_AS_UNREAD_SQL =
     "SELECT EXISTS (SELECT 1 FROM (SELECT id FROM messages WHERE conversationId = :chatId AND isOutgoing = 0 " +
         "AND state = 'DELIVERED' ORDER BY rowid DESC LIMIT MAX(:unread, 0)) WHERE id = :messageId)"
 
+internal const val DELETE_ALL_OLDER_THAN_SQL = "DELETE FROM messages WHERE timestamp < :beforeTimestamp"
+
+internal const val DELETE_EXPIRED_SQL = "DELETE FROM messages WHERE expiresAt IS NOT NULL AND expiresAt < :now"
+
+internal const val CHATS_COUNTING_UNREAD_SQL =
+    "SELECT id, unreadCount AS unread FROM conversations WHERE unreadCount > 0 " +
+        "UNION ALL SELECT id, unreadCount AS unread FROM groups WHERE unreadCount > 0"
+
+internal const val UNREAD_EXPIRED_SQL =
+    "SELECT COUNT(*) FROM (SELECT expiresAt FROM messages WHERE conversationId = :chatId AND isOutgoing = 0 " +
+        "AND state = 'DELIVERED' ORDER BY rowid DESC LIMIT MAX(:unread, 0)) WHERE expiresAt IS NOT NULL AND expiresAt < :now"
+
+internal const val UNREAD_OLDER_THAN_SQL =
+    "SELECT COUNT(*) FROM (SELECT timestamp FROM messages WHERE conversationId = :chatId AND isOutgoing = 0 " +
+        "AND state = 'DELIVERED' ORDER BY rowid DESC LIMIT MAX(:unread, 0)) WHERE timestamp < :beforeTimestamp"
+
+/** A chat or group that counts unread messages, and how many. */
+data class UnreadCount(val id: String, val unread: Int)
+
+/** What a sweep took: how many messages, and the chats and groups that lost unread ones. */
+data class Swept(val deleted: Int, val lostUnread: List<String>)
+
+/**
+ * One sweep: what [delete] deletes, with the unread messages among it taken off the count of
+ * their chat or group. [unreadGoing] says how many of a chat's unread messages [delete] takes,
+ * asked before it does. An unread message is one of the last to arrive, as many as the chat
+ * counts ([MessageDao.countsAsUnread]): one that was read while no receipt could go out is not
+ * marked seen either, and its going changes no count and no notification.
+ */
+private suspend fun MessageDao.sweep(unreadGoing: suspend (UnreadCount) -> Int, delete: suspend () -> Int): Swept {
+    val losing = chatsCountingUnread().mapNotNull { chat ->
+        unreadGoing(chat).takeIf { it > 0 }?.let { chat.id to it }
+    }
+    val deleted = delete()
+    // The id is a chat's or a group's: the other statement finds nothing.
+    losing.forEach { (id, gone) ->
+        lowerChatUnread(id, gone)
+        lowerGroupUnread(id, gone)
+    }
+    return Swept(deleted, losing.map { it.first })
+}
+
 @Dao
 interface MessageDao {
 
@@ -280,8 +322,8 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE conversationId = :conversationId")
     suspend fun deleteAllForConversation(conversationId: String)
 
-    /** Message-history retention: delete every message older than [beforeTimestamp]. */
-    @Query("DELETE FROM messages WHERE timestamp < :beforeTimestamp")
+    /** Message-history retention: delete every message older than [beforeTimestamp]. Unread ones still count: [sweepOlderThan]. */
+    @Query(DELETE_ALL_OLDER_THAN_SQL)
     suspend fun deleteAllOlderThan(beforeTimestamp: Long): Int
 
     /** When the next disappearing message is due (the earliest expiresAt), or null if none is waiting. */
@@ -291,22 +333,44 @@ interface MessageDao {
     @Query("SELECT MIN(expiresAt) FROM messages WHERE expiresAt IS NOT NULL")
     suspend fun nextExpiry(): Long?
 
-    @Query("DELETE FROM messages WHERE expiresAt IS NOT NULL AND expiresAt < :now")
+    /** The disappearing messages whose time ran out before [now]. Unread ones still count: [sweepExpired]. */
+    @Query(DELETE_EXPIRED_SQL)
     suspend fun deleteExpired(now: Long): Int
 
-    /**
-     * The chats and groups that have a received message not seen yet among those [deleteExpired]
-     * takes at [now]: asked before it, as their unread counts and notifications still name it.
-     */
-    @Query(
-        "SELECT DISTINCT conversationId FROM messages WHERE expiresAt IS NOT NULL AND expiresAt < :now " +
-            "AND isOutgoing = 0 AND state = 'DELIVERED'"
-    )
-    suspend fun chatsWithUnseenExpired(now: Long): List<String>
+    /** Every chat and group that counts unread messages. */
+    @Query(CHATS_COUNTING_UNREAD_SQL)
+    suspend fun chatsCountingUnread(): List<UnreadCount>
 
-    /** As [chatsWithUnseenExpired], for what [deleteAllOlderThan] takes. */
-    @Query("SELECT DISTINCT conversationId FROM messages WHERE timestamp < :beforeTimestamp AND isOutgoing = 0 AND state = 'DELIVERED'")
-    suspend fun chatsWithUnseenOlderThan(beforeTimestamp: Long): List<String>
+    /** How many of the [unread] messages that [chatId] counts as unread ([countsAsUnread]) ran out of time before [now]. */
+    @Query(UNREAD_EXPIRED_SQL)
+    suspend fun unreadExpiredIn(chatId: String, unread: Int, now: Long): Int
+
+    /** How many of the [unread] messages that [chatId] counts as unread are older than [beforeTimestamp]. */
+    @Query(UNREAD_OLDER_THAN_SQL)
+    suspend fun unreadOlderThanIn(chatId: String, unread: Int, beforeTimestamp: Long): Int
+
+    /** [ConversationDao.lowerUnread], here so that a sweep is one step of the database. */
+    @Query(LOWER_UNREAD_SQL)
+    suspend fun lowerChatUnread(conversationId: String, by: Int)
+
+    /** [GroupDao.lowerUnread], here so that a sweep is one step of the database. */
+    @Query(LOWER_GROUP_UNREAD_SQL)
+    suspend fun lowerGroupUnread(id: String, by: Int)
+
+    /**
+     * Deletes the disappearing messages whose time ran out before [now]. The unread ones among
+     * them come off the unread count of their chat or group in the same step, so a count never
+     * names a message that is gone, whatever stops the app in between. The chats and groups
+     * that lost unread messages are returned: their notifications still list them.
+     */
+    @Transaction
+    suspend fun sweepExpired(now: Long): Swept =
+        sweep({ unreadExpiredIn(it.id, it.unread, now) }) { deleteExpired(now) }
+
+    /** As [sweepExpired], for the history limit: every message older than [beforeTimestamp]. */
+    @Transaction
+    suspend fun sweepOlderThan(beforeTimestamp: Long): Swept =
+        sweep({ unreadOlderThanIn(it.id, it.unread, beforeTimestamp) }) { deleteAllOlderThan(beforeTimestamp) }
 
     /** Every message that has media on disk, for sweeping the files of deleted ones. */
     @Query("SELECT id FROM messages WHERE mediaKind IS NOT NULL")

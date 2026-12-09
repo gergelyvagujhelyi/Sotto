@@ -38,6 +38,9 @@ class ChatNotificationManager @Inject constructor(
     @Volatile private var messagesChannel = SoundChannelIds.MESSAGES.current(emptyList())
     @Volatile private var groupsChannel = SoundChannelIds.GROUPS.current(emptyList())
 
+    /** One chat notification is read up and posted at a time; see [NotificationTurn]. */
+    private val turn = NotificationTurn()
+
     init {
         createNotificationChannels()
     }
@@ -174,6 +177,16 @@ class ChatNotificationManager @Inject constructor(
         isReaction: Boolean = false,
         /** Only brings the shown notification up to date (a message in it was unsent): no sound. */
         silent: Boolean = false,
+    ) = turn.take { postMessageNotification(senderId, senderName, messageBody, conversationId, isReaction, silent) }
+
+    /** [showMessageNotification], inside a turn. */
+    private suspend fun postMessageNotification(
+        senderId: String,
+        senderName: String,
+        messageBody: String,
+        conversationId: String?,
+        isReaction: Boolean,
+        silent: Boolean,
     ) {
         if (!hasNotificationPermission()) return
 
@@ -272,6 +285,18 @@ class ChatNotificationManager @Inject constructor(
         names: Map<String, String> = emptyMap(),
         /** Only brings the shown notification up to date (a message in it was unsent): no sound. */
         silent: Boolean = false,
+    ) = turn.take { postGroupNotification(groupId, groupTitle, senderId, senderName, messageBody, isReaction, names, silent) }
+
+    /** [showGroupNotification], inside a turn. */
+    private suspend fun postGroupNotification(
+        groupId: String,
+        groupTitle: String,
+        senderId: String,
+        senderName: String,
+        messageBody: String,
+        isReaction: Boolean,
+        names: Map<String, String>,
+        silent: Boolean,
     ) {
         if (!hasNotificationPermission()) return
         val settings = settingsRepository.getPrivacySettings().firstOrNull() ?: PrivacySettings()
@@ -338,17 +363,17 @@ class ChatNotificationManager @Inject constructor(
      * its notification, if it shows, lists only what's still unread, without a sound, and goes
      * when nothing is left. (A reaction or "wants to connect" in it isn't stored, so it goes too.)
      */
-    suspend fun refreshAfterUnsend(conversationId: String, senderId: String, senderName: String) {
-        if (!isShowing(conversationId.hashCode() and Int.MAX_VALUE)) return
-        if (messageDao.getUnseenIncomingTexts(conversationId, 1).isEmpty()) return cancelNotification(conversationId)
-        showMessageNotification(senderId, senderName, "", conversationId, silent = true)
+    suspend fun refreshAfterUnsend(conversationId: String, senderId: String, senderName: String) = turn.take {
+        if (!isShowing(conversationId.hashCode() and Int.MAX_VALUE)) return@take
+        if (messageDao.getUnseenIncomingTexts(conversationId, 1).isEmpty()) return@take cancelNotification(conversationId)
+        postMessageNotification(senderId, senderName, "", conversationId, isReaction = false, silent = true)
     }
 
     /** As [refreshAfterUnsend], for a group's notification. [names]: the members' names, by id. */
-    suspend fun refreshGroupAfterUnsend(groupId: String, groupTitle: String, names: Map<String, String>) {
-        if (!isShowing(groupId.hashCode() and Int.MAX_VALUE)) return
-        val latest = messageDao.getUnseenGroupTexts(groupId, 1).lastOrNull() ?: return cancelNotification(groupId)
-        showGroupNotification(
+    suspend fun refreshGroupAfterUnsend(groupId: String, groupTitle: String, names: Map<String, String>) = turn.take {
+        if (!isShowing(groupId.hashCode() and Int.MAX_VALUE)) return@take
+        val latest = messageDao.getUnseenGroupTexts(groupId, 1).lastOrNull() ?: return@take cancelNotification(groupId)
+        postGroupNotification(
             groupId, groupTitle, latest.senderId, names[latest.senderId] ?: latest.senderId.take(8), "",
             isReaction = false, names = names, silent = true,
         )

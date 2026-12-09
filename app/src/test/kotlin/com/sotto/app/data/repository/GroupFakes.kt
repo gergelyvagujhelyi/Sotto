@@ -5,6 +5,7 @@ import com.sotto.app.data.local.dao.ContactDao
 import com.sotto.app.data.local.dao.ConversationDao
 import com.sotto.app.data.local.dao.GroupDao
 import com.sotto.app.data.local.dao.MessageDao
+import com.sotto.app.data.local.dao.UnreadCount
 import com.sotto.app.data.local.dao.UnseenGroupMessage
 import com.sotto.app.data.local.entity.ContactEntity
 import com.sotto.app.data.local.entity.ConversationEntity
@@ -189,21 +190,30 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
             .sortedBy { it.timestamp }.take(limit).map { UnseenGroupMessage(it.id, it.senderId, it.relayId) }
     override suspend fun countUnseenIncoming(conversationId: String) =
         rows.values.count { it.conversationId == conversationId && !it.isOutgoing && it.state == "DELIVERED" }
-    // As the query: rows keeps the order the messages were stored in, as rowid does.
+    // As the queries: rows keeps the order the messages were stored in, as rowid does.
+    private fun countedUnread(chatId: String, unread: Int) =
+        rows.values.filter { it.conversationId == chatId && !it.isOutgoing && it.state == "DELIVERED" }.takeLast(unread.coerceAtLeast(0))
     override suspend fun countsAsUnread(chatId: String, messageId: String, unread: Int) =
-        rows.values.filter { it.conversationId == chatId && !it.isOutgoing && it.state == "DELIVERED" }
-            .takeLast(unread.coerceAtLeast(0)).any { it.id == messageId }
+        countedUnread(chatId, unread).any { it.id == messageId }
+
+    /** The groups whose unread counts the sweeps read and lower. */
+    var groups: FakeGroupDao? = null
+    override suspend fun chatsCountingUnread() =
+        groups?.groups?.values.orEmpty().filter { it.unreadCount > 0 }.map { UnreadCount(it.id, it.unreadCount) }
+    override suspend fun unreadExpiredIn(chatId: String, unread: Int, now: Long) =
+        countedUnread(chatId, unread).count { it.expiresAt != null && it.expiresAt!! < now }
+    override suspend fun unreadOlderThanIn(chatId: String, unread: Int, beforeTimestamp: Long) =
+        countedUnread(chatId, unread).count { it.timestamp < beforeTimestamp }
+    override suspend fun lowerChatUnread(conversationId: String, by: Int) {}
+    override suspend fun lowerGroupUnread(id: String, by: Int) { groups?.lowerUnread(id, by) }
+    // The interface's own sweeps, not the delegate's.
+    override suspend fun sweepExpired(now: Long) = super.sweepExpired(now)
+    override suspend fun sweepOlderThan(beforeTimestamp: Long) = super.sweepOlderThan(beforeTimestamp)
     override suspend fun deleteExpired(now: Long): Int {
         val gone = rows.values.filter { it.expiresAt != null && it.expiresAt!! < now }
         gone.forEach { rows.remove(it.id) }
         return gone.size
     }
-    override suspend fun chatsWithUnseenExpired(now: Long) =
-        rows.values.filter { it.expiresAt != null && it.expiresAt!! < now && !it.isOutgoing && it.state == "DELIVERED" }
-            .map { it.conversationId }.distinct()
-    override suspend fun chatsWithUnseenOlderThan(beforeTimestamp: Long) =
-        rows.values.filter { it.timestamp < beforeTimestamp && !it.isOutgoing && it.state == "DELIVERED" }
-            .map { it.conversationId }.distinct()
 
     override suspend fun getAlbumRows(conversationId: String, albumId: String, senderId: String) =
         rows.values.filter { it.conversationId == conversationId && it.albumId == albumId && it.senderId == senderId }
