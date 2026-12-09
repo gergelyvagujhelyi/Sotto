@@ -767,6 +767,22 @@ class MessageSigningAndResetTest {
         }
     }
 
+    @Test
+    fun `a request keeps its count for wanting to connect when its message is unsent`() = runTest {
+        // A request counts its "wants to connect", which is no message: lowering the count to
+        // the messages there are would take that mark off a request nobody has opened.
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
+        coEvery { conversationDao.getByContactId("peer") } returns conversation(false)
+        coEvery { messageDao.getById("m1") } returns received("m1")
+        coEvery { cryptoEngine.decrypt(any(), any()) } returns com.sotto.app.domain.model.UnsendPayload.encode("m1").toByteArray()
+        coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("u1"))
+
+        repo.fetchPendingAndWait()
+
+        coVerify { messageDao.wipeReceivedUnsent("conv", "m1") }
+        coVerify(exactly = 0) { conversationDao.capUnreadToUnseen(any()) }
+    }
+
     private fun conversation(approved: Boolean) = com.sotto.app.data.local.entity.ConversationEntity(
         id = "conv", contactId = "peer", contactDisplayName = "Peer", lastMessagePreview = null,
         lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true, isApproved = approved,
