@@ -173,6 +173,10 @@ class DeliveryLinesTest {
             shown(CallNotRung.CLOCK, skewMs = 12 * 60_000 + 1),
         )
         assertEquals(
+            UiText.res(R.string.diag_call_not_rung_behind, UiText.res(R.string.diag_hours, 3), "t${now - 6}"),
+            shown(CallNotRung.CLOCK, skewMs = 179 * 60_000),
+        )
+        assertEquals(
             UiText.res(R.string.diag_call_not_rung_behind, UiText.res(R.string.diag_hours, Int.MAX_VALUE), "t${now - 6}"),
             shown(CallNotRung.CLOCK, skewMs = Long.MAX_VALUE),
         )

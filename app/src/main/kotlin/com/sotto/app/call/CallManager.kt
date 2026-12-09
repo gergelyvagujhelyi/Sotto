@@ -641,7 +641,7 @@ class CallManager @Inject constructor(
                     seenSignalSignatures.remove(seenSignalSignatures.keys.first())
                 }
                 earlyIceCandidates.entries.removeAll { now - it.value.first > EARLY_SIGNAL_TTL_MS }
-                callsEndedBeforeOffer.entries.removeAll { now - it.value > SIGNATURE_TTL_MS }
+                callsEndedBeforeOffer.entries.removeAll { now - it.value > EARLY_HANGUP_TTL_MS }
                 val earlyKey = "${signal.senderId}|${signal.callId}"
                 when (signal.signalType) {
                     "call_offer" -> {
@@ -2556,6 +2556,8 @@ class CallManager @Inject constructor(
          * this phone's clock), so a repeat of one is caught while the check would let it by.
          */
         private const val SIGNATURE_TTL_MS = 2 * OFFER_MAX_SKEW_MS
+        /** How long a hangup that came before its offer is kept for that offer. */
+        private const val EARLY_HANGUP_TTL_MS = 5 * 60_000L
         /** A contact stored without its ML-DSA key is looked up again at most this often. */
         private const val ML_DSA_LOOKUP_GAP_MS = 60_000L
         /**
