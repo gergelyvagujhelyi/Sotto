@@ -12,6 +12,9 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -44,6 +47,28 @@ class ClearUnreadTest {
 
         // The count, in one step with messages being counted (OpenChatUnreadTest).
         coVerify { messages.clearOpenedChatUnread("conv-1") }
+        verify { notifications.cancelNotification("conv-1", "peer-1") }
+    }
+
+    @Test
+    fun `a chat left with Back while its count waits for its turn has its notifications cleared all the same`() = runTest {
+        val chat = mockk<ConversationEntity> {
+            every { id } returns "conv-1"
+            every { contactId } returns "peer-1"
+        }
+        coEvery { conversationDao.getByIdOnce("conv-1") } returns chat
+        // A message is being counted: the clear waits for it.
+        val mayClear = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { messages.clearOpenedChatUnread("conv-1") } coAnswers { mayClear.await() }
+
+        // The chat screen's own scope, gone with the screen.
+        val screen = kotlinx.coroutines.Job()
+        launch(screen) { repository.clearUnread("conv-1") }
+        runCurrent()
+        screen.cancel()
+        mayClear.complete(Unit)
+        advanceUntilIdle()
+
         verify { notifications.cancelNotification("conv-1", "peer-1") }
     }
 

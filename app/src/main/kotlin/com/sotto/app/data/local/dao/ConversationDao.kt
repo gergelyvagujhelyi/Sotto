@@ -27,7 +27,7 @@ internal const val CAP_UNREAD_TO_UNSEEN_IN_SQL =
  * steps before it is counted, and a sweep in between can take it for one the chat counts already
  * and delete that one without lowering the count (#115). A count that is higher already isn't
  * lowered here: that is the sweep's to do ([ConversationDao.lowerCountsLeftTooHigh]), with the
- * chat's notification.
+ * chat's notification. unreadDelta is 0 (a line that counts nothing) or 1.
  */
 internal const val UPDATE_PREVIEW_SQL =
     "UPDATE conversations SET lastMessagePreview = :preview, lastMessageTimestamp = :timestamp, " +

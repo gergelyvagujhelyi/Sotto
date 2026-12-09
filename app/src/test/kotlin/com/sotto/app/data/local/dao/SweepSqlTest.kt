@@ -248,7 +248,8 @@ class SweepSqlTest {
 
     @Test
     fun `a message is counted as before when nothing went in between`() = runTest {
-        // Read without a connection: not marked seen, and not counted.
+        // Read without a connection: not marked seen, and not in the count. Two messages not marked
+        // seen and none counted: there is room for the new one.
         chat("c1", unread = 0)
         received("Läst", "c1")
         received("Ny", "c1")
