@@ -279,6 +279,22 @@ class ExpiredUnreadTest {
     }
 
     @Test
+    fun `every sweep puts right a chat's count that is higher than the messages there are for it`() = runTest {
+        repo.deleteExpiredMessages()
+
+        coVerify { conversationDao.capAllUnreadToUnseen() }
+    }
+
+    @Test
+    fun `counts that can't be put right just now don't stop the sweep`() = runTest {
+        coEvery { conversationDao.capAllUnreadToUnseen() } throws IllegalStateException("database is busy")
+
+        repo.deleteExpiredMessages()
+
+        coVerify { groupRepo.prune() }
+    }
+
+    @Test
     fun `one chat whose notification can't be brought up to date doesn't stop the next`() = runTest {
         expiredUnreadIn("conv", "group")
         coEvery { notifications.refreshAfterUnsend("conv", any(), any()) } throws IllegalStateException("no such channel")

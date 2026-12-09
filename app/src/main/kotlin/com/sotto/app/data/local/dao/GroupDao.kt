@@ -84,12 +84,7 @@ interface GroupDao {
     @Query(CAP_GROUP_UNREAD_TO_UNSEEN_SQL)
     suspend fun capUnreadToUnseen(id: String)
 
-    /**
-     * [capUnreadToUnseen] for every group whose count is higher than that: a version before
-     * this one left an unread message that disappeared in the count, and nothing took it out
-     * until the group was opened. (Not done for one-to-one chats: there a count can hold a
-     * "wants to connect", which is no message, and nothing tells the two apart.)
-     */
+    /** As [ConversationDao.capAllUnreadToUnseen], for every group. */
     @Query(CAP_ALL_GROUP_UNREAD_TO_UNSEEN_SQL)
     suspend fun capAllUnreadToUnseen()
 

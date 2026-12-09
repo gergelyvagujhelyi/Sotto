@@ -144,6 +144,8 @@ class MessageRepositoryImpl @Inject constructor(
             sweepWhole { messageDao.sweepExpired(now) },
             if (retentionDays > 0) sweepWhole { messageDao.sweepOlderThan(now - retentionDays * DAY_MS) } else null,
         ).firstOrNull()
+        // No chat counts more unread than there are messages for it (a group's: in prune).
+        runCatching { conversationDao.capAllUnreadToUnseen() }
         runCatching { groups.get().prune() }
         sweepMedia()
         // Passed on once the rest is done: a background job that asked tries again.
@@ -1748,8 +1750,7 @@ class MessageRepositoryImpl @Inject constructor(
         // Emptied, and one fewer unread if the chat counted it.
         wipeReceivedUnsent(messageDao, mediaStore, target)
         // Nor more unread than there are messages for it: a count left too high is put right here.
-        // Not for a request, which counts its "wants to connect": that is no message.
-        if (conversation.isApproved && target.state == MessageState.DELIVERED.name) conversationDao.capUnreadToUnseen(conversation.id)
+        if (target.state == MessageState.DELIVERED.name) conversationDao.capUnreadToUnseen(conversation.id)
         // Its file is no longer anyone's to fetch (the sender drops it from the store too).
         target.attachmentId?.let { id -> runCatching { apiService.deleteAttachment(id) } }
         notePreviewUnsent(target)
