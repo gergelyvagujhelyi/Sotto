@@ -6,6 +6,7 @@ import com.sotto.app.data.local.dao.ConversationDao
 import com.sotto.app.data.local.dao.GroupDao
 import com.sotto.app.data.local.dao.MessageDao
 import com.sotto.app.data.local.dao.UnreadCount
+import com.sotto.app.data.local.dao.UnseenGroupText
 import com.sotto.app.data.local.dao.UnseenGroupMessage
 import com.sotto.app.data.local.entity.ContactEntity
 import com.sotto.app.data.local.entity.ConversationEntity
@@ -211,6 +212,8 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
     // As the queries: rows keeps the order the messages were stored in, as rowid does.
     private fun countedUnread(chatId: String, unread: Int) =
         rows.values.filter { it.conversationId == chatId && !it.isOutgoing && it.state == "DELIVERED" }.takeLast(unread.coerceAtLeast(0))
+    override suspend fun getUnseenGroupTexts(groupId: String, limit: Int) =
+        countedUnread(groupId, minOf(limit, unreadOf(groupId))).map { UnseenGroupText(it.senderId, it.plaintext, it.timestamp) }
     override suspend fun countsAsUnread(chatId: String, messageId: String) =
         countedUnread(chatId, unreadOf(chatId)).any { it.id == messageId }
     override suspend fun chatsCountingUnread() =
