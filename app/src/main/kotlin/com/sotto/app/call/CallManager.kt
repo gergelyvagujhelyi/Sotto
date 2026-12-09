@@ -328,6 +328,14 @@ class CallManager @Inject constructor(
     private val callsEndedBeforeOffer = LinkedHashMap<String, Long>()
     /** One missed call at a time is checked against the chat and recorded (handleIncomingSignal). */
     private val missedCallLock = kotlinx.coroutines.sync.Mutex()
+    /**
+     * Calls ("sender|callId") their caller told us never rang here (recordMissedCallNotice), so an
+     * offer of theirs that comes after doesn't ring. Apart from [callsEndedBeforeOffer]: many
+     * notices at once mustn't push real early hangups out. Guarded by [signalMutex].
+     */
+    private val callsToldMissed = LinkedHashMap<String, Long>()
+    /** Calls that ended here and whose history entry is being written ([endCall]): a notice leaves them to it. */
+    private val callsBeingRecorded: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /** When a contact's missing ML-DSA key was last looked up (sender id → ms), for call signals. */
     private val mlDsaLookups = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** One such lookup at a time per sender (see handleIncomingSignal). */
@@ -674,12 +682,13 @@ class CallManager @Inject constructor(
                     ?.peerReached = true
                 earlyIceCandidates.entries.removeAll { now - it.value.first > EARLY_SIGNAL_TTL_MS }
                 callsEndedBeforeOffer.entries.removeAll { now - it.value > EARLY_HANGUP_TTL_MS }
+                callsToldMissed.entries.removeAll { now - it.value > EARLY_HANGUP_TTL_MS }
                 val earlyKey = "${signal.senderId}|${signal.callId}"
                 when (signal.signalType) {
                     "call_offer" -> {
                         // Its hangup came first, or with it in a delivery from the relay (marked
                         // ended): a missed call, without ringing for it.
-                        if (callsEndedBeforeOffer.remove(earlyKey) != null || signal.ended) {
+                        if (callsEndedBeforeOffer.remove(earlyKey) != null || callsToldMissed.remove(earlyKey) != null || signal.ended) {
                             logDebug("Ignoring offer for a call the caller already hung up")
                             earlyIceCandidates.remove(earlyKey)
                             missedCallToRecord = CallState(
@@ -1413,8 +1422,13 @@ class CallManager @Inject constructor(
 
         // Record the call event in conversation history
         if (endingState != null && record) {
+            callsBeingRecorded += endingState.callId
             scope.launch {
-                recordCallEvent(endingState, status)
+                try {
+                    recordCallEvent(endingState, status)
+                } finally {
+                    callsBeingRecorded -= endingState.callId
+                }
             }
         }
 
@@ -1488,8 +1502,11 @@ class CallManager @Inject constructor(
             )
 
             // Update the conversation preview; for a call told of late, only if nothing came after it.
-            if (at == null || (conversationDao.getByIdOnce(conversationId)?.lastMessageTimestamp ?: 0) <= at) {
-                updateConversationPreview(conversationId, peerId, callEventPreview(messageState, endStatus, wasConnected).resolve(context), now)
+            val preview = callEventPreview(messageState, endStatus, wasConnected).resolve(context)
+            if (at == null) {
+                updateConversationPreview(conversationId, peerId, preview, now)
+            } else {
+                conversationDao.updatePreviewIfLatest(conversationId, preview, at)
             }
 
             // Show missed call notification for incoming calls the user didn't answer or reject
@@ -1515,17 +1532,19 @@ class CallManager @Inject constructor(
      * [sentAt] is when the relay took the notice; the entry has the call's own time.
      */
     internal suspend fun recordMissedCallNotice(callerId: String, callId: String, sentAt: Long) {
+        // In this order: a call that rang here is this phone's call, then being recorded as it
+        // ended, then in the history.
         val ringsHere = signalMutex.withLock {
             if (_callState.value?.callId == callId) return@withLock true
             // Its offer may still come (the relay keeps it for 2 minutes, and the notice may come
             // first): the call is over, so that offer is a missed call, without ringing.
-            callsEndedBeforeOffer["$callerId|$callId"] = System.currentTimeMillis()
-            while (callsEndedBeforeOffer.size > MAX_EARLY_CALLS) {
-                callsEndedBeforeOffer.remove(callsEndedBeforeOffer.keys.first())
+            callsToldMissed["$callerId|$callId"] = System.currentTimeMillis()
+            while (callsToldMissed.size > MAX_EARLY_CALLS) {
+                callsToldMissed.remove(callsToldMissed.keys.first())
             }
             false
         }
-        if (ringsHere) return
+        if (ringsHere || callId in callsBeingRecorded) return
         // Under the lock the late offers' missed calls are checked and recorded under: one entry.
         missedCallLock.withLock {
             if (messageDao.getById("call-$callId") != null) return
@@ -1537,7 +1556,8 @@ class CallManager @Inject constructor(
                 direction = CallDirection.INCOMING,
                 status = CallStatus.ENDED,
             )
-            recordCallEvent(missed, CallStatus.ENDED, at = missedCallTime(callId, sentAt))
+            // (The relay gives 0 for a message it has no time for.)
+            recordCallEvent(missed, CallStatus.ENDED, at = missedCallTime(callId, sentAt.takeIf { it > 0 } ?: System.currentTimeMillis()))
         }
     }
 

@@ -506,6 +506,35 @@ class CallSignalChecksTest {
     }
 
     @Test
+    fun `a call told of while its entry from ringing here is being written isn't written twice`() {
+        // The call's entry is held up on its way to the database (only the first write of it).
+        val writing = java.util.concurrent.CountDownLatch(1)
+        val written = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val firstWrite = java.util.concurrent.atomic.AtomicBoolean(true)
+        coEvery { messageDao.insert(any()) } coAnswers {
+            val row = firstArg<MessageEntity>()
+            if (row.id == "call-$CALL" && firstWrite.getAndSet(false)) {
+                writing.countDown()
+                written.await()
+            }
+            history[row.id] = row
+        }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+        made.handleIncomingSignal(signal("call_hangup"))
+        assertTrue("The call's entry should be on its way", writing.await(WAIT_MS, TimeUnit.MILLISECONDS))
+        // The caller calls again at once: this phone's call is that one now.
+        made.handleIncomingSignal(signal("call_offer", callId = REDIAL, signature = "redial"))
+        runBlocking { withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.callId == REDIAL } } }
+        runBlocking { made.recordMissedCallNotice(CALLER, CALL, System.currentTimeMillis()) }
+        written.complete(Unit)
+        assertNotNull(awaitRecorded(CALL))
+        coVerify(exactly = 1) { messageDao.insert(match { it.id == "call-$CALL" }) }
+        coVerify(exactly = 1) { notifications.showMissedCallNotification(any(), any(), any()) }
+    }
+
+    @Test
     fun `a call told of has the time in its id, unless that time can't be the call's`() {
         val sentAt = 1_765_300_000_000L
         assertEquals(sentAt - 70_000, missedCallTime("$UUID.${sentAt - 70_000}", sentAt))
