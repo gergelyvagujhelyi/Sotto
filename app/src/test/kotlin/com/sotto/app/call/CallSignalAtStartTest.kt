@@ -242,7 +242,7 @@ class CallSignalAtStartTest {
 
     private companion object {
         const val CALLER = "caller"
-        /** Without a time at its end, so never too old to ring for (isStaleCallOffer). */
+        /** Without a time at its end, so never too old to ring for (callOfferSkew). */
         const val CALL = "call-1"
         /** A version no relay has: what the stand-in relay says after the call. */
         const val AFTER_THE_CALL = "9.9.9"
