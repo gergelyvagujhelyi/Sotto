@@ -259,18 +259,19 @@ async def test_a_send_is_answered_before_the_push_to_a_phone_without_a_socket(cl
         json={"recipient_id": bob["user_id"], "encrypted_body": "x", "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "n"},
         headers=_auth(alice),
     )
-    resp = await asyncio.wait_for(send, timeout=3)
-    assert resp.status_code == 200
-    assert done == []  # answered while Firebase hasn't answered yet
+    try:
+        resp = await asyncio.wait_for(send, timeout=3)
+        assert resp.status_code == 200
+        assert done == []  # answered while Firebase hasn't answered yet
 
-    # The push still goes out, to Bob's phone.
-    await _until(lambda: started, "the push started")
-    assert [p["recipient_id"] for p in started] == [bob["user_id"]]
-    assert started[0]["fid"] == "fid_bob_push_later"
-    firebase_answers.set()
+        # The push still goes out, to Bob's phone.
+        await _until(lambda: started, "the push started")
+        assert [p["recipient_id"] for p in started] == [bob["user_id"]]
+        assert started[0]["fid"] == "fid_bob_push_later"
+    finally:
+        firebase_answers.set()  # never leaves the push waiting, whatever failed
     await _until(lambda: done, "the push finished")
     assert len(done) == 1
     assert [m["message_id"] for m in (await client.get("/v1/messages/pending", headers=_auth(bob))).json()] == [
         resp.json()["message_id"]
     ]
-
