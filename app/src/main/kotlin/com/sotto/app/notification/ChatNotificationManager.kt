@@ -173,11 +173,11 @@ class ChatNotificationManager @Inject constructor(
      */
     private fun deleteChannels(manager: NotificationManager, ids: List<String>) {
         val gone = shown().orEmpty().filter { it.channel in ids }
+        val before = gone.associate { it.id to Pair(postedAt[it.id], postedReactions[it.id]) }
         ids.forEach { manager.deleteNotificationChannel(it) }
         gone.forEach {
             cancelledAt[it.id] = android.os.SystemClock.elapsedRealtime()
-            postedAt.remove(it.id)
-            postedReactions.remove(it.id)
+            forget(it.id, before[it.id]?.first, before[it.id]?.second)
             // A refresh going on doesn't put it back on the new channel.
             cancels.merge(it.id, 1, Int::plus)
         }
@@ -667,6 +667,8 @@ class ChatNotificationManager @Inject constructor(
         context,
         id,
         Intent(context, NotificationDismissedReceiver::class.java)
+            // One intent per post: a later post's time doesn't replace the one a shown notification reports.
+            .setData(android.net.Uri.fromParts("sotto-dismissed", "$id/$at", null))
             .putExtra(NotificationDismissedReceiver.EXTRA_ID, id)
             .putExtra(NotificationDismissedReceiver.EXTRA_POSTED_AT, at),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -719,14 +721,22 @@ class ChatNotificationManager @Inject constructor(
         // As they show now, to know them again in what Android lists after they are cancelled.
         val gone = shown().orEmpty().filter { it.id in ids }
         ids.forEach {
+            // As they were before the cancel: a notification posted while it is cancelled keeps its own.
+            val posted = postedAt[it]
+            val reaction = postedReactions[it]
             cancelledAt[it] = android.os.SystemClock.elapsedRealtime()
             compat.cancel(it)
             // Gone: not just posted any more, and a refresh going on doesn't put it back.
-            postedAt.remove(it)
-            postedReactions.remove(it)
+            forget(it, posted, reaction)
             cancels.merge(it, 1, Int::plus)
         }
         cancelEmptyGroupSummary(gone)
+    }
+
+    /** Forgets that the notification [id] was posted at [at] with [reaction]; not what a later post under it noted. */
+    private fun forget(id: Int, at: Long?, reaction: Posted?) {
+        at?.let { postedAt.remove(id, it) }
+        reaction?.let { postedReactions.remove(id, it) }
     }
 
     private fun hasNotificationPermission(): Boolean {
