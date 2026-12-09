@@ -50,6 +50,13 @@ class ChatNotificationManager @Inject constructor(
     /** How many times each notification was cancelled, by its id: whether it was, during a refresh. */
     private val cancels = java.util.concurrent.ConcurrentHashMap<Int, Int>()
 
+    /**
+     * The reaction each chat notification was last posted with (none: [Posted.reaction] null),
+     * by its id, while this process runs: Android lists a notification a little after it is
+     * posted, and its extras with it ([keptReaction]).
+     */
+    private val postedReactions = java.util.concurrent.ConcurrentHashMap<Int, Posted>()
+
     init {
         createNotificationChannels()
     }
@@ -164,7 +171,10 @@ class ChatNotificationManager @Inject constructor(
     private fun deleteChannels(manager: NotificationManager, ids: List<String>) {
         val gone = shown().orEmpty().filter { it.channel in ids }
         ids.forEach { manager.deleteNotificationChannel(it) }
-        gone.forEach { postedAt.remove(it.id) }
+        gone.forEach {
+            postedAt.remove(it.id)
+            postedReactions.remove(it.id)
+        }
         cancelEmptyGroupSummary(gone)
     }
 
@@ -264,7 +274,8 @@ class ChatNotificationManager @Inject constructor(
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(GROUP_CHATS)
             .setSilent(silent)
-        if (isReaction) builder.addExtras(keptReactionExtras(messageBody, latestAt, senderId, senderName, settings.lockScreenPreview))
+        val reaction = if (isReaction) keptReactionOf(messageBody, latestAt, senderId, senderName, settings.lockScreenPreview) else null
+        reaction?.let { builder.addExtras(keptReactionExtras(it)) }
         if (content.messages.isNotEmpty()) {
             val sender = Person.Builder().setName(senderName).setKey(senderId).build()
             val style = NotificationCompat.MessagingStyle(Person.Builder().setName(context.getString(R.string.notification_you)).build())
@@ -274,6 +285,7 @@ class ChatNotificationManager @Inject constructor(
         if (content.count > 1) builder.setNumber(content.count)
 
         postOn(SoundKind.MESSAGES, notificationId, builder)
+        postedReactions[notificationId] = Posted(reaction)
         postGroupSummary(visibility)
     }
 
@@ -358,7 +370,8 @@ class ChatNotificationManager @Inject constructor(
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(GROUP_CHATS)
             .setSilent(silent)
-        if (isReaction) builder.addExtras(keptReactionExtras(messageBody, latestAt, senderId, senderName, settings.lockScreenPreview))
+        val reaction = if (isReaction) keptReactionOf(messageBody, latestAt, senderId, senderName, settings.lockScreenPreview) else null
+        reaction?.let { builder.addExtras(keptReactionExtras(it)) }
         if (content.messages.isNotEmpty()) {
             val style = NotificationCompat.MessagingStyle(Person.Builder().setName(context.getString(R.string.notification_you)).build())
                 .setConversationTitle(groupTitle)
@@ -376,6 +389,7 @@ class ChatNotificationManager @Inject constructor(
         }
         if (content.count > 1) builder.setNumber(content.count)
         postOn(SoundKind.GROUPS, notificationId, builder)
+        postedReactions[notificationId] = Posted(reaction)
         postGroupSummary(visibility)
     }
 
@@ -444,36 +458,45 @@ class ChatNotificationManager @Inject constructor(
     }
 
     /**
-     * What a reaction's notification keeps in its extras, to be listed again when it is rebuilt
-     * ([keptReaction]): when it came, and, only while previews show everything, its words and who
-     * reacted. With previews hidden the notification holds no words, and its extras hold none either.
+     * The reaction a notification keeps, to list it again when it is rebuilt ([keptReaction]):
+     * when it came, and, only while previews show everything, its words and who reacted. With
+     * previews hidden the notification holds no words, and what it keeps holds none either.
      */
-    private fun keptReactionExtras(text: String, at: Long, senderId: String, senderName: String, mode: LockScreenPreviewMode) = Bundle().apply {
-        putLong(EXTRA_REACTION_AT, at)
-        if (mode == LockScreenPreviewMode.SHOW_ALL) {
-            putString(EXTRA_REACTION_TEXT, text)
-            putString(EXTRA_REACTION_SENDER, senderId)
-            putString(EXTRA_REACTION_NAME, senderName)
-        }
+    private fun keptReactionOf(text: String, at: Long, senderId: String, senderName: String, mode: LockScreenPreviewMode) =
+        if (mode == LockScreenPreviewMode.SHOW_ALL) KeptReaction(at, text, senderId, senderName) else KeptReaction(at, null, null, null)
+
+    /** [reaction] in a notification's extras, where it stays as long as the notification, whatever becomes of this process. */
+    private fun keptReactionExtras(reaction: KeptReaction) = Bundle().apply {
+        putLong(EXTRA_REACTION_AT, reaction.at)
+        reaction.text?.let { putString(EXTRA_REACTION_TEXT, it) }
+        reaction.senderId?.let { putString(EXTRA_REACTION_SENDER, it) }
+        reaction.senderName?.let { putString(EXTRA_REACTION_NAME, it) }
     }
 
     /**
-     * The reaction the notification [id] shows, as it keeps it ([keptReactionExtras]); null when
-     * it shows none. Not one kept while previews were hidden, when they show everything now: its
-     * words weren't kept, and it goes as it did before.
+     * The reaction the notification [id] shows; null when it shows none. As this process last
+     * posted it, or else (posted before the process last started) from its extras. Not one kept
+     * while previews were hidden, when they show everything now: its words weren't kept, and it
+     * goes as it did before.
      */
     private suspend fun keptReaction(id: Int): KeptReaction? {
+        val posted = postedReactions[id]
+        val kept = if (posted != null) posted.reaction else reactionInExtras(id)
+        val mode = (settingsRepository.getPrivacySettings().firstOrNull() ?: PrivacySettings()).lockScreenPreview
+        return kept?.takeIf { it.listable(mode) }
+    }
+
+    /** The reaction in the extras of the notification [id] as Android lists it ([keptReactionExtras]). */
+    private fun reactionInExtras(id: Int): KeptReaction? {
         val extras = context.getSystemService(NotificationManager::class.java)?.activeNotifications
             ?.firstOrNull { it.id == id }?.notification?.extras ?: return null
         if (!extras.containsKey(EXTRA_REACTION_AT)) return null
-        val kept = KeptReaction(
+        return KeptReaction(
             at = extras.getLong(EXTRA_REACTION_AT),
             text = extras.getString(EXTRA_REACTION_TEXT),
             senderId = extras.getString(EXTRA_REACTION_SENDER),
             senderName = extras.getString(EXTRA_REACTION_NAME),
         )
-        val mode = (settingsRepository.getPrivacySettings().firstOrNull() ?: PrivacySettings()).lockScreenPreview
-        return kept.takeIf { it.listable(mode) }
     }
 
     /**
@@ -628,7 +651,10 @@ class ChatNotificationManager @Inject constructor(
      * under the same id.
      */
     fun dismissed(id: Int, at: Long) {
-        postedAt.remove(id, at)
+        if (!postedAt.remove(id, at)) return
+        postedReactions.remove(id)
+        // A refresh going on doesn't put it back either.
+        cancels.merge(id, 1, Int::plus)
     }
 
     /** Whether the notification [id] shows, or was posted a moment ago ([justPosted]). */
@@ -675,6 +701,7 @@ class ChatNotificationManager @Inject constructor(
             compat.cancel(it)
             // Gone: not just posted any more, and a refresh going on doesn't put it back.
             postedAt.remove(it)
+            postedReactions.remove(it)
             cancels.merge(it, 1, Int::plus)
         }
         cancelEmptyGroupSummary(gone)
@@ -718,6 +745,9 @@ class ChatNotificationManager @Inject constructor(
 
 /** A notification as Android lists it: its id, its group, when it was posted, and its channel. */
 internal data class ShownNotification(val id: Int, val group: String?, val postedAt: Long, val channel: String? = null)
+
+/** What a chat notification was last posted with: [reaction], or none. */
+internal class Posted(val reaction: KeptReaction?)
 
 /**
  * A reaction a chat's notification shows, as the notification keeps it: it is no stored
