@@ -120,14 +120,17 @@ fun MessageBubble(
     val failed = isOutgoing && state == MessageState.FAILED && !waitingToSend
     // Most sends are over in a few tenths of a second: until a second has passed since the message
     // was written, the clock's place stays empty, so a quick send goes straight to its tick. A
-    // message waiting to go again (waitingToSend) shows its clock at once. Worked out once per
-    // send: [writtenAt] can change while it lasts (an album's photo furthest behind is another one
-    // as each goes), and a clock once shown stays until the send is over.
+    // message waiting to go again (waitingToSend) shows its clock at once, and so does a send that
+    // comes after it was anything else (a retry). Worked out once per send: [writtenAt] can change
+    // while it lasts (an album's photo furthest behind is another one as each goes), and a clock
+    // once shown stays until the send is over.
     val sending = isOutgoing && state == MessageState.SENDING
+    var resend by remember { mutableStateOf(false) }
     var clockShows by remember(sending) {
-        mutableStateOf(!sending || clockDue(writtenAt, System.currentTimeMillis()))
+        mutableStateOf(!sending || resend || clockDue(writtenAt, System.currentTimeMillis()))
     }
     LaunchedEffect(sending) {
+        if (!sending) resend = true
         if (sending && !clockShows && writtenAt != null) {
             kotlinx.coroutines.delay(clockWait(writtenAt, System.currentTimeMillis()))
             clockShows = true
