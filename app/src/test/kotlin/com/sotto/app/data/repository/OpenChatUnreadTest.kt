@@ -237,4 +237,29 @@ class OpenChatUnreadTest {
         assertEquals(1, unread)
         notified()
     }
+
+    @Test
+    fun `a chat left with Back while its clear waits is cleared all the same`() = runTest {
+        unread = 1
+        val counting = CompletableDeferred<Unit>()
+        val mayCount = CompletableDeferred<Unit>()
+        countWaits(counting, mayCount)
+        val first = launch { receive("Först") }
+        counting.await()
+
+        // The chat screen's own scope, gone with the screen.
+        val screen = Job()
+        repo.setActiveConversation("conv")
+        launch(screen, start = CoroutineStart.UNDISPATCHED) { repo.clearOpenedChatUnread("conv") }
+        repo.clearActiveConversation("conv")
+        screen.cancel()
+        coEvery { conversationDao.updatePreview("conv", any(), any(), any()) } answers { unread += arg<Int>(3) }
+        val next = launch { receive("Hej") }
+        mayCount.complete(Unit)
+        first.join()
+        next.join()
+
+        // Stopped with the screen, the clear never came: the chat kept counting what was on screen.
+        assertEquals(1, unread)
+    }
 }

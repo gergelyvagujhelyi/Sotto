@@ -130,11 +130,18 @@ class MessageRepositoryImpl @Inject constructor(
      */
     private val openChatCount = kotlinx.coroutines.sync.Mutex()
 
-    override suspend fun clearOpenedChatUnread(conversationId: String) = openChatCount.withLock {
-        // Whatever was counted before this asked for its turn came before the chat was opened, and
-        // is cleared even when the chat was closed again meanwhile. A message counted after that
-        // waits for this, and then counts if the chat is closed by then.
-        conversationDao.clearUnread(conversationId)
+    override suspend fun clearOpenedChatUnread(conversationId: String) {
+        // Not stopped while it waits (the chat screen goes at once after Back): what the chat
+        // counted before it was opened would stay counted. The same dispatcher, so it still asks
+        // for its turn before it suspends.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            openChatCount.withLock {
+                // Whatever was counted before this asked for its turn came before the chat was
+                // opened, and is cleared even when the chat was closed again meanwhile. A message
+                // counted after that waits for this, and then counts if the chat is closed by then.
+                conversationDao.clearUnread(conversationId)
+            }
+        }
     }
 
     /** Expiry for a new user message under the disappearing-messages setting, or null if off. */
