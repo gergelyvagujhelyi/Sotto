@@ -69,6 +69,7 @@ interface ConversationDao {
      * message was unsent ([MessageDao.wipeReceivedUnsent] took it off the count): a count that
      * was left too high is put right here. It isn't a way to count one fewer: messages read
      * while no receipt could go out aren't marked seen either, and with those the count stays.
+     * Nor is it for a request, whose count holds a "wants to connect" that is no message.
      */
     @Query(CAP_UNREAD_TO_UNSEEN_SQL)
     suspend fun capUnreadToUnseen(conversationId: String)
