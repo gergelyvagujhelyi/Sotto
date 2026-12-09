@@ -85,7 +85,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -106,6 +105,7 @@ import com.sotto.app.ui.components.SectionLabel
 import com.sotto.app.ui.components.ShareCodeActions
 import com.sotto.app.ui.components.SoftButton
 import com.sotto.app.ui.components.SoftButtonTone
+import com.sotto.app.ui.components.codeKeyboardOptions
 import com.sotto.app.ui.text.asString
 import com.sotto.app.ui.theme.SottoTheme
 
@@ -746,11 +746,7 @@ private fun ShareCodeField(
         modifier = modifier.fillMaxWidth(),
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
-        keyboardOptions = KeyboardOptions(
-            capitalization = KeyboardCapitalization.None,
-            keyboardType = KeyboardType.Ascii,
-            imeAction = ImeAction.Go,
-        ),
+        keyboardOptions = codeKeyboardOptions(KeyboardType.Ascii, ImeAction.Go),
         keyboardActions = KeyboardActions(onGo = { onSubmit() }),
         errorMessage = errorMessage,
         shape = RoundedCornerShape(22.dp),
