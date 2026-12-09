@@ -693,7 +693,10 @@ class CallManager @Inject constructor(
                         val endedEarly = callsEndedBeforeOffer.remove(earlyKey) != null
                         val toldMissed = callsToldMissed.remove(earlyKey) != null
                         if (endedEarly || toldMissed || signal.ended) {
-                            logDebug("Ignoring offer for a call the caller already hung up")
+                            logDebug(
+                                if (toldMissed && !endedEarly && !signal.ended) "Ignoring offer for a call its caller told us never rang here"
+                                else "Ignoring offer for a call the caller already hung up",
+                            )
                             earlyIceCandidates.remove(earlyKey)
                             missedCallToRecord = CallState(
                                 callId = signal.callId,
@@ -1534,12 +1537,15 @@ class CallManager @Inject constructor(
      * came too late to ring does. Not if it's there already (it rang here, or its offer came
      * marked ended) or is still this phone's call (it rang; it is recorded when it ends).
      * [sentAt] is when the relay took the notice; the entry has the call's own time. Only from a
-     * contact who isn't one only through a group.
+     * contact who isn't one only through a group, and who has a chat here or is verified.
      */
     internal suspend fun recordMissedCallNotice(callerId: String, callId: String, sentAt: Long) {
         // Someone known only from a group gets no one-to-one chat from it (nor a chat that skips
         // the message request).
         val caller = contactDao.getByUserId(callerId)?.takeIf { !it.groupOnly } ?: return
+        // Nor does one not verified whose chat is gone: a chat with them comes back as a request,
+        // by their message (recordCallEvent would make it an accepted one).
+        if (!caller.verified && conversationDao.getByContactId(callerId) == null) return
         // In this order: a call that rang here is this phone's call, then being recorded as it
         // ended, then in the history.
         val ringsHere = signalMutex.withLock {
