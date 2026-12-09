@@ -65,16 +65,20 @@ interface MessageDao {
     suspend fun markIncomingSeen(conversationId: String, before: Long)
 
     /**
-     * The newest received messages of a conversation that the user hasn't read, oldest first:
-     * what its notification lists. As many as the chat list counts as unread, and no more than
-     * [limit]. Not every 'DELIVERED' one: a message read while its read receipt couldn't go out
-     * (no connection) stays 'DELIVERED' until it can (ReceiptManager), and the notification
-     * for the next message listed those again.
+     * The received messages of a conversation that the user hasn't read, oldest first: what its
+     * notification lists. They are the last to have arrived, as many as the chat list counts as
+     * unread, and no more than [limit]. Not every 'DELIVERED' one: a message read while its read
+     * receipt couldn't go out (no connection) stays 'DELIVERED' until it can (ReceiptManager), and
+     * the notification for the next message listed those again.
+     *
+     * Last to arrive is by rowid, not by the relay's time: a message that was held back reaches
+     * the table late with an early time. A received message is stored once and never stored
+     * again, so its rowid is its place in the order of arrival.
      */
     @Query(
         "SELECT text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM messages " +
             "WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED' " +
-            "ORDER BY timestamp DESC " +
+            "ORDER BY rowid DESC " +
             "LIMIT MIN(:limit, COALESCE((SELECT unreadCount FROM conversations WHERE id = :conversationId), 0))) ORDER BY timestamp ASC"
     )
     suspend fun getUnseenIncomingTexts(conversationId: String, limit: Int): List<UnseenText>
@@ -82,12 +86,17 @@ interface MessageDao {
     @Query("SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId AND isOutgoing = 0 AND state = 'DELIVERED'")
     suspend fun countUnseenIncoming(conversationId: String): Int
 
-    /** How many messages the chat list counts as unread for a conversation or a group: what its notification says too. */
+    /**
+     * How many unread messages the notification of a conversation or a group speaks of: what the
+     * chat list counts as unread, and no more than there are messages for it (the count can
+     * hold a "wants to connect" line, which is no message).
+     */
     @Query(
-        "SELECT COALESCE((SELECT unreadCount FROM conversations WHERE id = :id), " +
-            "(SELECT unreadCount FROM groups WHERE id = :id), 0)"
+        "SELECT MIN(COALESCE((SELECT unreadCount FROM conversations WHERE id = :id), " +
+            "(SELECT unreadCount FROM groups WHERE id = :id), 0), " +
+            "(SELECT COUNT(*) FROM messages WHERE conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED'))"
     )
-    suspend fun unreadCountOf(id: String): Int
+    suspend fun unreadToNotify(id: String): Int
 
     /** A group's received messages not seen yet since [since], oldest first. */
     @Query(
@@ -97,12 +106,13 @@ interface MessageDao {
     suspend fun getRecentUnseenGroupMessages(groupId: String, since: Long, limit: Int): List<UnseenGroupMessage>
 
     /**
-     * The newest received group messages that the user hasn't read, oldest first, with their
-     * senders: as many as the group counts as unread, and no more than [limit] ([getUnseenIncomingTexts]).
+     * The received group messages that the user hasn't read, oldest first, with their senders:
+     * the last to have arrived, as many as the group counts as unread, and no more than [limit]
+     * ([getUnseenIncomingTexts]).
      */
     @Query(
         "SELECT senderId, plaintext AS text, timestamp, mediaKind, mediaName, albumId, albumIndex FROM (SELECT * FROM messages " +
-            "WHERE conversationId = :groupId AND isOutgoing = 0 AND state = 'DELIVERED' ORDER BY timestamp DESC " +
+            "WHERE conversationId = :groupId AND isOutgoing = 0 AND state = 'DELIVERED' ORDER BY rowid DESC " +
             "LIMIT MIN(:limit, COALESCE((SELECT unreadCount FROM groups WHERE id = :groupId), 0))) " +
             "ORDER BY timestamp ASC"
     )

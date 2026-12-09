@@ -4,7 +4,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
-- **A notification no longer lists messages you already read** — With read receipts on, Sotto marks a message as seen once the receipt that says so has gone out. A message read without a connection therefore stays "not seen" until the chat is opened again with one, and a notification listed every message not seen yet: on the test phone, after two messages were read offline, the notification for the next one listed all three and counted three. It now lists as many of the newest messages as the chat list counts as unread, and says that number. Groups get the same change; that part was not tried on the phone.
+- **A notification no longer lists messages you already read** — With read receipts on, Sotto marks a message as seen once the receipt that says so has gone out. A message read without a connection therefore stays "not seen" until the chat is opened again with one, and a notification listed every message not seen yet: on the test phone, after two messages were read offline, the notification for the next one listed all three and counted three. It now lists the last messages to arrive, as many as the chat list counts as unread, and says that number. The same in groups.
 
 ## 0.7.48 — 2026-12-08
 
