@@ -1797,9 +1797,9 @@ class MessageRepositoryImpl @Inject constructor(
                 }
             }
         } catch (e: Throwable) {
-            // Even when counting or notifying it failed: it is stored, and won't come again.
+            // Even when counting or notifying it failed, or it was stopped: it is stored, and won't come again.
             try {
-                answerDirectOffer(stored, dto.senderId, dto.messageId)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { answerDirectOffer(stored, dto.senderId, dto.messageId) }
             } catch (other: Throwable) {
                 e.addSuppressed(other)
             }
@@ -1845,8 +1845,9 @@ class MessageRepositoryImpl @Inject constructor(
             val notify = madeHere || conversationDao.getByIdOnce(conversationId)?.isApproved == false
             val isActive = conversationId == activeConversationId
             // A line for the chat list, not a message: it isn't counted as unread. What they write
-            // counts itself, so their first message is one unread message, not two.
-            updateConversationPreview(conversationId, senderId, wantsToConnect, timestamp)
+            // counts itself, so their first message is one unread message, not two. Not on a chat
+            // made accepted meanwhile: no request there.
+            if (notify) updateConversationPreview(conversationId, senderId, wantsToConnect, timestamp)
             if (!isActive && notify) {
                 notificationManager.showMessageNotification(
                     senderId = senderId,

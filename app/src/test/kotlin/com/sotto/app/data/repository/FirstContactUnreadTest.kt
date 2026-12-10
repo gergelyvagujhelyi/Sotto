@@ -191,7 +191,7 @@ class FirstContactUnreadTest {
         accept.join()
         receiving.join()
 
-        assertEquals("Wants to connect", chat?.lastMessagePreview)
+        assertEquals(null, chat?.lastMessagePreview)
         coVerify(exactly = 0) { notifications.showMessageNotification(any(), any(), any(), any(), any(), any()) }
     }
 
