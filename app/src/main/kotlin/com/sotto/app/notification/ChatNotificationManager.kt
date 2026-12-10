@@ -56,6 +56,14 @@ class ChatNotificationManager @Inject constructor(
     /** Posting a notification and the summary's cancel, one at a time ([cancelEmptyGroupSummary]). */
     private val summaryLock = Any()
 
+    /**
+     * Looks at the summary again a moment later ([checkSummaryLater]), off the main thread: the
+     * check waits for a post going on, and asks Android what it lists. Declared before init.
+     */
+    private val summaryCheck by lazy {
+        android.os.Handler(android.os.HandlerThread("summary-check").apply { start() }.looper)
+    }
+
     /** When Sotto last cancelled each notification (elapsedRealtime), by its id; see [showsNow]. */
     private val cancelledAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
 
@@ -793,10 +801,6 @@ class ChatNotificationManager @Inject constructor(
         summaryCheck.postDelayed({ runCatching { cancelEmptyGroupSummary() } }, JUST_POSTED_MS + SUMMARY_RECHECK_MARGIN_MS)
     }
 
-    /** Off the main thread: the check waits for a post going on, and asks Android what it lists. */
-    private val summaryCheck by lazy {
-        android.os.Handler(android.os.HandlerThread("summary-check").apply { start() }.looper)
-    }
 
     fun cancelNotification(conversationId: String, contactId: String? = null) {
         val compat = NotificationManagerCompat.from(context)

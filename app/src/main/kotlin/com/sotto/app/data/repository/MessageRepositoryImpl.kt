@@ -1835,17 +1835,19 @@ class MessageRepositoryImpl @Inject constructor(
         if (!firstContact) return
 
         val wantsToConnect = context.getString(R.string.chat_preview_wants_to_connect)
-        // In one turn with Accept (ArrivalTurn), so no chat is accepted between being made here and
-        // being notified.
+        // In one turn with Accept (ArrivalTurn), so no request is accepted between this look and
+        // its notification.
         arrivals.take {
-            // Their chat made meanwhile (the user added them here): there is no request to answer.
-            val madeMeanwhile = conversationDao.getByContactId(senderId) != null
-            val conversationId = getOrCreateConversationId(senderId)
+            val (conversationId, madeHere) = obtainConversation(senderId)
+            // Notified when this made their chat (a request, or a verified contact's chat back),
+            // or it is a request still. Not a chat made accepted meanwhile (the user added them
+            // here): there is no request to answer.
+            val notify = madeHere || conversationDao.getByIdOnce(conversationId)?.isApproved == false
             val isActive = conversationId == activeConversationId
             // A line for the chat list, not a message: it isn't counted as unread. What they write
             // counts itself, so their first message is one unread message, not two.
             updateConversationPreview(conversationId, senderId, wantsToConnect, timestamp)
-            if (!isActive && !madeMeanwhile) {
+            if (!isActive && notify) {
                 notificationManager.showMessageNotification(
                     senderId = senderId,
                     senderName = contactDao.getByUserId(senderId)?.displayName ?: senderId.take(8),
@@ -1959,9 +1961,12 @@ class MessageRepositoryImpl @Inject constructor(
         return if (pqcValid) SigCheck.VALID else SigCheck.INVALID
     }
 
-    private suspend fun getOrCreateConversationId(contactId: String): String {
+    private suspend fun getOrCreateConversationId(contactId: String): String = obtainConversation(contactId).first
+
+    /** [getOrCreateConversationId], and whether this call made the chat. */
+    private suspend fun obtainConversation(contactId: String): Pair<String, Boolean> {
         val existing = conversationDao.getByContactId(contactId)
-        if (existing != null) return existing.id
+        if (existing != null) return existing.id to false
 
         // New inbound conversation. Someone we added via share code (verified) goes
         // straight in; anyone else is a message request.
@@ -1986,7 +1991,7 @@ class MessageRepositoryImpl @Inject constructor(
         if (stored == id && contact?.verified != true) {
             com.sotto.app.ui.contacts.LiveQrWatch.newRequest(stored, contactId)
         }
-        return stored
+        return stored to (stored == id)
     }
 
     private suspend fun countDecryptFailure(
