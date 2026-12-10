@@ -36,9 +36,11 @@ internal const val LOSS_SHOWN_AFTER_ICE_MS = 1_500L
  * [LOSS_SHOWN_AFTER_SILENCE_MS], or ICE has reported it lost for [LOSS_SHOWN_AFTER_ICE_MS] (the
  * other phone's audio may still arrive while nothing of ours gets through), or it is certain (ICE
  * failed, or the phone has no network at all). A suspicion that ends before that was never said,
- * and gets no chime. A path that stays dead is said as soon as before: ICE reports it two to
- * three seconds in, and by then nothing has arrived for over a second. Times are passed in, so
- * this is testable without a clock.
+ * and gets no chime. A path that stays dead is said when ICE reports it, two to three seconds
+ * in, as before, or up to a second after: the silence is counted from the last reading that saw
+ * audio, and that can be the first reading after the audio stopped (in the test runs 16 of 18
+ * were said with ICE's report, 2 half a second after it). Times are passed in, so this is
+ * testable without a clock.
  */
 internal class ConnectionLoss {
     /** When the connection came under suspicion (elapsed realtime); null while there is none. */

@@ -251,7 +251,7 @@ class CallManager @Inject constructor(
         var lossJob: Job? = null
         /** Says the loss once ICE has reported it for long enough ([LOSS_SHOWN_AFTER_ICE_MS]). */
         var showLossJob: Job? = null
-        /** While a loss is suspected and not said: asks whether the other phone is still heard (listenForLoss). */
+        /** While a loss is suspected: reads whether the other phone is still heard (listenForLoss). */
         var listenJob: Job? = null
         /** When audio last arrived from the other phone: watchPeer's readings, and those asked for while a loss is suspected. */
         var audioWatch: PeerAudioWatch? = null
@@ -281,7 +281,7 @@ class CallManager @Inject constructor(
         var sessionJob: Job? = null
         /** Beeps while the connection is lost. */
         var toneJob: Job? = null
-        /** After our own network changed: clears "Reconnecting…" if the call survived the switch. */
+        /** After our own network changed: ends the suspicion once ICE says connected and the other phone is heard (watchForRecovery). */
         var recoveryJob: Job? = null
 
         fun cancel() {
@@ -1867,10 +1867,16 @@ class CallManager @Inject constructor(
             // the connection isn't what is missing. Either the suspicion was never looked into
             // (the network kept changing), or nothing is heard, and that is the other phone's
             // silence, with its own limits (watchPeer: PEER_UNREACHABLE_MS, PEER_GONE_MS).
-            if (callLink.loss.byNetworkChangeOnly && iceSaysConnected()) {
-                logInfo("Connection not reported lost by ICE in ${CONNECTION_LOSS_TIMEOUT_MS / 1000} s: the call stays")
+            if (callLink.loss.byNetworkChangeOnly) {
                 // A loss ICE reports later gets its own time.
                 callLink.lossJob = null
+                if (iceSaysConnected()) {
+                    logInfo("Connection not reported lost by ICE in ${CONNECTION_LOSS_TIMEOUT_MS / 1000} s: the call stays")
+                } else {
+                    // ICE has stopped saying connected this moment, and its report isn't
+                    // handled yet: that loss gets its own time too.
+                    onConnectionLost(callLink, "ICE no longer connected", byIce = true)
+                }
                 return@launch
             }
             logWarn("Connection not back after ${CONNECTION_LOSS_TIMEOUT_MS / 1000} s: ending the call")
@@ -1881,17 +1887,19 @@ class CallManager @Inject constructor(
     }
 
     /**
-     * While a loss is suspected and not yet said: reads every [LOSS_LISTEN_INTERVAL_MS] whether
-     * audio still arrives from the other phone, and says the loss once the silence shows it.
-     * Read from the moment of suspicion, and not on a schedule of its own: ICE reports a gap of
-     * a second or two only after it is over (its checks stop for most of a second once the path
-     * is back, and the two seconds run out meanwhile), and by then audio arrives again. A call
-     * that suspects nothing reads no more than watchPeer does.
+     * While a loss is suspected: reads every [LOSS_LISTEN_INTERVAL_MS] whether audio still
+     * arrives from the other phone, and says the loss once the silence shows it. Read from the
+     * moment of suspicion, and not on a schedule of its own: ICE reports a gap of a second or
+     * two only after it is over (its checks stop for most of a second once the path is back,
+     * and the two seconds run out meanwhile), and by then audio arrives again. The readings go
+     * on after the loss is said, so that "heard again" (watchForRecovery) always compares two
+     * readings close together, never one with watchPeer's from before the audio stopped. A
+     * call that suspects nothing reads no more than watchPeer does.
      */
     private fun listenForLoss(callLink: CallLink) {
         if (callLink.listenJob?.isActive == true) return
         callLink.listenJob = scope.launch {
-            while (link === callLink && callLink.loss.suspected && !callLink.loss.shown) {
+            while (link === callLink && callLink.loss.suspected) {
                 val silentMs = askPeerSilence(callLink)?.silentMs
                 if (link !== callLink) return@launch
                 showLossIfDue(callLink, silentMs)
@@ -2903,7 +2911,7 @@ class CallManager @Inject constructor(
         private const val STATS_TIMEOUT_MS = 2_000L
         /** How often the call checks that audio arrives from the other phone (watchPeer). */
         private const val PEER_CHECK_INTERVAL_MS = 2_000L
-        /** While a loss is suspected and not said: how often the call reads whether the other phone is heard. */
+        /** While a loss is suspected: how often the call reads whether the other phone is heard. */
         private const val LOSS_LISTEN_INTERVAL_MS = 250L
         /** The other phone counts as heard when the readings saw its audio come less than this ago. */
         private const val LOSS_HEARD_WITHIN_MS = 500L
