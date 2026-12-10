@@ -1817,10 +1817,11 @@ class MessageRepositoryImpl @Inject constructor(
         contactNames.setProfileName(senderId, name)
         if (!firstContact) return
 
+        // A request: not someone verified in person, whose chat starts accepted (as
+        // getOrCreateConversationId decides). Asked before the chat is made: Accept may come at once.
+        val request = contactDao.getByUserId(senderId)?.verified != true
         val conversationId = getOrCreateConversationId(senderId)
         val wantsToConnect = context.getString(R.string.chat_preview_wants_to_connect)
-        // A request (not someone added in person, whose chat starts accepted).
-        val request = conversationDao.getByIdOnce(conversationId)?.isApproved == false
         // In one turn with Accept (ArrivalTurn): a request accepted as it comes in doesn't get its
         // "Wants to connect" notification after Accept has settled it.
         arrivals.take {

@@ -190,6 +190,8 @@ class ChatNotificationManager @Inject constructor(
             cancels.merge(it, 1, Int::plus)
         }
         cancelEmptyGroupSummary(gone)
+        // Android may list those a moment more, and they keep the summary: look again after.
+        if (unlisted.isNotEmpty()) checkSummaryLater()
     }
 
     /**
@@ -733,8 +735,10 @@ class ChatNotificationManager @Inject constructor(
      * just posted, so a refresh in the next moment doesn't put it back. Not one posted since
      * under the same id.
      */
+    @Synchronized
     fun dismissed(id: Int, at: Long) {
         if (!postedAt.remove(id, at)) return
+        postedOn.remove(id)
         postedReactions.remove(id)
         // A refresh going on doesn't put it back either.
         cancels.merge(id, 1, Int::plus)
@@ -769,8 +773,7 @@ class ChatNotificationManager @Inject constructor(
     private fun cancelEmptyGroupSummary(gone: List<ShownNotification> = emptyList()) {
         val shown = shown() ?: return
         if (postedJustNow(postedAt, GROUP_SUMMARY_ID, android.os.SystemClock.elapsedRealtime())) {
-            summaryCheck.removeCallbacksAndMessages(null)
-            summaryCheck.postDelayed({ cancelEmptyGroupSummary() }, JUST_POSTED_MS + SUMMARY_RECHECK_MARGIN_MS)
+            checkSummaryLater()
             return
         }
         if (summaryStandsAlone(shown, gone, GROUP_SUMMARY_ID, GROUP_CHATS)) {
@@ -779,7 +782,15 @@ class ChatNotificationManager @Inject constructor(
     }
 
     /** Looks at the summary again once the notifications posted a moment ago are listed ([cancelEmptyGroupSummary]). */
-    private val summaryCheck by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private fun checkSummaryLater() {
+        summaryCheck.removeCallbacksAndMessages(null)
+        summaryCheck.postDelayed({ cancelEmptyGroupSummary() }, JUST_POSTED_MS + SUMMARY_RECHECK_MARGIN_MS)
+    }
+
+    /** Off the main thread: the check waits for a post going on, and asks Android what it lists. */
+    private val summaryCheck by lazy {
+        android.os.Handler(android.os.HandlerThread("summary-check").apply { start() }.looper)
+    }
 
     fun cancelNotification(conversationId: String, contactId: String? = null) {
         val compat = NotificationManagerCompat.from(context)
@@ -803,8 +814,10 @@ class ChatNotificationManager @Inject constructor(
     }
 
     /** Forgets that the notification [id] was posted at [at] with [reaction]; not what a later post under it noted. */
+    @Synchronized
     private fun forget(id: Int, at: Long?, reaction: Posted?) {
-        at?.let { postedAt.remove(id, it) }
+        // Its channel too, unless posted again since (one at a time with [postOn]).
+        if (at != null && postedAt.remove(id, at)) postedOn.remove(id)
         reaction?.let { postedReactions.remove(id, it) }
     }
 

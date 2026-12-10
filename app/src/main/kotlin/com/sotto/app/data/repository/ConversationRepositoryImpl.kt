@@ -5,6 +5,7 @@ import com.sotto.app.data.local.dao.MessageDao
 import com.sotto.app.data.local.entity.ConversationEntity
 import com.sotto.app.domain.model.Conversation
 import com.sotto.app.domain.repository.ConversationRepository
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.datetime.Instant
@@ -84,21 +85,23 @@ class ConversationRepositoryImpl @Inject constructor(
         if (chat.isApproved) return
         // In one turn with messages being received (ArrivalTurn): one stored but not counted yet
         // isn't capped away and then counted on top, and none is counted or notified between
-        // asking whether there is anything to read and taking the notification away.
-        arrivals.take {
+        // asking whether there is anything to read and taking the notification away. Accepted, it
+        // is settled all the same if its caller goes while it waits for that turn.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { arrivals.take {
             // Unread is what they wrote. A request from before 0.7.49 counted its "Wants to connect"
             // too; every sweep lowers that, and this puts it right for one accepted before a sweep ran.
             conversationDao.capUnreadToUnseen(conversationId)
             // Whatever becomes of the notification, the request is accepted: no failure here is
-            // passed on to the caller, which has the user's name still to send. A caller that was
-            // stopped is stopped here, as it would be at its next step.
+            // passed on to the caller, which has the user's name still to send.
             try {
                 settleRequestNotification(chat)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
             }
-        }
+        } }
+        // A caller that was stopped is stopped here, as it would be at its next step.
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
     }
 
     /**

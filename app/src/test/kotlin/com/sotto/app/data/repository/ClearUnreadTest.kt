@@ -152,6 +152,29 @@ class ClearUnreadTest {
     }
 
     @Test
+    fun `an Accept left while it waits for a message's turn is settled all the same`() = runTest {
+        requestWaits()
+        val stored = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val receiving = launch { arrivals.take { stored.await() } }
+        runCurrent()
+
+        // The screen that tapped Accept goes while Accept waits for the message's turn.
+        val screen = kotlinx.coroutines.Job()
+        val accepting = launch(screen) { repository.approveConversation("conv-1") }
+        runCurrent()
+        screen.cancel()
+        stored.complete(Unit)
+        receiving.join()
+        accepting.join()
+
+        // Approved, and its count and "Wants to connect" notification settled: neither stays behind.
+        coVerify { conversationDao.approve("conv-1") }
+        coVerify { conversationDao.capUnreadToUnseen("conv-1") }
+        verify { notifications.cancelNotification("conv-1", null) }
+        assertTrue(accepting.isCancelled)
+    }
+
+    @Test
     fun `a message that comes while a request is accepted waits for Accept's turn`() = runTest {
         requestWaits()
         // Accept is asking whether there is anything to read.
