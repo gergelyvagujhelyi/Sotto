@@ -31,6 +31,15 @@ class ChatSummaryTest {
     }
 
     @Test
+    fun `a notification posted a moment ago puts off the summary's cancel, though Android may not list it yet`() {
+        // Android takes the notifications under a summary with it: one being posted went too.
+        assertEquals(true, postedJustNow(mapOf(summary.id to 9_000L, 7 to 9_000L), summary.id, now = 10_000))
+        assertEquals(false, postedJustNow(mapOf(summary.id to 9_000L, 7 to 9_000L - JUST_POSTED_MS), summary.id, now = 10_000))
+        // The summary itself never does.
+        assertEquals(false, postedJustNow(mapOf(summary.id to 10_000L), summary.id, now = 10_000))
+    }
+
+    @Test
     fun `notifications taken with a deleted channel don't keep the summary`() {
         // A sound change deletes the old channel, and its notifications with it.
         val onOld = ShownNotification(7, "chats", 1_000, channel = "messages_2")

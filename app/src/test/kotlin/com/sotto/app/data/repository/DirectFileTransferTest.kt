@@ -25,6 +25,7 @@ import com.sotto.app.domain.model.PrivacySettings
 import com.sotto.app.domain.repository.CryptoEngine
 import com.sotto.app.domain.repository.EncryptedEnvelope
 import com.sotto.app.domain.repository.SettingsRepository
+import com.sotto.app.domain.model.FilePayload
 import com.sotto.app.notification.ChatNotificationManager
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -66,6 +67,7 @@ class DirectFileTransferTest {
     private val fileDrop = mockk<FileDrop>(relaxed = true)
     private val transfers = mockk<com.sotto.app.worker.FileTransfers>(relaxed = true)
     private val link = mockk<DirectLink>(relaxed = true)
+    private val notifications = mockk<ChatNotificationManager>(relaxed = true)
     private val settings = mockk<SettingsRepository> {
         every { getPrivacySettings() } returns flowOf(PrivacySettings(directCalls = true))
     }
@@ -166,7 +168,7 @@ class DirectFileTransferTest {
             keyManager = keyManager,
             pqcProvider = pqcProvider,
             sessionResetSender = mockk<SessionResetSender>(relaxed = true),
-            notificationManager = mockk<ChatNotificationManager>(relaxed = true),
+            notificationManager = notifications,
             keyVerifier = mockk<ContactKeyVerifier>(relaxed = true),
             settingsRepository = javax.inject.Provider { settings },
             blockedUserDao = blockedUserDao,
@@ -181,6 +183,7 @@ class DirectFileTransferTest {
             receiveRetries = ReceiveRetries.inMemory(),
             deliveryLog = mockk(relaxed = true),
             calls = javax.inject.Provider { mockk(relaxed = true) },
+            arrivals = ArrivalTurn(),
         )
     }
 
@@ -397,5 +400,23 @@ class DirectFileTransferTest {
         assertEquals("direct", rows["s2"]?.mediaState)
         // The message itself stays as it was: only the file is marked.
         coVerify(exactly = 0) { messageDao.updateState(any(), any()) }
+    }
+
+    @Test
+    fun `a file offered directly is answered even when its notification fails`() = runTest {
+        coEvery { conversationDao.getByContactId("peer") } returns com.sotto.app.data.local.entity.ConversationEntity(
+            id = "c", contactId = "peer", contactDisplayName = "Astrid", lastMessagePreview = null,
+            lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true, isApproved = true,
+        )
+        coEvery { messageDao.insert(any()) } answers { rows[firstArg<MessageEntity>().id] = firstArg() }
+        // Not on Wi-Fi: the answer is NO, so the sender puts it in the store at once.
+        coEvery { fileDrop.onUnmeteredNetwork() } returns false
+        coEvery { notifications.showMessageNotification(any(), any(), any(), any(), any(), any(), any()) } throws IllegalStateException("no notification service")
+
+        runCatching { receive("r9", FilePayload.encode("", ByteArray(32), "Kvitto.pdf", "application/pdf", 10, "", direct = true)) }
+
+        assertEquals("direct", rows["r9"]?.mediaState)
+        // Stored, so it won't come again: without the answer the sender would wait on "Sending directly…".
+        assertTrue("the sender hears NO: $sent", sent.contains(DirectPayload.encode("r9", DirectPayload.Kind.NO)))
     }
 }

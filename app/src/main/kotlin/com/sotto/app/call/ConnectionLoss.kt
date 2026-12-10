@@ -27,7 +27,7 @@ internal const val LOSS_SHOWN_AFTER_ICE_MS = 1_500L
  * - A phone changes its default network while the call carries on over the one it is on: Wi-Fi
  *   that is briefly without internet while mobile data takes over, or coming home into Wi-Fi.
  *
- * Up to 0.7.53 either one said "Reconnecting…" at once. One phone beeped and then chimed in the
+ * Up to 0.7.54 either one said "Reconnecting…" at once. One phone beeped and then chimed in the
  * middle of a conversation (after a hiccup: once the two were talking again), and the other
  * phone knew nothing of it.
  *
