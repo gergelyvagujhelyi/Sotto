@@ -9,6 +9,17 @@ import org.junit.Test
 class ConnectionLossTest {
 
     @Test
+    fun `the silence is the report's time less the last packet's`() {
+        // Values as WebRTC gives them: the report in microseconds, the packet in milliseconds.
+        assertEquals(1_741L, silenceMs(reportTimeUs = 1.796862783844541E15, lastPacketMs = 1.796862782103447E12))
+        assertEquals(20L, silenceMs(reportTimeUs = 1.796862785356905E15, lastPacketMs = 1.796862785335914E12))
+        // The packet's time can be a fraction of a millisecond past the report's.
+        assertEquals(0L, silenceMs(reportTimeUs = 1.796862788382479E15, lastPacketMs = 1.79686278838269E12))
+        // No audio has arrived yet: the report says nothing.
+        assertNull(silenceMs(reportTimeUs = 1.796862788382479E15, lastPacketMs = null))
+    }
+
+    @Test
     fun `a call with no suspicion says nothing`() {
         val loss = ConnectionLoss()
         assertFalse(loss.suspected)
@@ -79,6 +90,22 @@ class ConnectionLossTest {
         assertNull(loss.showsNow(now = 1_200 + LOSS_SHOWN_AFTER_ICE_MS - 1, silentMs = 0))
         assertEquals(LossShown.ICE, loss.showsNow(now = 1_200 + LOSS_SHOWN_AFTER_ICE_MS, silentMs = 0))
         assertEquals(0L, loss.suspectedAt)
+    }
+
+    @Test
+    fun `a suspicion from a network change alone is told apart from one ICE reports or one that is certain`() {
+        val loss = ConnectionLoss()
+        assertFalse(loss.byNetworkChangeOnly) // nothing suspected
+        loss.suspect(now = 0)
+        assertTrue(loss.byNetworkChangeOnly)
+        // Said or not makes no difference: the other phone may have been silent already.
+        assertEquals(LossShown.SILENCE, loss.showsNow(now = 100, silentMs = 5_000))
+        assertTrue(loss.byNetworkChangeOnly)
+        loss.suspect(now = 2_000, byIce = true)
+        assertFalse(loss.byNetworkChangeOnly)
+        loss.back()
+        loss.suspect(now = 9_000, certain = true) // no network at all
+        assertFalse(loss.byNetworkChangeOnly)
     }
 
     @Test

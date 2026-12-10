@@ -40,16 +40,6 @@ internal const val LOSS_SHOWN_AFTER_ICE_MS = 1_500L
  * three seconds in, and by then nothing has arrived for over a second. Times are passed in, so
  * this is testable without a clock.
  */
-/** What made a suspected loss show ([ConnectionLoss.showsNow]). */
-internal enum class LossShown {
-    /** It is lost for sure. */
-    CERTAIN,
-    /** Nothing has arrived from the other phone for [LOSS_SHOWN_AFTER_SILENCE_MS]. */
-    SILENCE,
-    /** ICE has reported it lost for [LOSS_SHOWN_AFTER_ICE_MS]. */
-    ICE,
-}
-
 internal class ConnectionLoss {
     /** When the connection came under suspicion (elapsed realtime); null while there is none. */
     var suspectedAt: Long? = null
@@ -65,6 +55,13 @@ internal class ConnectionLoss {
 
     /** ICE reports the connection lost (and hasn't reported it back since). */
     val lostByIce: Boolean get() = iceLostAt != null
+
+    /**
+     * Suspected only because the phone's network changed: ICE hasn't reported the connection
+     * lost, and nothing makes it certain. Such a suspicion doesn't end a call: if ICE goes on
+     * saying connected, the connection isn't what is missing.
+     */
+    val byNetworkChangeOnly: Boolean get() = suspectedAt != null && iceLostAt == null && !certain
 
     /**
      * The connection may be lost, as of [now]. [byIce]: ICE reports it lost. [certain]: it is lost
@@ -104,4 +101,23 @@ internal class ConnectionLoss {
         shown = false
         return wasShown
     }
+}
+
+/**
+ * How long nothing has arrived, from a WebRTC stats report: the report's time ([reportTimeUs],
+ * microseconds) less the time its audio stream gives for the last packet ([lastPacketMs],
+ * milliseconds on the same clock). Null when the report gives none; never below zero (the two
+ * are read a moment apart).
+ */
+internal fun silenceMs(reportTimeUs: Double, lastPacketMs: Double?): Long? =
+    lastPacketMs?.let { (reportTimeUs / 1000.0 - it).toLong().coerceAtLeast(0) }
+
+/** What made a suspected loss show ([ConnectionLoss.showsNow]). */
+internal enum class LossShown {
+    /** It is lost for sure. */
+    CERTAIN,
+    /** Nothing has arrived from the other phone for [LOSS_SHOWN_AFTER_SILENCE_MS]. */
+    SILENCE,
+    /** ICE has reported it lost for [LOSS_SHOWN_AFTER_ICE_MS]. */
+    ICE,
 }

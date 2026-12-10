@@ -24,20 +24,6 @@ class PeerAudioWatchTest {
     }
 
     @Test
-    fun `the silence seen is what the readings saw, and waits for the next reading`() {
-        val watch = PeerAudioWatch(startedAt = 0)
-        assertEquals(0L, watch.silentAtLastReading)
-        watch.silentFor(receivedBytes = 50_000, now = 500)
-        assertEquals(0L, watch.silentAtLastReading)
-        watch.silentFor(receivedBytes = 50_000, now = 1_000)
-        watch.silentFor(receivedBytes = 50_000, now = 1_500)
-        // Two readings a second apart without new audio: a second of silence, however long ago.
-        assertEquals(1_000L, watch.silentAtLastReading)
-        watch.silentFor(receivedBytes = 50_160, now = 2_000)
-        assertEquals(0L, watch.silentAtLastReading)
-    }
-
-    @Test
     fun `the verdict follows the silence`() {
         assertEquals(PeerVerdict.PRESENT, peerVerdict(0))
         assertEquals(PeerVerdict.PRESENT, peerVerdict(PEER_UNREACHABLE_MS - 1))

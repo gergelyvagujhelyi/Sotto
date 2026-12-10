@@ -335,6 +335,24 @@ class WebRtcEngine(context: Context, private val voiceProcessing: VoiceProcessin
         }
     }
 
+    /**
+     * How long ago the last audio packet arrived from the other phone, in ms: the stats report's
+     * own time less the time it gives for that packet, so no other clock comes into it. Null
+     * when the report doesn't say (no audio has arrived yet). [onResult] runs on a WebRTC
+     * thread, and not at all once closed.
+     */
+    internal fun audioSilence(onResult: (silentMs: Long?) -> Unit) {
+        whileOpen<Unit>(Unit) { pc ->
+            pc.getStats(RTCStatsCollectorCallback { report ->
+                val lastArrival = report.statsMap.values
+                    .filter { it.type == "inbound-rtp" && it.members["kind"] == "audio" }
+                    .mapNotNull { (it.members["lastPacketReceivedTimestamp"] as? Number)?.toDouble() }
+                    .maxOrNull()
+                onResult(silenceMs(report.timestampUs, lastArrival))
+            })
+        }
+    }
+
     /** ICE's own view of the connection right now; null once closed. */
     fun iceConnectionState(): PeerConnection.IceConnectionState? = whileOpen(null) { pc -> pc.iceConnectionState() }
 
