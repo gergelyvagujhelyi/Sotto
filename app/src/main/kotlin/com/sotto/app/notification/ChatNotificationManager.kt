@@ -56,6 +56,9 @@ class ChatNotificationManager @Inject constructor(
     /** Posting a notification and the summary's cancel, one at a time ([cancelEmptyGroupSummary]). */
     private val summaryLock = Any()
 
+    /** What was cancelled while the summary's cancel is put off, for its later look ([cancelEmptyGroupSummary]). Under [summaryLock]. */
+    private val deferredGone = mutableListOf<ShownNotification>()
+
     /**
      * Looks at the summary again a moment later ([checkSummaryLater]), off the main thread: the
      * check waits for a post going on, and asks Android what it lists. Declared before init.
@@ -784,12 +787,16 @@ class ChatNotificationManager @Inject constructor(
      * behind alone.
      */
     private fun cancelEmptyGroupSummary(gone: List<ShownNotification> = emptyList()): Unit = synchronized(summaryLock) {
-        val shown = shown() ?: return
+        // With what was cancelled while it was put off: Android may still list that too.
+        val allGone = deferredGone + gone
+        deferredGone.clear()
         if (postedJustNow(postedAt, GROUP_SUMMARY_ID, android.os.SystemClock.elapsedRealtime())) {
+            deferredGone += allGone
             checkSummaryLater()
             return
         }
-        if (summaryStandsAlone(shown, gone, GROUP_SUMMARY_ID, GROUP_CHATS)) {
+        val shown = shown() ?: return
+        if (summaryStandsAlone(shown, allGone, GROUP_SUMMARY_ID, GROUP_CHATS)) {
             NotificationManagerCompat.from(context).cancel(GROUP_SUMMARY_ID)
         }
     }
