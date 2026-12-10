@@ -99,6 +99,7 @@ class ExpiredUnreadTest {
             receiveRetries = ReceiveRetries.inMemory(),
             deliveryLog = mockk<com.sotto.app.connection.DeliveryLog>(relaxed = true),
             calls = javax.inject.Provider { mockk(relaxed = true) },
+            arrivals = ArrivalTurn(),
         )
     }
 

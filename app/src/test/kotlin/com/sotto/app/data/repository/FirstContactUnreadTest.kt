@@ -26,6 +26,8 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -47,6 +49,8 @@ class FirstContactUnreadTest {
     private val keyVerifier = mockk<ContactKeyVerifier>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
     private val calls = mockk<com.sotto.app.call.CallManager>(relaxed = true)
+    /** The turn a request being accepted takes too (ConversationRepositoryImpl). */
+    private val arrivals = ArrivalTurn()
     private lateinit var repo: MessageRepositoryImpl
 
     /** The newcomer and their chat's row, as the database would hold them: neither exists yet. */
@@ -80,6 +84,7 @@ class FirstContactUnreadTest {
         coEvery { contactDao.getByUserId("peer") } answers { contact }
         coEvery { contactDao.upsert(any()) } answers { contact = firstArg() }
         coEvery { conversationDao.getByContactId("peer") } answers { chat }
+        coEvery { conversationDao.getByIdOnce(any()) } answers { chat?.takeIf { it.id == firstArg<String>() } }
         coEvery { conversationDao.getOrInsert(any()) } answers {
             val row = chat ?: firstArg<ConversationEntity>().also { chat = it }
             row.id
@@ -120,6 +125,7 @@ class FirstContactUnreadTest {
             receiveRetries = ReceiveRetries.inMemory(),
             deliveryLog = mockk<com.sotto.app.connection.DeliveryLog>(relaxed = true),
             calls = javax.inject.Provider { calls },
+            arrivals = arrivals,
         )
     }
 
@@ -163,6 +169,30 @@ class FirstContactUnreadTest {
 
         assertEquals("Är du där?", chat?.lastMessagePreview)
         assertEquals(2, chat?.unreadCount)
+    }
+
+    @Test
+    fun `a newcomer added here just as their name comes in gets no Wants to connect notification`() = runTest {
+        // Another turn is going on (#112); the name waits for it, and makes no chat meanwhile.
+        val other = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val accept = launch { arrivals.take { other.await() } }
+        runCurrent()
+        val receiving = launch { receive(ProfilePayload.encode("Cecilia")) }
+        runCurrent()
+        assertEquals(null, chat)
+
+        // The user adds them here meanwhile: their chat is made accepted (getOrCreateConversation),
+        // and a "Wants to connect" posted now would stay, with no request to answer.
+        chat = ConversationEntity(
+            id = "conv", contactId = "peer", contactDisplayName = "Cecilia", lastMessagePreview = null,
+            lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true, isApproved = true,
+        )
+        other.complete(Unit)
+        accept.join()
+        receiving.join()
+
+        assertEquals(null, chat?.lastMessagePreview)
+        coVerify(exactly = 0) { notifications.showMessageNotification(any(), any(), any(), any(), any(), any()) }
     }
 
     private fun known(verified: Boolean) = ContactEntity(
