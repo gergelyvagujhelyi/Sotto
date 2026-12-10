@@ -90,7 +90,7 @@ class MessageRepositoryImpl @Inject constructor(
     /** A call that never rang here, told of by its caller (MissedCallPayload), goes in the call history. */
     private val calls: javax.inject.Provider<com.sotto.app.call.CallManager>,
     /** A received message and a request being accepted take turns (#112). */
-    private val arrivals: ArrivalTurn = ArrivalTurn(),
+    private val arrivals: ArrivalTurn,
 ) : MessageRepository, GroupTransport {
 
     override val fileProgress: kotlinx.coroutines.flow.StateFlow<Map<String, Float>> get() = fileDrop.progress
@@ -1701,106 +1701,114 @@ class MessageRepositoryImpl @Inject constructor(
             sentFile != null -> sentFile.reply?.let { ReplyPayload.Decoded(sentFile.caption, it.to, it.quote, it.mine) }
             else -> ReplyPayload.decode(plaintextStr)
         }
-        // Someone whose message request isn't accepted yet may only send text: a voice
-        // message, photo or file from them is neither stored nor downloadable, only noted.
-        val fromRequest = conversationDao.getByContactId(dto.senderId)?.isApproved != true
-        val refused = if (fromRequest) sentMedia?.media?.kind ?: sentFile?.let { MediaKind.FILE } else null
-        val media = sentMedia.takeIf { refused == null }
-        val file = sentFile.takeIf { refused == null }
-        val messageText = when {
-            refused != null -> requestMediaNote(refused, sentMedia?.caption ?: sentFile?.caption.orEmpty()).resolve(context)
-            media != null -> media.caption
-            file != null -> file.caption
-            reply != null -> reply.text
-            // A newer Sotto's payload, or a malformed one: a note, never the raw payload.
-            UnknownPayload.isUnknown(plaintextStr) -> context.getString(UnknownPayload.NOTE)
-            else -> plaintextStr
-        }
-        val replyToId = reply?.let {
-            if (it.mine) it.to else findOwnByRelayId(conversationId, localUserId, it.to) ?: it.to
-        }
-        // Stored before its row; if storing fails the message isn't ACKed and comes again.
-        val mediaKey = media?.let { mediaStore.save(dto.messageId, it.bytes) }
+        // Decided, stored, counted and notified in one turn against a request being accepted
+        // (ArrivalTurn): a photo isn't refused for a request accepted meanwhile, and Accept
+        // doesn't count the message twice, nor take its notification away and post it again.
+        var stored: MessageEntity? = null
+        try {
+            arrivals.take {
+                // Someone whose message request isn't accepted yet may only send text: a voice
+                // message, photo or file from them is neither stored nor downloadable, only noted.
+                val fromRequest = conversationDao.getByContactId(dto.senderId)?.isApproved != true
+                val refused = if (fromRequest) sentMedia?.media?.kind ?: sentFile?.let { MediaKind.FILE } else null
+                val media = sentMedia.takeIf { refused == null }
+                val file = sentFile.takeIf { refused == null }
+                val messageText = when {
+                    refused != null -> requestMediaNote(refused, sentMedia?.caption ?: sentFile?.caption.orEmpty()).resolve(context)
+                    media != null -> media.caption
+                    file != null -> file.caption
+                    reply != null -> reply.text
+                    // A newer Sotto's payload, or a malformed one: a note, never the raw payload.
+                    UnknownPayload.isUnknown(plaintextStr) -> context.getString(UnknownPayload.NOTE)
+                    else -> plaintextStr
+                }
+                val replyToId = reply?.let {
+                    if (it.mine) it.to else findOwnByRelayId(conversationId, localUserId, it.to) ?: it.to
+                }
+                // Stored before its row; if storing fails the message isn't ACKed and comes again.
+                val mediaKey = media?.let { mediaStore.save(dto.messageId, it.bytes) }
 
-        val entity = MessageEntity(
-            id = dto.messageId,
-            conversationId = conversationId,
-            senderId = dto.senderId,
-            recipientId = localUserId,
-            // Not the envelope: the text is kept, and a photo or voice message would be in it twice.
-            encryptedBody = ByteArray(0),
-            nonce = ByteArray(0),
-            plaintext = messageText,
-            state = MessageState.DELIVERED.name,
-            timestamp = dto.timestamp,
-            expiresAt = disappearingExpiry(),
-            isOutgoing = false,
-            replyToId = replyToId,
-            // The quoted message was unsent here already: its words don't come back with the reply.
-            replyQuote = reply?.let { r ->
-                if (replyToId?.let { messageDao.getById(it) }?.let { MessageState.valueOf(it.state).isUnsent } == true) UnsendPayload.UNSENT_QUOTE else r.quote
-            },
-            replyToOwn = reply != null && !reply.mine,
-            mediaKind = media?.media?.kind?.wire ?: file?.let { MediaKind.FILE.wire },
-            mediaMime = media?.media?.mime ?: file?.mime,
-            mediaKey = mediaKey ?: file?.key,
-            mediaDurationMs = media?.media?.durationMs ?: file?.durationMs ?: 0,
-            mediaWidth = media?.media?.width ?: 0,
-            mediaHeight = media?.media?.height ?: 0,
-            mediaName = file?.name,
-            mediaSize = file?.size ?: media?.hd?.size ?: 0,
-            mediaState = when {
-                file?.direct == true && file.id.isEmpty() -> com.sotto.app.domain.model.FileState.DIRECT.wire
-                file != null || media?.hd != null -> com.sotto.app.domain.model.FileState.REMOTE.wire
-                else -> null
-            },
-            attachmentId = file?.id?.ifEmpty { null } ?: media?.hd?.id,
-            hdKey = media?.hd?.key,
-            thumbnail = file?.thumbnail,
-            albumId = media?.media?.album,
-            albumIndex = media?.media?.albumIndex ?: 0,
-        )
-        // Stored, counted and notified in one turn against a request being accepted (ArrivalTurn):
-        // Accept doesn't count it twice, nor take its notification away and post it again.
-        arrivals.take {
-            messageDao.insert(entity)
-            receivedIds.add(dto.messageId)
-            val shownText = messageDao.previewOf(entity, context)
-
-            // Asked and counted in one step against the chat being opened ([clearOpenedChatUnread]).
-            val isActive = openChatCount.withLock {
-                val open = conversationId == activeConversationId
-                updateConversationPreview(
-                    conversationId,
-                    dto.senderId,
-                    shownText,
-                    dto.timestamp,
-                    incrementUnread = !open,
-                )
-                open
-            }
-
-            // Show notification for messages outside the active conversation
-            if (!isActive) {
-                val senderName = contactDao.getByUserId(dto.senderId)?.displayName
-                    ?: dto.senderId.take(8)
-                notificationManager.showMessageNotification(
-                    senderId = dto.senderId,
-                    senderName = senderName,
-                    messageBody = shownText,
+                val entity = MessageEntity(
+                    id = dto.messageId,
                     conversationId = conversationId,
+                    senderId = dto.senderId,
+                    recipientId = localUserId,
+                    // Not the envelope: the text is kept, and a photo or voice message would be in it twice.
+                    encryptedBody = ByteArray(0),
+                    nonce = ByteArray(0),
+                    plaintext = messageText,
+                    state = MessageState.DELIVERED.name,
+                    timestamp = dto.timestamp,
+                    expiresAt = disappearingExpiry(),
+                    isOutgoing = false,
+                    replyToId = replyToId,
+                    // The quoted message was unsent here already: its words don't come back with the reply.
+                    replyQuote = reply?.let { r ->
+                        if (replyToId?.let { messageDao.getById(it) }?.let { MessageState.valueOf(it.state).isUnsent } == true) UnsendPayload.UNSENT_QUOTE else r.quote
+                    },
+                    replyToOwn = reply != null && !reply.mine,
+                    mediaKind = media?.media?.kind?.wire ?: file?.let { MediaKind.FILE.wire },
+                    mediaMime = media?.media?.mime ?: file?.mime,
+                    mediaKey = mediaKey ?: file?.key,
+                    mediaDurationMs = media?.media?.durationMs ?: file?.durationMs ?: 0,
+                    mediaWidth = media?.media?.width ?: 0,
+                    mediaHeight = media?.media?.height ?: 0,
+                    mediaName = file?.name,
+                    mediaSize = file?.size ?: media?.hd?.size ?: 0,
+                    mediaState = when {
+                        file?.direct == true && file.id.isEmpty() -> com.sotto.app.domain.model.FileState.DIRECT.wire
+                        file != null || media?.hd != null -> com.sotto.app.domain.model.FileState.REMOTE.wire
+                        else -> null
+                    },
+                    attachmentId = file?.id?.ifEmpty { null } ?: media?.hd?.id,
+                    hdKey = media?.hd?.key,
+                    thumbnail = file?.thumbnail,
+                    albumId = media?.media?.album,
+                    albumIndex = media?.media?.albumIndex ?: 0,
                 )
+                messageDao.insert(entity)
+                receivedIds.add(dto.messageId)
+                stored = entity
+                val shownText = messageDao.previewOf(entity, context)
+
+                // Asked and counted in one step against the chat being opened ([clearOpenedChatUnread]).
+                val isActive = openChatCount.withLock {
+                    val open = conversationId == activeConversationId
+                    updateConversationPreview(
+                        conversationId,
+                        dto.senderId,
+                        shownText,
+                        dto.timestamp,
+                        incrementUnread = !open,
+                    )
+                    open
+                }
+
+                // Show notification for messages outside the active conversation
+                if (!isActive) {
+                    val senderName = contactDao.getByUserId(dto.senderId)?.displayName
+                        ?: dto.senderId.take(8)
+                    notificationManager.showMessageNotification(
+                        senderId = dto.senderId,
+                        senderName = senderName,
+                        messageBody = shownText,
+                        conversationId = conversationId,
+                    )
+                }
             }
-        }
-        // After its turn: saying no to a direct file goes over the network.
-        if (entity.mediaState == com.sotto.app.domain.model.FileState.DIRECT.wire) {
-            // Offered phone to phone: take it when we may (our own consent, Wi-Fi); else
-            // say no at once, so the sender puts it in the store without waiting.
-            if (mayAcceptDirect(dto.senderId)) {
-                transfers.receiveDirect(dto.messageId)
-            } else {
-                runCatching {
-                    sendUnstored(dto.senderId, com.sotto.app.domain.model.DirectPayload.encode(dto.messageId, com.sotto.app.domain.model.DirectPayload.Kind.NO))
+        } finally {
+            // After the turn (saying no to a direct file goes over the network), and even when
+            // counting or notifying it failed: it is stored, and won't come again.
+            val entity = stored
+            if (entity?.mediaState == com.sotto.app.domain.model.FileState.DIRECT.wire) {
+                // Offered phone to phone: take it when we may (our own consent, Wi-Fi); else
+                // say no at once, so the sender puts it in the store without waiting.
+                if (mayAcceptDirect(dto.senderId)) {
+                    transfers.receiveDirect(dto.messageId)
+                } else {
+                    runCatching {
+                        sendUnstored(dto.senderId, com.sotto.app.domain.model.DirectPayload.encode(dto.messageId, com.sotto.app.domain.model.DirectPayload.Kind.NO))
+                    }
                 }
             }
         }

@@ -23,7 +23,7 @@ class ConversationRepositoryImpl @Inject constructor(
     /** Clears an opened chat's count in one step with its messages being counted (#119). */
     private val messages: dagger.Lazy<com.sotto.app.domain.repository.MessageRepository>,
     /** Accepting a request and a received message take turns (#112). */
-    private val arrivals: ArrivalTurn = ArrivalTurn(),
+    private val arrivals: ArrivalTurn,
 ) : ConversationRepository {
 
     override fun getConversations(): Flow<List<Conversation>> {
