@@ -1689,24 +1689,25 @@ class MessageRepositoryImpl @Inject constructor(
             return
         }
 
-        val conversationId = getOrCreateConversationId(dto.senderId)
-
-        // A reply: keep its text, and point at the original when this phone has it.
-        // "mine" is the sender's: the original is theirs, so it has the relay's id here.
-        // A voice message or photo carries the same reply fields, and its caption as text.
-        val sentMedia = MediaPayload.decode(plaintextStr)
-        val sentFile = if (sentMedia == null) com.sotto.app.domain.model.FilePayload.decode(plaintextStr) else null
-        val reply = when {
-            sentMedia != null -> sentMedia.reply?.let { ReplyPayload.Decoded(sentMedia.caption, it.to, it.quote, it.mine) }
-            sentFile != null -> sentFile.reply?.let { ReplyPayload.Decoded(sentFile.caption, it.to, it.quote, it.mine) }
-            else -> ReplyPayload.decode(plaintextStr)
-        }
-        // Decided, stored, counted and notified in one turn against a request being accepted
-        // (ArrivalTurn): a photo isn't refused for a request accepted meanwhile, and Accept
+        // Decided, stored, counted and notified in one turn against a request being accepted or a
+        // chat being deleted (ArrivalTurn): it goes to the chat as it is then (a deleted one is made
+        // again, as a request), a photo isn't refused for a request accepted meanwhile, and Accept
         // doesn't count the message twice, nor take its notification away and post it again.
         var stored: MessageEntity? = null
         try {
             arrivals.take {
+                val conversationId = getOrCreateConversationId(dto.senderId)
+
+                // A reply: keep its text, and point at the original when this phone has it.
+                // "mine" is the sender's: the original is theirs, so it has the relay's id here.
+                // A voice message or photo carries the same reply fields, and its caption as text.
+                val sentMedia = MediaPayload.decode(plaintextStr)
+                val sentFile = if (sentMedia == null) com.sotto.app.domain.model.FilePayload.decode(plaintextStr) else null
+                val reply = when {
+                    sentMedia != null -> sentMedia.reply?.let { ReplyPayload.Decoded(sentMedia.caption, it.to, it.quote, it.mine) }
+                    sentFile != null -> sentFile.reply?.let { ReplyPayload.Decoded(sentFile.caption, it.to, it.quote, it.mine) }
+                    else -> ReplyPayload.decode(plaintextStr)
+                }
                 // Someone whose message request isn't accepted yet may only send text: a voice
                 // message, photo or file from them is neither stored nor downloadable, only noted.
                 val fromRequest = conversationDao.getByContactId(dto.senderId)?.isApproved != true
@@ -1828,11 +1829,12 @@ class MessageRepositoryImpl @Inject constructor(
         // A request: not someone verified in person, whose chat starts accepted (as
         // getOrCreateConversationId decides). Asked before the chat is made: Accept may come at once.
         val request = contactDao.getByUserId(senderId)?.verified != true
-        val conversationId = getOrCreateConversationId(senderId)
         val wantsToConnect = context.getString(R.string.chat_preview_wants_to_connect)
-        // In one turn with Accept (ArrivalTurn): a request accepted as it comes in doesn't get its
-        // "Wants to connect" notification after Accept has settled it.
+        // In one turn with Accept and deleting a chat (ArrivalTurn): a request accepted as it comes
+        // in doesn't get its "Wants to connect" notification after Accept has settled it, and one
+        // rejected meanwhile is made again rather than notified with no chat under it.
         arrivals.take {
+            val conversationId = getOrCreateConversationId(senderId)
             val isActive = conversationId == activeConversationId
             // A line for the chat list, not a message: it isn't counted as unread. What they write
             // counts itself, so their first message is one unread message, not two.

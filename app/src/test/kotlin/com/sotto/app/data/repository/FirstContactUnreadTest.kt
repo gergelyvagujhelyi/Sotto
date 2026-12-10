@@ -172,18 +172,22 @@ class FirstContactUnreadTest {
     }
 
     @Test
-    fun `a request accepted just as the newcomer's name comes in gets no Wants to connect notification after Accept`() = runTest {
-        // Accept is settling the request's notification (#112); the name waits for its turn.
-        val accepting = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val accept = launch { arrivals.take { accepting.await() } }
+    fun `a newcomer added here just as their name comes in gets no Wants to connect notification`() = runTest {
+        // Another turn is going on (#112); the name waits for it, and makes no chat meanwhile.
+        val other = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val accept = launch { arrivals.take { other.await() } }
         runCurrent()
         val receiving = launch { receive(ProfilePayload.encode("Cecilia")) }
         runCurrent()
-        assertEquals(false, chat?.isApproved)
+        assertEquals(null, chat)
 
-        // Accepted: Accept has looked for the notification already, so one posted now would stay.
-        chat = chat!!.copy(isApproved = true)
-        accepting.complete(Unit)
+        // The user adds them here meanwhile: their chat is made accepted (getOrCreateConversation),
+        // and a "Wants to connect" posted now would stay, with no request to answer.
+        chat = ConversationEntity(
+            id = "conv", contactId = "peer", contactDisplayName = "Cecilia", lastMessagePreview = null,
+            lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true, isApproved = true,
+        )
+        other.complete(Unit)
         accept.join()
         receiving.join()
 

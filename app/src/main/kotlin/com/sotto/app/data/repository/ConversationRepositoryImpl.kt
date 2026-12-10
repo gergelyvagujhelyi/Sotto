@@ -76,18 +76,19 @@ class ConversationRepositoryImpl @Inject constructor(
 
     /** The user accepted this request: with Accept, or by adding the person themselves. */
     private suspend fun accept(conversationId: String) {
-        val chat = conversationDao.getByIdOnce(conversationId)
-        conversationDao.approve(conversationId)
-        chat ?: return
-        // Accepting their request makes a group member known only through a group a contact.
-        contactDao.clearGroupOnly(chat.contactId)
-        // It was no request (a chat made as accepted a moment ago): nothing of one to settle.
-        if (chat.isApproved) return
-        // In one turn with messages being received (ArrivalTurn): one stored but not counted yet
-        // isn't capped away and then counted on top, and none is counted or notified between
-        // asking whether there is anything to read and taking the notification away. Accepted, it
-        // is settled all the same if its caller goes while it waits for that turn.
-        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { arrivals.take {
+        // In one turn with messages being received (ArrivalTurn): one decided on as a request's
+        // isn't stored after Accept, one stored but not counted yet isn't capped away and then
+        // counted on top, and none is counted or notified between asking whether there is anything
+        // to read and taking the notification away. Once begun it is done whole, also if its
+        // caller goes meanwhile.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { arrivals.take take@{
+            val chat = conversationDao.getByIdOnce(conversationId)
+            conversationDao.approve(conversationId)
+            chat ?: return@take
+            // Accepting their request makes a group member known only through a group a contact.
+            contactDao.clearGroupOnly(chat.contactId)
+            // It was no request (a chat made as accepted a moment ago): nothing of one to settle.
+            if (chat.isApproved) return@take
             // Unread is what they wrote. A request from before 0.7.49 counted its "Wants to connect"
             // too; every sweep lowers that, and this puts it right for one accepted before a sweep ran.
             conversationDao.capUnreadToUnseen(conversationId)
@@ -133,12 +134,16 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     override suspend fun deleteConversation(conversationId: String) {
-        val contactId = conversationDao.getByIdOnce(conversationId)?.contactId
-        messageDao.deleteAllForConversation(conversationId)
-        conversationDao.delete(conversationId)
-        // A leftover notification would reopen the deleted chat (and let the user
-        // write to a rejected stranger).
-        notificationManager.get().cancelNotification(conversationId, contactId)
+        // In one turn with messages being received (ArrivalTurn): one that comes now is stored
+        // and notified before the chat goes, or after it, in a chat made again; not in between.
+        arrivals.take {
+            val contactId = conversationDao.getByIdOnce(conversationId)?.contactId
+            messageDao.deleteAllForConversation(conversationId)
+            conversationDao.delete(conversationId)
+            // A leftover notification would reopen the deleted chat (and let the user
+            // write to a rejected stranger).
+            notificationManager.get().cancelNotification(conversationId, contactId)
+        }
     }
 
     override suspend fun rejectMessageRequest(conversationId: String) {

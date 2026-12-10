@@ -135,8 +135,8 @@ class ClearUnreadTest {
 
         val accepting = launch { repository.approveConversation("conv-1") }
         runCurrent()
-        // Accepted at once; the count and the notification wait for the message's turn.
-        coVerify { conversationDao.approve("conv-1") }
+        // Accepting waits for the message's turn: the message was decided on as a request's.
+        coVerify(exactly = 0) { conversationDao.approve(any()) }
         coVerify(exactly = 0) { conversationDao.capUnreadToUnseen(any()) }
 
         // Done: it is counted, and its notification lists it.
@@ -145,6 +145,7 @@ class ClearUnreadTest {
         receiving.join()
         accepting.join()
 
+        coVerify { conversationDao.approve("conv-1") }
         coVerify { conversationDao.capUnreadToUnseen("conv-1") }
         // Before, Accept could take that notification away and post it again: it sounded twice.
         verify(exactly = 0) { notifications.cancelNotification(any(), any()) }
@@ -265,5 +266,25 @@ class ClearUnreadTest {
 
         coVerify(exactly = 0) { conversationDao.capUnreadToUnseen(any()) }
         verify(exactly = 0) { notifications.cancelNotification(any(), any()) }
+    }
+
+    @Test
+    fun `a chat is deleted after a message being taken in, not between its steps`() = runTest {
+        coEvery { conversationDao.getByIdOnce("conv-1") } returns request()
+        val stored = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val receiving = launch { arrivals.take { stored.await() } }
+        runCurrent()
+
+        // Rejected while the message is stored and notified: it waits, so the cancel comes after
+        // the message's notification, and none is left that opens the deleted chat.
+        val rejecting = launch { repository.rejectMessageRequest("conv-1") }
+        runCurrent()
+        coVerify(exactly = 0) { conversationDao.delete(any()) }
+
+        stored.complete(Unit)
+        receiving.join()
+        rejecting.join()
+        coVerify { conversationDao.delete("conv-1") }
+        verify { notifications.cancelNotification("conv-1", "peer-1") }
     }
 }
