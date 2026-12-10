@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.7.55 — 2026-12-10
+
 - **A call no longer says "Reconnecting…" while you are talking** — In the middle of a call, one of the two phones would beep and show "Reconnecting…", then play the chime and show "Reconnected" a moment later, while both people could hear each other and the other phone showed nothing. Sotto said it at once on two signs, and neither means the sound has stopped.
   - **The connection's own checks.** A call checks its connection every second, and Sotto counts it lost when three checks in a row have gone unanswered and two seconds have passed since the first, so that a dead path is noticed fast. A check is sent once and never again, and the sound that arrives doesn't count as an answer. So the checks report a loss where there is none to hear:
     - **After a short gap that is already over**, a hiccup of a second or two, as when a phone moves from one Wi-Fi access point to another. While nothing arrives the call checks 20 times a second; once the sound is back it waits 0.9 seconds for its next check, and the two seconds run out in that wait. Measured between two copies of the call's engine on an emulator, the path cut 20 times for each length: after a gap of 1.5 seconds a loss was reported for 11 of the 20, 0.6 to 1 second after the sound was back, for 6 of those on one side only; after 1.2 seconds for 4; after 2 seconds for 19.
