@@ -267,24 +267,4 @@ class ClearUnreadTest {
         coVerify(exactly = 0) { conversationDao.capUnreadToUnseen(any()) }
         verify(exactly = 0) { notifications.cancelNotification(any(), any()) }
     }
-
-    @Test
-    fun `a chat is deleted after a message being taken in, not between its steps`() = runTest {
-        coEvery { conversationDao.getByIdOnce("conv-1") } returns request()
-        val stored = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val receiving = launch { arrivals.take { stored.await() } }
-        runCurrent()
-
-        // Rejected while the message is stored and notified: it waits, so the cancel comes after
-        // the message's notification, and none is left that opens the deleted chat.
-        val rejecting = launch { repository.rejectMessageRequest("conv-1") }
-        runCurrent()
-        coVerify(exactly = 0) { conversationDao.delete(any()) }
-
-        stored.complete(Unit)
-        receiving.join()
-        rejecting.join()
-        coVerify { conversationDao.delete("conv-1") }
-        verify { notifications.cancelNotification("conv-1", "peer-1") }
-    }
 }

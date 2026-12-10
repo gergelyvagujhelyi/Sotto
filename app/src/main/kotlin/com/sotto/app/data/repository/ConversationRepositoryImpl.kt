@@ -134,16 +134,12 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     override suspend fun deleteConversation(conversationId: String) {
-        // In one turn with messages being received (ArrivalTurn): one that comes now is stored
-        // and notified before the chat goes, or after it, in a chat made again; not in between.
-        arrivals.take {
-            val contactId = conversationDao.getByIdOnce(conversationId)?.contactId
-            messageDao.deleteAllForConversation(conversationId)
-            conversationDao.delete(conversationId)
-            // A leftover notification would reopen the deleted chat (and let the user
-            // write to a rejected stranger).
-            notificationManager.get().cancelNotification(conversationId, contactId)
-        }
+        val contactId = conversationDao.getByIdOnce(conversationId)?.contactId
+        messageDao.deleteAllForConversation(conversationId)
+        conversationDao.delete(conversationId)
+        // A leftover notification would reopen the deleted chat (and let the user
+        // write to a rejected stranger).
+        notificationManager.get().cancelNotification(conversationId, contactId)
     }
 
     override suspend fun rejectMessageRequest(conversationId: String) {

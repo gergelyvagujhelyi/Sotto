@@ -789,7 +789,8 @@ class ChatNotificationManager @Inject constructor(
     /** Looks at the summary again once the notifications posted a moment ago are listed ([cancelEmptyGroupSummary]). */
     private fun checkSummaryLater() {
         summaryCheck.removeCallbacksAndMessages(null)
-        summaryCheck.postDelayed({ cancelEmptyGroupSummary() }, JUST_POSTED_MS + SUMMARY_RECHECK_MARGIN_MS)
+        // On its own thread: nothing above it would catch a failure (the notification service restarting).
+        summaryCheck.postDelayed({ runCatching { cancelEmptyGroupSummary() } }, JUST_POSTED_MS + SUMMARY_RECHECK_MARGIN_MS)
     }
 
     /** Off the main thread: the check waits for a post going on, and asks Android what it lists. */

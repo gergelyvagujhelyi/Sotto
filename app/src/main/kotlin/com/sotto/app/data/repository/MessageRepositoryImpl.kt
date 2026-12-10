@@ -1689,9 +1689,8 @@ class MessageRepositoryImpl @Inject constructor(
             return
         }
 
-        // Decided, stored, counted and notified in one turn against a request being accepted or a
-        // chat being deleted (ArrivalTurn): it goes to the chat as it is then (a deleted one is made
-        // again, as a request), a photo isn't refused for a request accepted meanwhile, and Accept
+        // Decided, stored, counted and notified in one turn against a request being accepted
+        // (ArrivalTurn): a photo isn't refused for a request accepted meanwhile, and Accept
         // doesn't count the message twice, nor take its notification away and post it again.
         var stored: MessageEntity? = null
         try {
@@ -1797,20 +1796,29 @@ class MessageRepositoryImpl @Inject constructor(
                     )
                 }
             }
-        } finally {
-            // After the turn (saying no to a direct file goes over the network), and even when
-            // counting or notifying it failed: it is stored, and won't come again.
-            val entity = stored
-            if (entity?.mediaState == com.sotto.app.domain.model.FileState.DIRECT.wire) {
-                // Offered phone to phone: take it when we may (our own consent, Wi-Fi); else
-                // say no at once, so the sender puts it in the store without waiting.
-                if (mayAcceptDirect(dto.senderId)) {
-                    transfers.receiveDirect(dto.messageId)
-                } else {
-                    runCatching {
-                        sendUnstored(dto.senderId, com.sotto.app.domain.model.DirectPayload.encode(dto.messageId, com.sotto.app.domain.model.DirectPayload.Kind.NO))
-                    }
-                }
+        } catch (e: Throwable) {
+            // Even when counting or notifying it failed: it is stored, and won't come again.
+            try {
+                answerDirectOffer(stored, dto.senderId, dto.messageId)
+            } catch (other: Throwable) {
+                e.addSuppressed(other)
+            }
+            throw e
+        }
+        // After the turn: saying no to a direct file goes over the network.
+        answerDirectOffer(stored, dto.senderId, dto.messageId)
+    }
+
+    /** A file offered phone to phone, [entity] as stored: take it, or say no. */
+    private suspend fun answerDirectOffer(entity: MessageEntity?, senderId: String, messageId: String) {
+        if (entity?.mediaState != com.sotto.app.domain.model.FileState.DIRECT.wire) return
+        // Take it when we may (our own consent, Wi-Fi); else say no at once, so the sender
+        // puts it in the store without waiting.
+        if (mayAcceptDirect(senderId)) {
+            transfers.receiveDirect(messageId)
+        } else {
+            runCatching {
+                sendUnstored(senderId, com.sotto.app.domain.model.DirectPayload.encode(messageId, com.sotto.app.domain.model.DirectPayload.Kind.NO))
             }
         }
     }
@@ -1826,21 +1834,18 @@ class MessageRepositoryImpl @Inject constructor(
         contactNames.setProfileName(senderId, name)
         if (!firstContact) return
 
-        // A request: not someone verified in person, whose chat starts accepted (as
-        // getOrCreateConversationId decides). Asked before the chat is made: Accept may come at once.
-        val request = contactDao.getByUserId(senderId)?.verified != true
         val wantsToConnect = context.getString(R.string.chat_preview_wants_to_connect)
-        // In one turn with Accept and deleting a chat (ArrivalTurn): a request accepted as it comes
-        // in doesn't get its "Wants to connect" notification after Accept has settled it, and one
-        // rejected meanwhile is made again rather than notified with no chat under it.
+        // In one turn with Accept (ArrivalTurn), so no chat is accepted between being made here and
+        // being notified.
         arrivals.take {
+            // Their chat made meanwhile (the user added them here): there is no request to answer.
+            val madeMeanwhile = conversationDao.getByContactId(senderId) != null
             val conversationId = getOrCreateConversationId(senderId)
             val isActive = conversationId == activeConversationId
             // A line for the chat list, not a message: it isn't counted as unread. What they write
             // counts itself, so their first message is one unread message, not two.
             updateConversationPreview(conversationId, senderId, wantsToConnect, timestamp)
-            val acceptedSince = request && conversationDao.getByIdOnce(conversationId)?.isApproved == true
-            if (!isActive && !acceptedSince) {
+            if (!isActive && !madeMeanwhile) {
                 notificationManager.showMessageNotification(
                     senderId = senderId,
                     senderName = contactDao.getByUserId(senderId)?.displayName ?: senderId.take(8),
