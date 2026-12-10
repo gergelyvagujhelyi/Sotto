@@ -26,6 +26,8 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -47,6 +49,8 @@ class FirstContactUnreadTest {
     private val keyVerifier = mockk<ContactKeyVerifier>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
     private val calls = mockk<com.sotto.app.call.CallManager>(relaxed = true)
+    /** The turn a request being accepted takes too (ConversationRepositoryImpl). */
+    private val arrivals = ArrivalTurn()
     private lateinit var repo: MessageRepositoryImpl
 
     /** The newcomer and their chat's row, as the database would hold them: neither exists yet. */
@@ -80,6 +84,7 @@ class FirstContactUnreadTest {
         coEvery { contactDao.getByUserId("peer") } answers { contact }
         coEvery { contactDao.upsert(any()) } answers { contact = firstArg() }
         coEvery { conversationDao.getByContactId("peer") } answers { chat }
+        coEvery { conversationDao.getByIdOnce(any()) } answers { chat?.takeIf { it.id == firstArg<String>() } }
         coEvery { conversationDao.getOrInsert(any()) } answers {
             val row = chat ?: firstArg<ConversationEntity>().also { chat = it }
             row.id
@@ -120,6 +125,7 @@ class FirstContactUnreadTest {
             receiveRetries = ReceiveRetries.inMemory(),
             deliveryLog = mockk<com.sotto.app.connection.DeliveryLog>(relaxed = true),
             calls = javax.inject.Provider { calls },
+            arrivals = arrivals,
         )
     }
 
@@ -163,6 +169,26 @@ class FirstContactUnreadTest {
 
         assertEquals("Är du där?", chat?.lastMessagePreview)
         assertEquals(2, chat?.unreadCount)
+    }
+
+    @Test
+    fun `a request accepted just as the newcomer's name comes in gets no Wants to connect notification after Accept`() = runTest {
+        // Accept is settling the request's notification (#112); the name waits for its turn.
+        val accepting = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val accept = launch { arrivals.take { accepting.await() } }
+        runCurrent()
+        val receiving = launch { receive(ProfilePayload.encode("Cecilia")) }
+        runCurrent()
+        assertEquals(false, chat?.isApproved)
+
+        // Accepted: Accept has looked for the notification already, so one posted now would stay.
+        chat = chat!!.copy(isApproved = true)
+        accepting.complete(Unit)
+        accept.join()
+        receiving.join()
+
+        assertEquals("Wants to connect", chat?.lastMessagePreview)
+        coVerify(exactly = 0) { notifications.showMessageNotification(any(), any(), any(), any(), any(), any()) }
     }
 
     private fun known(verified: Boolean) = ContactEntity(

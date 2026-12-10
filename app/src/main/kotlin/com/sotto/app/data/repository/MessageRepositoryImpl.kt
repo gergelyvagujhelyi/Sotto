@@ -89,6 +89,8 @@ class MessageRepositoryImpl @Inject constructor(
     private val deliveryLog: com.sotto.app.connection.DeliveryLog,
     /** A call that never rang here, told of by its caller (MissedCallPayload), goes in the call history. */
     private val calls: javax.inject.Provider<com.sotto.app.call.CallManager>,
+    /** A received message and a request being accepted take turns (#112). */
+    private val arrivals: ArrivalTurn = ArrivalTurn(),
 ) : MessageRepository, GroupTransport {
 
     override val fileProgress: kotlinx.coroutines.flow.StateFlow<Map<String, Float>> get() = fileDrop.progress
@@ -1758,8 +1760,39 @@ class MessageRepositoryImpl @Inject constructor(
             albumId = media?.media?.album,
             albumIndex = media?.media?.albumIndex ?: 0,
         )
-        messageDao.insert(entity)
-        receivedIds.add(dto.messageId)
+        // Stored, counted and notified in one turn against a request being accepted (ArrivalTurn):
+        // Accept doesn't count it twice, nor take its notification away and post it again.
+        arrivals.take {
+            messageDao.insert(entity)
+            receivedIds.add(dto.messageId)
+            val shownText = messageDao.previewOf(entity, context)
+
+            // Asked and counted in one step against the chat being opened ([clearOpenedChatUnread]).
+            val isActive = openChatCount.withLock {
+                val open = conversationId == activeConversationId
+                updateConversationPreview(
+                    conversationId,
+                    dto.senderId,
+                    shownText,
+                    dto.timestamp,
+                    incrementUnread = !open,
+                )
+                open
+            }
+
+            // Show notification for messages outside the active conversation
+            if (!isActive) {
+                val senderName = contactDao.getByUserId(dto.senderId)?.displayName
+                    ?: dto.senderId.take(8)
+                notificationManager.showMessageNotification(
+                    senderId = dto.senderId,
+                    senderName = senderName,
+                    messageBody = shownText,
+                    conversationId = conversationId,
+                )
+            }
+        }
+        // After its turn: saying no to a direct file goes over the network.
         if (entity.mediaState == com.sotto.app.domain.model.FileState.DIRECT.wire) {
             // Offered phone to phone: take it when we may (our own consent, Wi-Fi); else
             // say no at once, so the sender puts it in the store without waiting.
@@ -1770,32 +1803,6 @@ class MessageRepositoryImpl @Inject constructor(
                     sendUnstored(dto.senderId, com.sotto.app.domain.model.DirectPayload.encode(dto.messageId, com.sotto.app.domain.model.DirectPayload.Kind.NO))
                 }
             }
-        }
-        val shownText = messageDao.previewOf(entity, context)
-
-        // Asked and counted in one step against the chat being opened ([clearOpenedChatUnread]).
-        val isActive = openChatCount.withLock {
-            val open = conversationId == activeConversationId
-            updateConversationPreview(
-                conversationId,
-                dto.senderId,
-                shownText,
-                dto.timestamp,
-                incrementUnread = !open,
-            )
-            open
-        }
-
-        // Show notification for messages outside the active conversation
-        if (!isActive) {
-            val senderName = contactDao.getByUserId(dto.senderId)?.displayName
-                ?: dto.senderId.take(8)
-            notificationManager.showMessageNotification(
-                senderId = dto.senderId,
-                senderName = senderName,
-                messageBody = shownText,
-                conversationId = conversationId,
-            )
         }
     }
 
@@ -1811,18 +1818,25 @@ class MessageRepositoryImpl @Inject constructor(
         if (!firstContact) return
 
         val conversationId = getOrCreateConversationId(senderId)
-        val isActive = conversationId == activeConversationId
         val wantsToConnect = context.getString(R.string.chat_preview_wants_to_connect)
-        // A line for the chat list, not a message: it isn't counted as unread. What they write
-        // counts itself, so their first message is one unread message, not two.
-        updateConversationPreview(conversationId, senderId, wantsToConnect, timestamp)
-        if (!isActive) {
-            notificationManager.showMessageNotification(
-                senderId = senderId,
-                senderName = contactDao.getByUserId(senderId)?.displayName ?: senderId.take(8),
-                messageBody = wantsToConnect,
-                conversationId = conversationId,
-            )
+        // A request (not someone added in person, whose chat starts accepted).
+        val request = conversationDao.getByIdOnce(conversationId)?.isApproved == false
+        // In one turn with Accept (ArrivalTurn): a request accepted as it comes in doesn't get its
+        // "Wants to connect" notification after Accept has settled it.
+        arrivals.take {
+            val isActive = conversationId == activeConversationId
+            // A line for the chat list, not a message: it isn't counted as unread. What they write
+            // counts itself, so their first message is one unread message, not two.
+            updateConversationPreview(conversationId, senderId, wantsToConnect, timestamp)
+            val acceptedSince = request && conversationDao.getByIdOnce(conversationId)?.isApproved == true
+            if (!isActive && !acceptedSince) {
+                notificationManager.showMessageNotification(
+                    senderId = senderId,
+                    senderName = contactDao.getByUserId(senderId)?.displayName ?: senderId.take(8),
+                    messageBody = wantsToConnect,
+                    conversationId = conversationId,
+                )
+            }
         }
     }
 

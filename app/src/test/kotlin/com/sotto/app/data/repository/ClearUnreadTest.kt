@@ -25,6 +25,8 @@ class ClearUnreadTest {
     private val messageDao = mockk<MessageDao>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
     private val messages = mockk<MessageRepository>(relaxed = true)
+    /** The turn a received message takes too (MessageRepositoryImpl). */
+    private val arrivals = ArrivalTurn()
     private val repository = ConversationRepositoryImpl(
         conversationDao = conversationDao,
         messageDao = messageDao,
@@ -32,6 +34,7 @@ class ClearUnreadTest {
         notificationManager = dagger.Lazy { notifications },
         blockedUserDao = mockk<BlockedUserDao>(relaxed = true),
         messages = dagger.Lazy { messages },
+        arrivals = arrivals,
     )
 
     @Test
@@ -123,30 +126,57 @@ class ClearUnreadTest {
     }
 
     @Test
-    fun `a message that comes while the request is accepted keeps its notification`() = runTest {
+    fun `Accept waits for a message being taken in, and then keeps the notification it posted`() = runTest {
         requestWaits()
-        // Nothing to read when Accept looks; the message is there once its notification was taken away.
-        coEvery { messageDao.unreadToNotify("conv-1") } returnsMany listOf(0, 1)
+        // A message is being stored, counted and notified (MessageRepositoryImpl, in its turn).
+        val stored = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val receiving = launch { arrivals.take { stored.await() } }
+        runCurrent()
 
-        repository.approveConversation("conv-1")
+        val accepting = launch { repository.approveConversation("conv-1") }
+        runCurrent()
+        // Accepted at once; the count and the notification wait for the message's turn.
+        coVerify { conversationDao.approve("conv-1") }
+        coVerify(exactly = 0) { conversationDao.capUnreadToUnseen(any()) }
 
-        verify { notifications.cancelNotification("conv-1", null) }
-        // With its sound: the message's own notification may have been cut off mid-alert.
-        coVerify { notifications.showMessageNotification("peer-1", "Cecilia", "", "conv-1", isReaction = false, silent = false) }
+        // Done: it is counted, and its notification lists it.
+        coEvery { messageDao.unreadToNotify("conv-1") } returns 1
+        stored.complete(Unit)
+        receiving.join()
+        accepting.join()
+
+        coVerify { conversationDao.capUnreadToUnseen("conv-1") }
+        // Before, Accept could take that notification away and post it again: it sounded twice.
+        verify(exactly = 0) { notifications.cancelNotification(any(), any()) }
+        nothingPosted()
     }
 
     @Test
-    fun `a message that is stored but not counted yet when the request is accepted gets no empty notification`() = runTest {
+    fun `a message that comes while a request is accepted waits for Accept's turn`() = runTest {
         requestWaits()
-        // Their first message is being taken in: its row is there at the second look, but the chat
-        // doesn't count it yet, and a notification lists what the chat counts. Asked for now, it
-        // would have nothing to list and would sound; the message posts its own in a moment.
-        coEvery { messageDao.unreadToNotify("conv-1") } returns 0
+        // Accept is asking whether there is anything to read.
+        val asking = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { messageDao.unreadToNotify("conv-1") } coAnswers {
+            asking.complete(Unit)
+            answer.await()
+            0
+        }
+        val accepting = launch { repository.approveConversation("conv-1") }
+        asking.await()
 
-        repository.approveConversation("conv-1")
+        // A message comes: its store, count and notification wait until Accept has settled its
+        // notification, so they can't fall between Accept's look and its cancel.
+        var taken = false
+        val receiving = launch { arrivals.take { taken = true } }
+        runCurrent()
+        assertEquals(false, taken)
 
+        answer.complete(Unit)
+        accepting.join()
+        receiving.join()
         verify { notifications.cancelNotification("conv-1", null) }
-        nothingPosted()
+        assertEquals(true, taken)
     }
 
     @Test
