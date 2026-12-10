@@ -32,7 +32,7 @@ class ConnectionLossTest {
     fun `the phone's network changes while the audio keeps arriving - nothing is said, and no chime after`() {
         val loss = ConnectionLoss()
         assertTrue(loss.suspect(now = 0))
-        // The audio watch reads every half second: something arrived each time.
+        // The call asks while it suspects: each time, something had just arrived.
         for (now in 0L..30_000L step 500) assertNull(loss.showsNow(now, silentMs = 0))
         assertTrue(loss.suspected)
         // The check after the change finds the call fine: it was never said, so no chime.
