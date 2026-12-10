@@ -8,7 +8,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 - **The last notification races from 0.7.49** (#112, #120)
   - **A message that comes the moment a request is accepted** sounds once. A received message is stored, counted and notified in one turn, and accepting a request takes its turn too. Before, Accept could take the message's notification away and post it again, so it sounded twice. A request from before 0.7.49 could also keep one unread too many.
-  - **The "Wants to connect" notification** no longer comes after a request was accepted, or the person added here, as their name arrived.
+  - **The "Wants to connect" notification** no longer comes after a request was accepted, or after the person's chat was made accepted here, as their name arrived.
   - **A photo, voice message or file that comes the moment a request is accepted** is kept. A request may only send text, and one that came as Accept was tapped could be decided on before Accept and stored after it, as a note in place of the photo.
   - **A notification that comes as Sotto takes away the "New messages" heading** stays. Android takes the notifications under a heading with it, and doesn't list one posted in the last moment. The heading is now looked at again once that moment is over: it neither takes the new notification with it nor stays behind alone.
   - **A notification that a change of notification sound took away** a moment after it came no longer comes back if a message in it is unsent or disappears within the next two seconds.
