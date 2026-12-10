@@ -848,7 +848,7 @@ private fun CallDurationTimer(connectedAt: Long) {
     )
 }
 
-/** True for a moment after a lost connection came back, to say so (the call also chimes). */
+/** True for a moment after a loss the call said is over, to say so (the call chimes, CallManager). */
 @Composable
 private fun rememberJustReconnected(reconnecting: Boolean): Boolean {
     var wasReconnecting by remember { mutableStateOf(false) }

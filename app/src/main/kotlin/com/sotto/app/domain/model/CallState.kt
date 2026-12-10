@@ -76,7 +76,11 @@ data class CallState(
     val answered: Boolean = false,
     /** True when the call uses hybrid PQC (ML-KEM-768 + X25519). */
     val pqcEstablished: Boolean = false,
-    /** Connected before, but the connection dropped: trying to get it back (network change). */
+    /**
+     * Connected before, and the call says its connection is lost ("Reconnecting…", the beeps).
+     * The work to get a connection back also runs while this is false: a loss is only said once
+     * it shows (CallManager, ConnectionLoss).
+     */
     val reconnecting: Boolean = false,
     /**
      * Connected, but nothing has arrived from the other phone for a while: its audio stopped, so
