@@ -253,6 +253,8 @@ class CallManager @Inject constructor(
         var showLossJob: Job? = null
         /** While a loss is suspected and not said: asks whether the other phone is still heard (listenForLoss). */
         var listenJob: Job? = null
+        /** When audio last arrived from the other phone: watchPeer's readings, and those asked for while a loss is suspected. */
+        var audioWatch: PeerAudioWatch? = null
         /** Follows the phone's default network during the call. */
         var networkJob: Job? = null
         /** Caller: waits to restart ICE (grace period, fresh relay socket). */
@@ -1848,9 +1850,9 @@ class CallManager @Inject constructor(
                 }
             }
         }
-        if (byIce && networkChangeOnly) {
+        if (networkChangeOnly && (byIce || certain)) {
             // Until now only our network had changed, which can't end the call (below): the
-            // limit counts from this report of ICE's, not from that change.
+            // limit counts from this (ICE's report, or the network gone), not from that change.
             callLink.lossJob?.cancel()
             callLink.lossJob = null
         }
@@ -1879,18 +1881,18 @@ class CallManager @Inject constructor(
     }
 
     /**
-     * While a loss is suspected and not yet said: asks WebRTC every [LOSS_LISTEN_INTERVAL_MS]
-     * how long ago the last audio arrived from the other phone, and says the loss once the
-     * silence shows it. Asked at the moment of suspicion, and not on a schedule of its own:
-     * ICE reports a gap of a second or two only after it is over (its checks stop for most of a
-     * second once the path is back, and the two seconds run out meanwhile), and by then audio
-     * arrives again. A call that suspects nothing asks nothing.
+     * While a loss is suspected and not yet said: reads every [LOSS_LISTEN_INTERVAL_MS] whether
+     * audio still arrives from the other phone, and says the loss once the silence shows it.
+     * Read from the moment of suspicion, and not on a schedule of its own: ICE reports a gap of
+     * a second or two only after it is over (its checks stop for most of a second once the path
+     * is back, and the two seconds run out meanwhile), and by then audio arrives again. A call
+     * that suspects nothing reads no more than watchPeer does.
      */
     private fun listenForLoss(callLink: CallLink) {
         if (callLink.listenJob?.isActive == true) return
         callLink.listenJob = scope.launch {
             while (link === callLink && callLink.loss.suspected && !callLink.loss.shown) {
-                val silentMs = askPeerSilence()?.silentMs
+                val silentMs = askPeerSilence(callLink)?.silentMs
                 if (link !== callLink) return@launch
                 showLossIfDue(callLink, silentMs)
                 kotlinx.coroutines.delay(LOSS_LISTEN_INTERVAL_MS)
@@ -1900,8 +1902,8 @@ class CallManager @Inject constructor(
 
     /**
      * Says the connection is lost ("Reconnecting…", the beeps) if it is suspected and the loss
-     * now shows. [silentMs]: how long nothing has arrived from the other phone, asked just now;
-     * null when not asked, or WebRTC couldn't say.
+     * now shows. [silentMs]: how long nothing has arrived from the other phone, read just now;
+     * null when not read.
      */
     private fun showLossIfDue(callLink: CallLink, silentMs: Long?) {
         val state = _callState.value ?: return
@@ -1916,15 +1918,22 @@ class CallManager @Inject constructor(
         startReconnectTone(callLink)
     }
 
-    /** WebRTC's answer to how long ago the last audio came from the other phone; [silentMs] is null when its report doesn't say. */
+    /** A reading of how long nothing has arrived from the other phone; [silentMs] is null before the call's audio is watched. */
     private class SilenceAnswer(val silentMs: Long?)
 
-    /** Asks WebRTC now how long ago the last audio arrived from the other phone; null when no answer comes in time. */
-    private suspend fun askPeerSilence(): SilenceAnswer? {
-        val engine = webRtcEngine ?: return null
-        val result = CompletableDeferred<SilenceAnswer>()
-        engine.audioSilence { result.complete(SilenceAnswer(it)) }
-        return kotlinx.coroutines.withTimeoutOrNull(STATS_TIMEOUT_MS) { result.await() }
+    /**
+     * Reads now how much audio has arrived from the other phone, into the call's
+     * [PeerAudioWatch], and gives the silence its readings have seen: 0 when audio came since
+     * the reading before. On the phone's steady clock; WebRTC's own times for the last packet
+     * move with the wall clock, which Android may set during a call. Null when the reading
+     * doesn't come in time.
+     */
+    private suspend fun askPeerSilence(callLink: CallLink): SilenceAnswer? {
+        val received = audioBytesNow()?.second ?: return null
+        if (link !== callLink) return null
+        val watch = callLink.audioWatch ?: return SilenceAnswer(null)
+        watch.silentFor(received, SystemClock.elapsedRealtime())
+        return SilenceAnswer(watch.silentAtLastReading)
     }
 
     private fun iceSaysConnected(): Boolean {
@@ -1948,13 +1957,17 @@ class CallManager @Inject constructor(
                 val connected = state != null && state.callId == callLink.callId &&
                     state.status == CallStatus.CONNECTED && state.connectedAt != null
                 if (event == NetworkEvent.LOST) {
-                    // No network at all: nothing can arrive, so say it now.
+                    // No network at all: nothing can arrive, so say it now. A check left from an
+                    // earlier change mustn't call that fine on ICE's word, which is out of date.
                     logInfo("Network lost during the call")
+                    callLink.recoveryJob?.cancel()
                     if (connected) onConnectionLost(callLink, "network lost", certain = true)
                     return@collect
                 }
                 logInfo("Network ${if (event == NetworkEvent.SWITCHED) "changed" else "back"} during the call: reconnecting to the relay")
                 webSocketClient.ensureConnected(urgent = true)
+                // A loss that was certain while there was no network is a suspicion again.
+                callLink.loss.networkBack()
                 if (connected) {
                     // The call's path may have gone with the old network, so the work to get
                     // it back starts now. But it may as well carry on (the call was on another
@@ -2028,6 +2041,7 @@ class CallManager @Inject constructor(
         callLink.peerWatchJob?.cancel()
         callLink.peerWatchJob = scope.launch {
             val watch = PeerAudioWatch(SystemClock.elapsedRealtime())
+            callLink.audioWatch = watch
             while (link === callLink) {
                 kotlinx.coroutines.delay(PEER_CHECK_INTERVAL_MS)
                 // No reading (stats didn't come): neither silence nor audio.
@@ -2154,9 +2168,9 @@ class CallManager @Inject constructor(
      * Our network changed, and the call suspects its connection before ICE noticed anything. If
      * the call carried on regardless (its path survived the switch), ICE never reports a drop,
      * and so never a recovery: the suspicion ends here, once ICE says connected and the other
-     * phone is heard (its last audio came less than [LOSS_HEARD_WITHIN_MS] ago). When WebRTC's
-     * report doesn't say when audio last came, or it gives no answer [RECOVERY_ASKS_UNANSWERED]
-     * times, ICE's word is taken, as it was before.
+     * phone is heard (audio came within the last [LOSS_HEARD_WITHIN_MS], by readings taken
+     * here). When [RECOVERY_ASKS_UNANSWERED] readings in a row don't come, ICE's word is taken,
+     * as it was before.
      *
      * ICE saying "connected" isn't enough: it goes on saying so for two to three seconds after a
      * path died (three checks unanswered), which used to end "Reconnecting…" with the chime in
@@ -2170,10 +2184,12 @@ class CallManager @Inject constructor(
             kotlinx.coroutines.delay(RECOVERY_CHECK_DELAY_MS)
             var unanswered = 0
             while (link === callLink && callLink.loss.suspected) {
-                val answer = askPeerSilence()
+                val answer = askPeerSilence(callLink)
                 if (link !== callLink || !callLink.loss.suspected) break
-                // No answer says nothing about the other phone: asked again, a few times.
-                if (answer == null && ++unanswered < RECOVERY_ASKS_UNANSWERED) {
+                // No reading says nothing about the other phone: read again, a few times.
+                if (answer != null) {
+                    unanswered = 0
+                } else if (++unanswered < RECOVERY_ASKS_UNANSWERED) {
                     kotlinx.coroutines.delay(RECOVERY_POLL_MS)
                     continue
                 }
@@ -2887,9 +2903,9 @@ class CallManager @Inject constructor(
         private const val STATS_TIMEOUT_MS = 2_000L
         /** How often the call checks that audio arrives from the other phone (watchPeer). */
         private const val PEER_CHECK_INTERVAL_MS = 2_000L
-        /** While a loss is suspected and not said: how often the call asks whether the other phone is heard. */
+        /** While a loss is suspected and not said: how often the call reads whether the other phone is heard. */
         private const val LOSS_LISTEN_INTERVAL_MS = 250L
-        /** The other phone counts as heard when its last audio came less than this ago (it sends 50 packets a second). */
+        /** The other phone counts as heard when the readings saw its audio come less than this ago. */
         private const val LOSS_HEARD_WITHIN_MS = 500L
         private val TERMINAL_STATUSES = CallStatus.values().filter { it.isOver }.toSet()
         /** End states whose reason takes reading: kept on screen for 4 s rather than 2. */

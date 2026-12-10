@@ -92,6 +92,14 @@ internal class ConnectionLoss {
         return by
     }
 
+    /**
+     * The phone has a network again after having none: the loss is no longer certain. It stays
+     * suspected, and said if it was, until the connection shows itself back.
+     */
+    fun networkBack() {
+        certain = false
+    }
+
     /** The connection is back, or was never gone. Returns whether its loss had been said. */
     fun back(): Boolean {
         val wasShown = shown
@@ -102,15 +110,6 @@ internal class ConnectionLoss {
         return wasShown
     }
 }
-
-/**
- * How long nothing has arrived, from a WebRTC stats report: the report's time ([reportTimeUs],
- * microseconds) less the time its audio stream gives for the last packet ([lastPacketMs],
- * milliseconds on the same clock). Null when the report gives none; never below zero (the two
- * are read a moment apart).
- */
-internal fun silenceMs(reportTimeUs: Double, lastPacketMs: Double?): Long? =
-    lastPacketMs?.let { (reportTimeUs / 1000.0 - it).toLong().coerceAtLeast(0) }
 
 /** What made a suspected loss show ([ConnectionLoss.showsNow]). */
 internal enum class LossShown {
