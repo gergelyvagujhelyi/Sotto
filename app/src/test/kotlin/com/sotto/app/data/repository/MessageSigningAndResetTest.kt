@@ -135,6 +135,7 @@ class MessageSigningAndResetTest {
             receiveRetries = receiveRetries,
             deliveryLog = deliveryLog,
             calls = javax.inject.Provider { mockk(relaxed = true) },
+            arrivals = ArrivalTurn(),
         )
 
     @After

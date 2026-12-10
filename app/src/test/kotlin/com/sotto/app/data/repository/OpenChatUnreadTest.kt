@@ -46,6 +46,9 @@ class OpenChatUnreadTest {
     private val keyManager = mockk<KeyManager>(relaxed = true)
     private val pqcProvider = mockk<PqcProvider>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
+    private val messageDao = mockk<MessageDao>(relaxed = true) { coEvery { getById(any()) } returns null }
+    /** The turn a request being accepted takes too (ConversationRepositoryImpl). */
+    private val arrivals = ArrivalTurn()
     private lateinit var repo: MessageRepositoryImpl
 
     /** The chat's unread count, as the database holds it. */
@@ -86,7 +89,7 @@ class OpenChatUnreadTest {
         coEvery { conversationDao.clearUnread("conv") } answers { unread = 0 }
 
         repo = MessageRepositoryImpl(
-            messageDao = mockk<MessageDao>(relaxed = true) { coEvery { getById(any()) } returns null },
+            messageDao = messageDao,
             conversationDao = conversationDao,
             contactDao = contactDao,
             apiService = apiService,
@@ -109,6 +112,7 @@ class OpenChatUnreadTest {
             receiveRetries = ReceiveRetries.inMemory(),
             deliveryLog = mockk<com.sotto.app.connection.DeliveryLog>(relaxed = true),
             calls = javax.inject.Provider { mockk(relaxed = true) },
+            arrivals = arrivals,
         )
     }
 
@@ -262,5 +266,26 @@ class OpenChatUnreadTest {
 
         // Stopped with the screen, the clear never came: the chat kept counting what was on screen.
         assertEquals(1, unread)
+    }
+
+    @Test
+    fun `a message that comes while a request is accepted is stored, counted and notified after Accept`() = runTest {
+        // Accept is settling the chat's notification (#112).
+        val accepting = CompletableDeferred<Unit>()
+        val accept = launch { arrivals.take { accepting.await() } }
+        runCurrent()
+
+        val receiving = launch { receive("Hej") }
+        runCurrent()
+        coVerify(exactly = 0) { messageDao.insert(any()) }
+        assertEquals(0, unread)
+        coVerify(exactly = 0) { notifications.showMessageNotification(any(), any(), any(), any(), any(), any()) }
+
+        accepting.complete(Unit)
+        accept.join()
+        receiving.join()
+        coVerify { messageDao.insert(any()) }
+        assertEquals(1, unread)
+        notified()
     }
 }

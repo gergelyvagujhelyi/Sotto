@@ -5,6 +5,7 @@ import com.sotto.app.data.local.dao.MessageDao
 import com.sotto.app.data.local.entity.ConversationEntity
 import com.sotto.app.domain.model.Conversation
 import com.sotto.app.domain.repository.ConversationRepository
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.datetime.Instant
@@ -21,6 +22,8 @@ class ConversationRepositoryImpl @Inject constructor(
     private val blockedUserDao: com.sotto.app.data.local.dao.BlockedUserDao,
     /** Clears an opened chat's count in one step with its messages being counted (#119). */
     private val messages: dagger.Lazy<com.sotto.app.domain.repository.MessageRepository>,
+    /** Accepting a request and a received message take turns (#112). */
+    private val arrivals: ArrivalTurn,
 ) : ConversationRepository {
 
     override fun getConversations(): Flow<List<Conversation>> {
@@ -73,25 +76,33 @@ class ConversationRepositoryImpl @Inject constructor(
 
     /** The user accepted this request: with Accept, or by adding the person themselves. */
     private suspend fun accept(conversationId: String) {
-        val chat = conversationDao.getByIdOnce(conversationId)
-        conversationDao.approve(conversationId)
-        chat ?: return
-        // Accepting their request makes a group member known only through a group a contact.
-        contactDao.clearGroupOnly(chat.contactId)
-        // It was no request (a chat made as accepted a moment ago): nothing of one to settle.
-        if (chat.isApproved) return
-        // Unread is what they wrote. A request from before 0.7.49 counted its "Wants to connect"
-        // too; every sweep lowers that, and this puts it right for one accepted before a sweep ran.
-        conversationDao.capUnreadToUnseen(conversationId)
-        // Whatever becomes of the notification, the request is accepted: no failure here is
-        // passed on to the caller, which has the user's name still to send. A caller that was
-        // stopped is stopped here, as it would be at its next step.
-        try {
-            settleRequestNotification(chat)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Exception) {
-        }
+        // In one turn with messages being received (ArrivalTurn): one decided on as a request's
+        // isn't stored after Accept, one stored but not counted yet isn't capped away and then
+        // counted on top, and none is counted or notified between asking whether there is anything
+        // to read and taking the notification away. Once begun it is done whole, also if its
+        // caller goes meanwhile.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { arrivals.take take@{
+            val chat = conversationDao.getByIdOnce(conversationId)
+            conversationDao.approve(conversationId)
+            chat ?: return@take
+            // Accepting their request makes a group member known only through a group a contact.
+            contactDao.clearGroupOnly(chat.contactId)
+            // It was no request (a chat made as accepted a moment ago): nothing of one to settle.
+            if (chat.isApproved) return@take
+            // Unread is what they wrote. A request from before 0.7.49 counted its "Wants to connect"
+            // too; every sweep lowers that, and this puts it right for one accepted before a sweep ran.
+            conversationDao.capUnreadToUnseen(conversationId)
+            // Whatever becomes of the notification, the request is accepted: no failure here is
+            // passed on to the caller, which has the user's name still to send.
+            try {
+                settleRequestNotification(chat)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        } }
+        // A caller that was stopped is stopped here, as it would be at its next step.
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
     }
 
     /**
@@ -104,16 +115,10 @@ class ConversationRepositoryImpl @Inject constructor(
         // None in the shade (accepted in the open chat, or swiped away): nothing to take away,
         // and nothing to put back below. One posted a moment ago counts, though Android may not list it yet.
         if (!notifications.showsOrJustPosted(chat.id)) return
-        // What a notification lists: their messages that the chat counts as unread.
+        // What a notification lists: their messages that the chat counts as unread. None comes
+        // between this and the cancel: a received message waits for Accept's turn ([accept]).
         if (messageDao.unreadToNotify(chat.id) > 0) return
         notifications.cancelNotification(chat.id)
-        // A message that came just now posted its notification under the same id, and it went
-        // too: it comes back, with its sound, which may have been cut off. Not for a message that
-        // is stored but not counted yet: a notification would have nothing to list for it, and
-        // it posts its own in a moment.
-        if (messageDao.unreadToNotify(chat.id) > 0) {
-            notifications.showMessageNotification(chat.contactId, chat.contactDisplayName, "", chat.id)
-        }
     }
 
     override suspend fun clearUnread(conversationId: String) {

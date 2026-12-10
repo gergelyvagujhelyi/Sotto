@@ -47,6 +47,26 @@ class ChatNotificationManager @Inject constructor(
      */
     private val postedAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
 
+    /**
+     * The channel each 1:1 or group message notification was last posted on, with when (as in
+     * [postedAt]), by its id ([deleteChannels]). Forgotten with that post.
+     */
+    private val postedOn = java.util.concurrent.ConcurrentHashMap<Int, Pair<String, Long>>()
+
+    /** Posting a notification and the summary's cancel, one at a time ([cancelEmptyGroupSummary]). */
+    private val summaryLock = Any()
+
+    /** What was cancelled while the summary's cancel is put off, for its later look ([cancelEmptyGroupSummary]). Under [summaryLock]. */
+    private val deferredGone = mutableListOf<ShownNotification>()
+
+    /**
+     * Looks at the summary again a moment later ([checkSummaryLater]), off the main thread: the
+     * check waits for a post going on, and asks Android what it lists. Declared before init.
+     */
+    private val summaryCheck by lazy {
+        android.os.Handler(android.os.HandlerThread("summary-check").apply { start() }.looper)
+    }
+
     /** When Sotto last cancelled each notification (elapsedRealtime), by its id; see [showsNow]. */
     private val cancelledAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
 
@@ -169,19 +189,28 @@ class ChatNotificationManager @Inject constructor(
     /**
      * Deletes the channels [ids]. Their notifications go with them, and the summary over them may
      * be all that's left: it goes then. Android still lists them for a moment after the call,
-     * so they are left out by how they were listed before ([summaryStandsAlone]).
+     * so they are left out by how they were listed before ([summaryStandsAlone]). One posted on
+     * them a moment ago, which Android may not list yet, goes too ([postedOn]): it no longer
+     * counts as just posted.
      */
     private fun deleteChannels(manager: NotificationManager, ids: List<String>) {
         val gone = shown().orEmpty().filter { it.channel in ids }
-        val before = gone.associate { it.id to Pair(postedAt[it.id], postedReactions[it.id]) }
+        val now = android.os.SystemClock.elapsedRealtime()
+        val unlisted = postedOn.filter { (id, posted) ->
+            posted.first in ids && gone.none { it.id == id } && postedAt[id] == posted.second && justPosted(posted.second, now)
+        }.keys
+        val goneIds = gone.map { it.id } + unlisted
+        val before = goneIds.associateWith { Pair(postedAt[it], postedReactions[it]) }
         ids.forEach { manager.deleteNotificationChannel(it) }
-        gone.forEach {
-            cancelledAt[it.id] = android.os.SystemClock.elapsedRealtime()
-            forget(it.id, before[it.id]?.first, before[it.id]?.second)
+        goneIds.forEach {
+            cancelledAt[it] = android.os.SystemClock.elapsedRealtime()
+            forget(it, before[it]?.first, before[it]?.second)
             // A refresh going on doesn't put it back on the new channel.
-            cancels.merge(it.id, 1, Int::plus)
+            cancels.merge(it, 1, Int::plus)
         }
         cancelEmptyGroupSummary(gone)
+        // Android may list those a moment more, and they keep the summary: look again after.
+        if (unlisted.isNotEmpty()) checkSummaryLater()
     }
 
     /**
@@ -677,27 +706,32 @@ class ChatNotificationManager @Inject constructor(
      * notification for a deleted channel is dropped.
      */
     @Synchronized
-    private fun postOn(kind: SoundKind, id: Int, builder: NotificationCompat.Builder) =
-        post(id, builder.setChannelId(channelId(kind)).build(), chat = true)
+    private fun postOn(kind: SoundKind, id: Int, builder: NotificationCompat.Builder) {
+        val channel = channelId(kind)
+        post(id, builder.setChannelId(channel).build(), chat = true, channel = channel)
+    }
 
     /**
      * Post [notification] if notifications are allowed. The callers check first too, but the
      * user can take the permission back at any moment, and then Android throws instead.
+     * One at a time with [cancelEmptyGroupSummary] ([summaryLock]), which mustn't take the summary
+     * away from under a notification being posted.
      */
-    private fun post(id: Int, notification: android.app.Notification, chat: Boolean = false) {
+    private fun post(id: Int, notification: android.app.Notification, chat: Boolean = false, channel: String? = null): Unit = synchronized(summaryLock) {
         if (!hasNotificationPermission()) return
         val at = android.os.SystemClock.elapsedRealtime()
         // A chat's notification swiped away no longer counts as just posted ([dismissed]).
         if (chat) notification.deleteIntent = dismissIntent(id, at)
         // Before it is posted: a cancel from now on (the chat opened) forgets it again.
+        if (channel != null) postedOn[id] = channel to at
         postedAt[id] = at
         try {
             NotificationManagerCompat.from(context).notify(id, notification)
         } catch (_: SecurityException) {
             // The permission went away just now: nothing to show.
-            postedAt.remove(id, at)
+            forget(id, at, null)
         } catch (e: RuntimeException) {
-            postedAt.remove(id, at)
+            forget(id, at, null)
             throw e
         }
     }
@@ -721,6 +755,7 @@ class ChatNotificationManager @Inject constructor(
      */
     fun dismissed(id: Int, at: Long) {
         if (!postedAt.remove(id, at)) return
+        forgetChannel(id, at)
         postedReactions.remove(id)
         // A refresh going on doesn't put it back either.
         cancels.merge(id, 1, Int::plus)
@@ -744,13 +779,35 @@ class ChatNotificationManager @Inject constructor(
         context.getSystemService(NotificationManager::class.java)?.activeNotifications
             ?.map { ShownNotification(it.id, it.notification.group, it.postTime, it.notification.channelId) }
 
-    /** Drop the summary once no chat notification is left under it. [gone]: cancelled a moment ago ([summaryStandsAlone]). */
-    private fun cancelEmptyGroupSummary(gone: List<ShownNotification> = emptyList()) {
+    /**
+     * Drop the summary once no chat notification is left under it. [gone]: cancelled a moment ago
+     * ([summaryStandsAlone]). Android takes a group's notifications with its summary: while one
+     * was posted a moment ago, which it may not list yet ([postedJustNow]), the summary is looked
+     * at again once that moment is over instead, so it neither takes that one with it nor stays
+     * behind alone.
+     */
+    private fun cancelEmptyGroupSummary(gone: List<ShownNotification> = emptyList()): Unit = synchronized(summaryLock) {
+        // With what was cancelled while it was put off: Android may still list that too.
+        val allGone = deferredGone + gone
+        deferredGone.clear()
+        if (postedJustNow(postedAt, GROUP_SUMMARY_ID, android.os.SystemClock.elapsedRealtime())) {
+            deferredGone += allGone
+            checkSummaryLater()
+            return
+        }
         val shown = shown() ?: return
-        if (summaryStandsAlone(shown, gone, GROUP_SUMMARY_ID, GROUP_CHATS)) {
+        if (summaryStandsAlone(shown, allGone, GROUP_SUMMARY_ID, GROUP_CHATS)) {
             NotificationManagerCompat.from(context).cancel(GROUP_SUMMARY_ID)
         }
     }
+
+    /** Looks at the summary again once the notifications posted a moment ago are listed ([cancelEmptyGroupSummary]). */
+    private fun checkSummaryLater() {
+        summaryCheck.removeCallbacksAndMessages(null)
+        // On its own thread: nothing above it would catch a failure (the notification service restarting).
+        summaryCheck.postDelayed({ runCatching { cancelEmptyGroupSummary() } }, JUST_POSTED_MS + SUMMARY_RECHECK_MARGIN_MS)
+    }
+
 
     fun cancelNotification(conversationId: String, contactId: String? = null) {
         val compat = NotificationManagerCompat.from(context)
@@ -775,8 +832,16 @@ class ChatNotificationManager @Inject constructor(
 
     /** Forgets that the notification [id] was posted at [at] with [reaction]; not what a later post under it noted. */
     private fun forget(id: Int, at: Long?, reaction: Posted?) {
-        at?.let { postedAt.remove(id, it) }
+        at?.let {
+            postedAt.remove(id, it)
+            forgetChannel(id, it)
+        }
         reaction?.let { postedReactions.remove(id, it) }
+    }
+
+    /** Forgets the channel the notification [id] was posted on at [at]; not a later post's. */
+    private fun forgetChannel(id: Int, at: Long) {
+        postedOn.computeIfPresent(id) { _, posted -> posted.takeIf { it.second != at } }
     }
 
     private fun hasNotificationPermission(): Boolean {
@@ -804,6 +869,8 @@ class ChatNotificationManager @Inject constructor(
         const val EXTRA_OPEN_CHATS = "open_chats"
         private const val GROUP_CHATS = "com.sotto.app.CHATS"
         private const val GROUP_SUMMARY_ID = 0x5C11
+        /** How much after [JUST_POSTED_MS] the summary is looked at again ([cancelEmptyGroupSummary]). */
+        private const val SUMMARY_RECHECK_MARGIN_MS = 250L
         private const val MISSED_CALL_PREFIX = "missed-call-"
         /** In a missed-call notification's extras: how many calls it counts. */
         private const val EXTRA_MISSED_CALLS = "com.sotto.app.MISSED_CALLS"
@@ -834,6 +901,15 @@ internal data class KeptReaction(val at: Long, val target: String, val reactor: 
     /** Whether it can be listed under the preview setting [mode]: there its words are shown, and must have been kept. */
     fun listable(mode: LockScreenPreviewMode): Boolean = mode != LockScreenPreviewMode.SHOW_ALL || text != null
 }
+
+/**
+ * Whether a notification other than the summary [summaryId] was posted a moment ago, going by
+ * [postedAt] (when each was posted, by id; see [justPosted]), at [now]. Android lists one a
+ * little after the call that posts it, and takes the notifications under a summary it is told
+ * to cancel with it: a summary cancelled then took a message's notification just posted.
+ */
+internal fun postedJustNow(postedAt: Map<Int, Long>, summaryId: Int, now: Long): Boolean =
+    postedAt.any { (id, at) -> id != summaryId && justPosted(at, now) }
 
 /**
  * Whether the summary [summaryId] of [group] has nothing left under it, going by what Android
