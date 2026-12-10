@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.7.54 — 2026-12-10
+
 - **The last notification races from 0.7.49** (#112, #120)
   - **A message that comes the moment a request is accepted** sounds once. A received message is stored, counted and notified in one turn, and accepting a request takes its turn too. Before, Accept could take the message's notification away and post it again, so it sounded twice. A request from before 0.7.49 could also keep one unread too many.
   - **The "Wants to connect" notification** no longer comes after a request was accepted, or the person added here, as their name arrived.
