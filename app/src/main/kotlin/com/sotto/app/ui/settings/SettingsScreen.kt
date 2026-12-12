@@ -43,7 +43,6 @@ import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.DoneAll
@@ -437,7 +436,6 @@ fun SettingsScreen(
         onScreenSecurityChange = viewModel::updateScreenSecurity,
         onDirectCallsChange = viewModel::updateDirectCalls,
         onHighQualityCallsChange = viewModel::updateHighQualityCalls,
-        onAmoledBlackChange = viewModel::updateAmoledBlack,
         onLevelVoicesChange = viewModel::updateLevelVoices,
         onWebRtcVoiceProcessingChange = viewModel::updateWebRtcVoiceProcessing,
         onBackgroundConnectionChange = { on ->
@@ -497,7 +495,6 @@ fun SettingsContent(
     onScreenSecurityChange: (Boolean) -> Unit,
     onDirectCallsChange: (Boolean) -> Unit,
     onHighQualityCallsChange: (Boolean) -> Unit = {},
-    onAmoledBlackChange: (Boolean) -> Unit = {},
     onLevelVoicesChange: (Boolean) -> Unit = {},
     onWebRtcVoiceProcessingChange: (Boolean) -> Unit = {},
     onBackgroundConnectionChange: (Boolean) -> Unit,
@@ -697,21 +694,14 @@ fun SettingsContent(
                     )
                 }
 
-                // Pure black, and the language: Android 13+ keeps a language per app; before that,
-                // or on a phone without Android's page for it, the phone's language applies and
-                // there's no Language row.
+                // The language: Android 13+ keeps a language per app; before that, or on a phone
+                // without Android's page for it, the phone's language applies and there's no
+                // Language row.
                 val context = LocalContext.current
                 val languagePage = remember(context) { languageSettingsIntent(context) }
-                Spacer(Modifier.height(16.dp))
-                SettingsGroup {
-                    SettingsSwitchRow(
-                        icon = Icons.Rounded.DarkMode,
-                        title = stringResource(R.string.settings_amoled_title),
-                        subtitle = stringResource(R.string.settings_amoled_subtitle),
-                        checked = settings.amoledBlack,
-                        onCheckedChange = onAmoledBlackChange,
-                    )
-                    if (languagePage != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (languagePage != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Spacer(Modifier.height(16.dp))
+                    SettingsGroup {
                         LanguageRow(languagePage)
                     }
                 }

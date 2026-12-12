@@ -4,6 +4,9 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Dark mode is always pure black** — The Pure black switch in Settings is gone: dark mode now always has the black backgrounds it gave (cards and raised surfaces a shade lighter), which also save battery on phones with an OLED screen. Light mode is unchanged. A call and the QR scanner are black in dark mode, and keep their dark grey in light mode, as with the switch on. The window Android shows while Sotto or a call opens is now black in dark mode too: before, it couldn't read the switch and showed the dark grey for a moment. Language is now alone in its group in Settings, and on a phone without a Language row the group is gone.
+- **The top of Chats and Settings no longer flashes dark while you scroll** — On a grey background (light mode, and dark mode without Pure black before this version), the top bar turned darker as the list scrolled under it and light again once it had settled: halfway through, it was mid grey on the light page (169 against 242) and nearly black on the dark grey one (12 against 22). The bar faded from "transparent", which is black with no opacity, to the background colour, and so passed through a darker shade on the way. It now keeps the background colour and fades only its opacity. Measured on the Note 9 with the bar held halfway: the old build darkened as described, this one matches the page exactly (242 on 242 in light mode, and 0 on 0 in the black dark mode).
+
 ## 0.7.55 — 2026-12-10
 
 - **A call no longer says "Reconnecting…" while you are talking** — In the middle of a call, one of the two phones would beep and show "Reconnecting…", then play the chime and show "Reconnected" a moment later, while both people could hear each other and the other phone showed nothing. Sotto said it at once on two signs, and neither means the sound has stopped.

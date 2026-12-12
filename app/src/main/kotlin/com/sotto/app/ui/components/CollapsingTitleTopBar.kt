@@ -77,6 +77,10 @@ fun CollapsingTitleTopBar(
     val collapsedScale = MaterialTheme.typography.titleLarge.fontSize.value / largeStyle.fontSize.value
     val pivotX = if (LocalLayoutDirection.current == LayoutDirection.Rtl) 1f else 0f
     val contentColor = MaterialTheme.colorScheme.onSurface
+    // Color.Transparent is black with no opacity: fading from it to a grey background
+    // would pass through dark grey halfway, and the bar would flash dark while scrolling.
+    // A see-through start therefore keeps the scrolled colour and fades only its opacity.
+    val startColor = if (containerColor.alpha == 0f) scrolledContainerColor.copy(alpha = 0f) else containerColor
 
     // The scroll position is only read while laying out and drawing, so scrolling doesn't
     // recompose the screen on every frame.
@@ -84,7 +88,7 @@ fun CollapsingTitleTopBar(
         modifier
             .drawBehind {
                 val fraction = FastOutLinearInEasing.transform(state.collapsedFraction)
-                drawRect(lerp(containerColor, scrolledContainerColor, fraction))
+                drawRect(lerp(startColor, scrolledContainerColor, fraction))
             }
             .windowInsetsPadding(windowInsets),
     ) {

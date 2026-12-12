@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Keep in sync with the background in ui/theme/Theme.kt (DarkColors). -->
-    <color name="window_background">#FF161616</color>
+    <!-- Dark mode is pure black: keep in sync with ui/theme/Theme.kt (DarkColors), checked by
+         CallWindowColorTest. The call is black in dark mode too, like the rest of the app. -->
+    <color name="window_background">#FF000000</color>
+    <color name="call_window_background">#FF000000</color>
 </resources>

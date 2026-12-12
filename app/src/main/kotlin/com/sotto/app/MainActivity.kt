@@ -45,9 +45,6 @@ import com.sotto.app.ui.contacts.PREFILLED_SHARE_CODE_KEY
 import com.sotto.app.ui.navigation.ChatNavGraph
 import com.sotto.app.ui.navigation.Routes
 import com.sotto.app.ui.theme.SottoTheme
-import com.sotto.app.ui.theme.AmoledStartCopy
-import com.sotto.app.ui.theme.WindowBackgroundFollows
-import com.sotto.app.ui.theme.rememberAmoledBlack
 import com.sotto.app.update.AppUpdateNotifier
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.filterNotNull
@@ -112,12 +109,8 @@ class MainActivity : ComponentActivity() {
         callNotifier.createChannels()
         appUpdateNotifier.createChannel(onlyIfExists = true)
 
-        // Pure black (Settings): Compose's first frame already in it, without waiting on DataStore.
-        val amoledAtStart = AmoledStartCopy.read(this)
         setContent {
-            val amoledBlack = rememberAmoledBlack(settingsRepository, amoledAtStart)
-            WindowBackgroundFollows(amoledBlack)
-            SottoTheme(amoledBlack = amoledBlack) {
+            SottoTheme {
                 var showDbResetDialog by remember {
                     mutableStateOf(DatabaseModule.databaseWasReset)
                 }
