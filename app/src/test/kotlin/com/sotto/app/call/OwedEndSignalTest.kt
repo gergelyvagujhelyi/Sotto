@@ -8,27 +8,28 @@ import org.junit.Test
 class OwedEndSignalTest {
     @Test
     fun `one kept reads back as it was`() {
-        val owed = OwedEndSignal("call-1", "peer", "call_hangup", 1_000)
+        val owed = OwedEndSignal("call-1", "peer", "call_hangup", 1_000, senderId = "me")
         assertEquals(owed, OwedEndSignal.decode("call-1", owed.encode()))
     }
 
     @Test
     fun `what can't be read is dropped`() {
-        assertNull(OwedEndSignal.decode("call-1", "call_hangup|peer"))
-        assertNull(OwedEndSignal.decode("call-1", "call_hangup|peer|soon"))
-        assertNull(OwedEndSignal.decode("call-1", "|peer|5"))
-        assertNull(OwedEndSignal.decode("", "call_hangup|peer|5"))
+        assertNull(OwedEndSignal.decode("call-1", "call_hangup|peer|5"))
+        assertNull(OwedEndSignal.decode("call-1", "call_hangup|peer|soon|me"))
+        assertNull(OwedEndSignal.decode("call-1", "|peer|5|me"))
+        assertNull(OwedEndSignal.decode("call-1", "call_hangup|peer|5|"))
+        assertNull(OwedEndSignal.decode("", "call_hangup|peer|5|me"))
     }
 
     @Test
     fun `only the last two minutes' are still owed, oldest first`() {
         val now = 10 * 60_000L
         val stored = mapOf(
-            "fresh" to "call_hangup|a|${now - 1_000}",
-            "older" to "call_reject|b|${now - OWED_END_SIGNAL_TTL_MS}",
-            "too old" to "call_hangup|c|${now - OWED_END_SIGNAL_TTL_MS - 1}",
+            "fresh" to "call_hangup|a|${now - 1_000}|me",
+            "older" to "call_reject|b|${now - OWED_END_SIGNAL_TTL_MS}|me",
+            "too old" to "call_hangup|c|${now - OWED_END_SIGNAL_TTL_MS - 1}|me",
             // The clock was set back since: its age can't be told.
-            "from the future" to "call_hangup|d|${now + 5_000}",
+            "from the future" to "call_hangup|d|${now + 5_000}|me",
             "broken" to "nonsense",
         )
         assertEquals(listOf("older", "fresh"), stillOwed(stored, now).map { it.callId })

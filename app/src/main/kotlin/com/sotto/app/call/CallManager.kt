@@ -2520,7 +2520,9 @@ class CallManager @Inject constructor(
      * the next start ([sendOwedEndSignals]).
      */
     private fun sendEndSignal(peerId: String, signalType: String, callId: String): kotlinx.coroutines.Job {
-        val owed = OwedEndSignal(callId, peerId, signalType, System.currentTimeMillis())
+        // Without an account nothing can be signed or sent: sendSignal gives up at once as well.
+        val me = keyManager.getUserId() ?: return scope.launch { logWarn("No account: $signalType not sent") }
+        val owed = OwedEndSignal(callId, peerId, signalType, System.currentTimeMillis(), senderId = me)
         try {
             owedEndSignals.owe(owed)
         } catch (e: Exception) {
@@ -2553,14 +2555,20 @@ class CallManager @Inject constructor(
     /** A retry was asked for while [owedRetryJob] ran: it goes round once more. Main thread only. */
     private var owedRetryAgain = false
 
+    /** The relay's rate limit refused one: the next retry waits [RATE_LIMITED_RETRY_MS]. Main thread only. */
+    private var owedRateLimited = false
+
     /**
      * Sends [owed]; once the relay has it, it's no longer owed. Its tries stop after
      * [END_SIGNAL_DEADLINE_MS] (each can wait out a connection's timeouts), within the call
      * service's wait for it: what didn't go out is tried again later ([sendOwedEndSignals]).
      */
     private suspend fun payOwed(owed: OwedEndSignal): Boolean {
+        var refused: Int? = null
         val result = try {
-            withTimeoutOrNull(END_SIGNAL_DEADLINE_MS) { sendSignal(owed.peerId, owed.type, owed.callId, "") }
+            withTimeoutOrNull(END_SIGNAL_DEADLINE_MS) {
+                sendSignal(owed.peerId, owed.type, owed.callId, "", onRefused = { refused = it })
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -2578,7 +2586,17 @@ class CallManager @Inject constructor(
                 true
             }
             null -> {
+                val status = refused
+                if (status != null && status !in REFUSED_FOR_NOW) {
+                    // Refused for good (the other account is gone, say): the same request would be
+                    // refused every time.
+                    logWarn("${owed.type} refused by the relay ($status): not tried again")
+                    owedEndSignals.paid(owed.callId)
+                    return true
+                }
                 logWarn("${owed.type} not sent: tried again shortly, and when the relay or a network is back")
+                // A rate limit is given time to pass; more tries would only use it up.
+                if (status == 429) owedRateLimited = true
                 retryOwedSoon()
                 false
             }
@@ -2603,7 +2621,9 @@ class CallManager @Inject constructor(
             try {
                 do {
                     owedRetryAgain = false
-                    kotlinx.coroutines.delay(OWED_RETRY_INTERVAL_MS)
+                    val wait = if (owedRateLimited) RATE_LIMITED_RETRY_MS else OWED_RETRY_INTERVAL_MS
+                    owedRateLimited = false
+                    kotlinx.coroutines.delay(wait)
                 } while (sendOwedEndSignals() || owedRetryAgain)
             } finally {
                 owedEndSignals.finished()
@@ -2636,7 +2656,15 @@ class CallManager @Inject constructor(
                     return false
                 }
                 left = false
+                val me = keyManager.getUserId()
                 for (signal in owed) {
+                    if (signal.senderId != me) {
+                        // Another account's (this one was deleted and set up again since): not
+                        // for this one to send, signed as itself.
+                        logInfo("Dropping a ${signal.type} owed by another account")
+                        owedEndSignals.paid(signal.callId)
+                        continue
+                    }
                     if (signal.callId in endSignalsSending) {
                         // On its way now: still owed until it has gone (a retry looks again).
                         left = true
@@ -2668,7 +2696,14 @@ class CallManager @Inject constructor(
      * Returns true if the signal was delivered immediately via WebSocket,
      * false if accepted-but-not-delivered, null if all attempts failed.
      */
-    private suspend fun sendSignal(peerId: String, signalType: String, callId: String, payload: String): Boolean? {
+    private suspend fun sendSignal(
+        peerId: String,
+        signalType: String,
+        callId: String,
+        payload: String,
+        /** Told the relay's status when it refused the signal (a 4xx: sending it again won't help, mostly). */
+        onRefused: ((Int) -> Unit)? = null,
+    ): Boolean? {
         val encrypted = if (payload.isNotEmpty()) encryptPayload(peerId, callId, payload) else ""
         val senderId = keyManager.getUserId() ?: return null
         // Attach KEM ciphertext to the call_offer (initiator → responder)
@@ -2723,6 +2758,7 @@ class CallManager @Inject constructor(
                 if (e is ApiHttpException && e.isClientError) {
                     // Refused (rate limit, unknown recipient …): the same request would be refused again.
                     logWarn("Signal $signalType refused by the relay (${e.status})")
+                    onRefused?.invoke(e.status)
                     return null
                 }
                 logWarn("Failed to send signal $signalType (attempt ${attempt + 1}/$attempts): ${e.message}")
@@ -3043,6 +3079,15 @@ class CallManager @Inject constructor(
 
         /** How often a call's ending signal that failed is tried again, within its two minutes. */
         private const val OWED_RETRY_INTERVAL_MS = 5_000L
+
+        /** The retry's wait after the relay's rate limit refused one. */
+        private const val RATE_LIMITED_RETRY_MS = 30_000L
+
+        /**
+         * Refusals that may pass: not signed in yet (a key rotation pending), a request that took
+         * too long, a rate limit. Any other 4xx is for good.
+         */
+        private val REFUSED_FOR_NOW = setOf(401, 408, 429)
         /**
          * Caller side: how long a call may go unanswered before the caller gives up (ms). A minute:
          * the other phone can only ring once its push wakes it, and that push sometimes arrives 30
