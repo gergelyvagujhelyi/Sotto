@@ -394,15 +394,6 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun updateAmoledBlack(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsMutex.withLock {
-                val current = settingsRepository.getPrivacySettings().first()
-                settingsRepository.updatePrivacySettings(current.copy(amoledBlack = enabled))
-            }
-        }
-    }
-
     fun updateLevelVoices(enabled: Boolean) {
         viewModelScope.launch {
             settingsMutex.withLock {
