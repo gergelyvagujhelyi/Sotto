@@ -1068,7 +1068,9 @@ class CallManager @Inject constructor(
         // Only before an answer: a valid call_answer replaces this with the connect timeout.
         if (state != null && state.callId == callId && state.status in setOf(CallStatus.RINGING, CallStatus.CONNECTING)) {
             logWarn("Ringing timeout — no answer after ${RINGING_TIMEOUT_MS / 1000}s")
-            sendEndSignal(state.peerId, "call_hangup", callId).join()
+            // Kept and ended in one step, without waiting for the send: an answer that came
+            // meanwhile would cancel this job and leave a hangup on its way to a call going on.
+            sendEndSignal(state.peerId, "call_hangup", callId)
             endCall(CallStatus.UNAVAILABLE, callId)
         }
     }
@@ -1079,7 +1081,9 @@ class CallManager @Inject constructor(
         val state = _callState.value
         if (state != null && state.callId == callId && state.status == CallStatus.CONNECTING) {
             logWarn("Connect timeout — not connected ${CONNECT_TIMEOUT_MS / 1000}s after the answer")
-            sendEndSignal(state.peerId, "call_hangup", callId).join()
+            // Kept and ended in one step, without waiting for the send: an answer that came
+            // meanwhile would cancel this job and leave a hangup on its way to a call going on.
+            sendEndSignal(state.peerId, "call_hangup", callId)
             endCall(CallStatus.FAILED, callId)
         }
     }
