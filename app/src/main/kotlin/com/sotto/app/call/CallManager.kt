@@ -2550,6 +2550,9 @@ class CallManager @Inject constructor(
     /** Tries what is owed again every [OWED_RETRY_INTERVAL_MS] after a failed send. */
     private var owedRetryJob: kotlinx.coroutines.Job? = null
 
+    /** A retry was asked for while [owedRetryJob] ran: it goes round once more. Main thread only. */
+    private var owedRetryAgain = false
+
     /**
      * Sends [owed]; once the relay has it, it's no longer owed. Its tries stop after
      * [END_SIGNAL_DEADLINE_MS] (each can wait out a connection's timeouts), within the call
@@ -2585,19 +2588,23 @@ class CallManager @Inject constructor(
     /**
      * After a send that failed: what is owed is tried again every [OWED_RETRY_INTERVAL_MS] until
      * none is left, also while the socket and the network stay as they are (the relay refused it
-     * for a moment: a key rotation pending, a rate limit). It ends with the last one's two
-     * minutes. Counted as on its way, so the call's service waits for it, as long as it waits.
+     * for a moment: a key rotation pending, a rate limit). Each owed signal is dropped two minutes
+     * after it was first owed ([OwedEndSignals.due]), so this ends. Asked for again while it runs
+     * (another send failed meanwhile), it goes round at least once more. Counted as on its way,
+     * so the call's service waits for it, as long as it waits.
      */
     private fun retryOwedSoon() {
-        if (owedRetryJob?.isActive == true) return
+        if (owedRetryJob?.isActive == true) {
+            owedRetryAgain = true
+            return
+        }
         owedEndSignals.started()
         owedRetryJob = scope.launch {
             try {
-                val until = SystemClock.elapsedRealtime() + OWED_END_SIGNAL_TTL_MS
-                while (SystemClock.elapsedRealtime() < until) {
+                do {
+                    owedRetryAgain = false
                     kotlinx.coroutines.delay(OWED_RETRY_INTERVAL_MS)
-                    if (!sendOwedEndSignals()) break
-                }
+                } while (sendOwedEndSignals() || owedRetryAgain)
             } finally {
                 owedEndSignals.finished()
             }
