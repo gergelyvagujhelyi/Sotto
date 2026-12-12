@@ -33,4 +33,18 @@ class OwedEndSignalTest {
         )
         assertEquals(listOf("older", "fresh"), stillOwed(stored, now).map { it.callId })
     }
+
+    @Test
+    fun `deleting the account forgets every ending still owed, on disk at once`() {
+        val editor = io.mockk.mockk<android.content.SharedPreferences.Editor>(relaxed = true)
+        val prefs = io.mockk.mockk<android.content.SharedPreferences> { io.mockk.every { edit() } returns editor }
+        val context = io.mockk.mockk<android.content.Context> {
+            io.mockk.every { getSharedPreferences("call_owed_signals", android.content.Context.MODE_PRIVATE) } returns prefs
+        }
+        OwedEndSignals.forget(context)
+        io.mockk.verifyOrder {
+            editor.clear()
+            editor.commit()
+        }
+    }
 }
