@@ -75,6 +75,23 @@
     <string name="diag_not_allowed">Not allowed</string>
     <!-- How long opening the encrypted database took when Sotto last started; its value is "12 ms" or diag_database_derived -->
     <string name="diag_database">Database opened (this start of Sotto)</string>
+    <!-- Why Android last ended Sotto's process (ApplicationExitInfo): a reason, then when -->
+    <string name="diag_app_stopped">Sotto stopped</string>
+    <string name="diag_app_stopped_value">%1$s, %2$s</string>
+    <string name="diag_app_stopped_detail">%1$s, %2$s (%3$s)</string>
+    <string name="diag_exit_self">Closed itself</string>
+    <string name="diag_exit_signaled">Ended by Android</string>
+    <string name="diag_exit_low_memory">Ended for memory</string>
+    <string name="diag_exit_crash">Crashed</string>
+    <string name="diag_exit_anr">Not responding</string>
+    <string name="diag_exit_init_failure">Failed to start</string>
+    <string name="diag_exit_permission_change">A permission changed</string>
+    <string name="diag_exit_excessive">Used too much battery or CPU</string>
+    <string name="diag_exit_user">Stopped by you</string>
+    <string name="diag_exit_dependency">Something it needed stopped</string>
+    <string name="diag_exit_freezer">Ended while paused</string>
+    <string name="diag_exit_updated">Updated</string>
+    <string name="diag_exit_other">Other</string>
     <!-- %1$d milliseconds; the database's key had to be worked out from Sotto's stored secret, which is slow -->
     <string name="diag_database_derived">%1$d ms, working its key out</string>
     <string name="diag_unsent">Messages waiting to be sent (last day)</string>
@@ -250,9 +267,6 @@
     <!-- Keys -->
     <string name="settings_section_keys">Keys</string>
     <string name="settings_rotating_keys">Making new keys…</string>
-    <!-- The pure black dark theme (AMOLED) -->
-    <string name="settings_amoled_title">Pure black</string>
-    <string name="settings_amoled_subtitle">Black backgrounds in dark mode. Saves battery on phones with an OLED screen</string>
     <string name="settings_rotate_keys">Get new keys</string>
     <string name="settings_rotate_keys_subtitle">New keys and a new share code; every contact has to accept them</string>
     <string name="settings_rotate_title">Get new keys?</string>

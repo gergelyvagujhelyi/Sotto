@@ -92,6 +92,21 @@ class CallSignalChecksTest {
         coEvery { insert(any()) } answers { firstArg<MessageEntity>().let { history[it.id] = it } }
     }
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
+    /** The relay, as the call manager sends to it. */
+    private val api = mockk<com.sotto.app.data.remote.ApiService>(relaxed = true)
+    /** The call endings owed when the app starts (what it kept on disk the last time). */
+    private var owedAtStart: List<OwedEndSignal> = emptyList()
+    /** The status of the call when an ending was kept on disk, per call. */
+    private val callWhenOwed = ConcurrentHashMap<String, String>()
+    private var current: CallManager? = null
+    /** Whether the relay socket is connected, as the call manager sees it. */
+    private val relayConnected = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val owed = mockk<OwedEndSignals>(relaxed = true) {
+        every { due(any()) } answers { owedAtStart }
+        every { owe(any()) } answers {
+            callWhenOwed[firstArg<OwedEndSignal>().callId] = current?.callState?.value?.status?.name ?: "none"
+        }
+    }
 
     @Before
     fun setUp() {
@@ -154,11 +169,14 @@ class CallSignalChecksTest {
                 true
             }
         }
-        val socket = mockk<WebSocketClient>(relaxed = true) { every { incomingCallSignals } returns emptyFlow() }
+        val socket = mockk<WebSocketClient>(relaxed = true) {
+            every { incomingCallSignals } returns emptyFlow()
+            every { connected } returns relayConnected
+        }
         // Made on the main thread, as the app does: what it starts there runs once it is made.
         return runBlocking(mainThread) { CallManager(
             context = context,
-            apiService = mockk(relaxed = true),
+            apiService = api,
             keyManager = mockk<KeyManager>(relaxed = true) { every { getUserId() } returns "me" },
             cryptoEngine = signatures,
             classicalKeyAgreement = mockk(relaxed = true),
@@ -192,7 +210,8 @@ class CallSignalChecksTest {
             inPersonVerifier = mockk(relaxed = true),
             deliveryLog = deliveryLog,
             messages = javax.inject.Provider { messages },
-        ) }.also { manager = it }
+            owedEndSignals = owed,
+        ) }.also { manager = it; current = it }
     }
 
     private fun signal(type: String, callId: String = CALL, signature: String = type, from: String = CALLER) = CallSignalDto(
@@ -596,6 +615,170 @@ class CallSignalChecksTest {
         assertEquals(sentAt, missedCallTime("call-1", sentAt))
     }
 
+    // --- The signal that ends a call (2026-12-12: a hangup that never went out)
+
+    /** What the call manager sent to the relay: "type callId recipient". */
+    private fun sentToRelay(): List<String> = mutableListOf<com.sotto.app.data.remote.dto.CallSignalRequest>().also { sent ->
+        coVerify(atLeast = 0) { api.sendCallSignal(capture(sent)) }
+    }.map { "${it.signalType} ${it.callId} ${it.recipientId}" }
+
+    @Test
+    fun `a hangup is kept on disk before the call is taken down, and forgotten once the relay has it`() {
+        val made = callManager()
+        made.calling()
+        made.hangUp()
+        coVerify(timeout = WAIT_MS) { owed.paid(OUR_CALL) }
+        assertTrue("Kept while the call was still on: ${callWhenOwed[OUR_CALL]}", callWhenOwed[OUR_CALL] in LIVE)
+        assertTrue(sentToRelay().toString(), "call_hangup $OUR_CALL $CALLER" in sentToRelay())
+        // The call's service waits for it: counted from before the call ended until it was sent.
+        verify { owed.started() }
+        verify(timeout = WAIT_MS) { owed.finished() }
+    }
+
+    @Test
+    fun `a hangup the relay refused stays owed`() {
+        coEvery { api.sendCallSignal(any()) } throws com.sotto.app.data.remote.ApiHttpException(429, "Rate limit exceeded")
+        val made = callManager()
+        made.calling()
+        made.hangUp()
+        verify(timeout = WAIT_MS) { owed.finished() }
+        verify(exactly = 0) { owed.paid(any()) }
+    }
+
+    @Test
+    fun `a decline is kept on disk before the call is taken down`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        assertNotNull(made.awaitCall(CallStatus.RINGING))
+        runBlocking(mainThread) { made.rejectCall() }
+        coVerify(timeout = WAIT_MS) { owed.paid(CALL) }
+        assertTrue("Kept while the call was still on: ${callWhenOwed[CALL]}", callWhenOwed[CALL] in LIVE)
+        assertTrue("call_reject $CALL $CALLER" in sentToRelay())
+    }
+
+    @Test
+    fun `a hangup owed when the app last ended goes out as it starts`() {
+        owedAtStart = listOf(OwedEndSignal("ended-call", CALLER, "call_hangup", System.currentTimeMillis() - 5_000, senderId = "me"))
+        callManager()
+        coVerify(timeout = WAIT_MS) { owed.paid("ended-call") }
+        assertTrue(sentToRelay().toString(), "call_hangup ended-call $CALLER" in sentToRelay())
+    }
+
+    @Test
+    fun `a reconnect of a call this phone doesn't have is answered with a hangup, once for a burst of them`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_ice_restart", callId = "gone", signature = "restart 1"))
+        coVerify(timeout = WAIT_MS) { api.sendCallSignal(match { it.signalType == "call_hangup" && it.callId == "gone" && it.recipientId == CALLER }) }
+        // The other phone asks again a moment later: one answer is enough for now.
+        made.handleIncomingSignal(signal("call_ice_restart", callId = "gone", signature = "restart 2"))
+        Thread.sleep(300)
+        assertEquals(listOf("call_hangup gone $CALLER"), sentToRelay())
+        // Not kept on disk: it isn't this phone's call to end.
+        verify(exactly = 0) { owed.owe(any()) }
+    }
+
+    @Test
+    fun `a hangup that failed goes out when the relay socket connects again`() {
+        owedAtStart = listOf(OwedEndSignal("ended-call", CALLER, "call_hangup", System.currentTimeMillis() - 5_000, senderId = "me"))
+        // Refused at the start (a key rotation was pending, say), then let through.
+        coEvery { api.sendCallSignal(any()) } throws com.sotto.app.data.remote.ApiHttpException(401, "Unauthorized") andThen
+            mockk<com.sotto.app.data.remote.dto.CallSignalResponse>(relaxed = true)
+        callManager()
+        verify(timeout = WAIT_MS) { owed.finished() }
+        verify(exactly = 0) { owed.paid(any()) }
+        relayConnected.value = true
+        coVerify(timeout = WAIT_MS) { owed.paid("ended-call") }
+    }
+
+    @Test
+    fun `a hangup the relay refused for a moment is tried again while nothing else changes`() {
+        // Refused once (a key rotation pending), then let through; the socket and the network
+        // stay as they are, so only the retry can send it.
+        coEvery { api.sendCallSignal(any()) } throws com.sotto.app.data.remote.ApiHttpException(401, "Unauthorized") andThen
+            mockk<com.sotto.app.data.remote.dto.CallSignalResponse>(relaxed = true)
+        val made = callManager()
+        made.calling()
+        every { owed.due(any()) } answers { listOf(OwedEndSignal(OUR_CALL, CALLER, "call_hangup", System.currentTimeMillis(), senderId = "me")) }
+        made.hangUp()
+        coVerify(timeout = WAIT_MS) { owed.paid(OUR_CALL) }
+        assertEquals(listOf("call_hangup $OUR_CALL $CALLER", "call_hangup $OUR_CALL $CALLER"), sentToRelay())
+    }
+
+    @Test
+    fun `a hangup refused for good is forgotten, not tried again`() {
+        // The other account is gone.
+        coEvery { api.sendCallSignal(any()) } throws com.sotto.app.data.remote.ApiHttpException(404, "Not found")
+        val made = callManager()
+        made.calling()
+        made.hangUp()
+        coVerify(timeout = WAIT_MS) { owed.paid(OUR_CALL) }
+        Thread.sleep(300)
+        assertEquals(listOf("call_hangup $OUR_CALL $CALLER"), sentToRelay())
+    }
+
+    @Test
+    fun `a hangup owed by an account deleted since isn't sent by the new one`() {
+        owedAtStart = listOf(OwedEndSignal("old-call", CALLER, "call_hangup", System.currentTimeMillis() - 5_000, senderId = "old me"))
+        callManager()
+        coVerify(timeout = WAIT_MS) { owed.paid("old-call") }
+        Thread.sleep(300)
+        assertEquals(emptyList<String>(), sentToRelay())
+    }
+
+    @Test
+    fun `a stranger's reconnect isn't answered`() {
+        strangerLookup.complete(
+            com.sotto.app.crypto.KeyCheck.Unknown(
+                com.sotto.app.crypto.VerifiedKeys(STRANGER, byteArrayOf(1), byteArrayOf(2), byteArrayOf(4), byteArrayOf(3)),
+            ),
+        )
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_ice_restart", callId = "made-up", signature = "restart", from = STRANGER))
+        // A contact's reconnect after it, answered: the stranger's was handled by then.
+        made.handleIncomingSignal(signal("call_ice_restart", callId = "gone", signature = "contact's"))
+        coVerify(timeout = WAIT_MS) { api.sendCallSignal(match { it.callId == "gone" }) }
+        Thread.sleep(300)
+        assertEquals(listOf("call_hangup gone $CALLER"), sentToRelay())
+    }
+
+    @Test
+    fun `reconnects of many made-up calls from one contact get one answer`() {
+        val made = callManager()
+        repeat(5) { made.handleIncomingSignal(signal("call_ice_restart", callId = "made-up-$it", signature = "restart $it")) }
+        coVerify(timeout = WAIT_MS) { api.sendCallSignal(match { it.signalType == "call_hangup" }) }
+        Thread.sleep(300)
+        assertEquals(1, sentToRelay().size)
+    }
+
+    @Test
+    fun `a reconnect of the call this phone has isn't answered with a hangup`() {
+        val made = callManager()
+        made.calling()
+        made.handleIncomingSignal(signal("call_ice_restart", callId = OUR_CALL, signature = "restart"))
+        Thread.sleep(300)
+        assertTrue(sentToRelay().toString(), sentToRelay().none { it.startsWith("call_hangup") })
+    }
+
+    @Test
+    fun `someone else's reconnect of this phone's call isn't answered`() {
+        val made = callManager()
+        made.calling()
+        made.handleIncomingSignal(signal("call_ice_restart", callId = OUR_CALL, signature = "restart", from = OTHER_CALLER))
+        Thread.sleep(300)
+        assertTrue(sentToRelay().toString(), sentToRelay().none { it.startsWith("call_hangup") })
+    }
+
+    @Test
+    fun `answers to reconnects come once in five seconds per call`() {
+        val answers = EndedCallAnswers()
+        assertTrue(answers.answerDue("a|1", 1_000))
+        assertTrue("Another call", answers.answerDue("b|2", 1_000))
+        assertTrue(!answers.answerDue("a|1", 5_999))
+        assertTrue("Again once five seconds have passed", answers.answerDue("a|1", 6_000))
+        // The clock set back: what can't be dated doesn't hold an answer back.
+        assertTrue(answers.answerDue("b|2", 500))
+    }
+
     private companion object {
         const val CALLER = "caller"
         const val OTHER_CALLER = "other-caller"
@@ -613,5 +796,7 @@ class CallSignalChecksTest {
         /** A call of ours. */
         const val OUR_CALL = "$UUID.1765300000000"
         const val CHAT = "chat"
+        /** The statuses of a call that isn't over, by name. */
+        val LIVE = setOf(CallStatus.RINGING.name, CallStatus.CONNECTING.name, CallStatus.CONNECTED.name)
     }
 }

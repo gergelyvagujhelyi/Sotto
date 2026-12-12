@@ -81,12 +81,16 @@ object SottoTheme {
 // tertiary are greys too, so nothing else picks up a tint. surfaceTint is clear: raised surfaces
 // (dialogs, menus) don't turn bluish either.
 /**
- * The call screen's colour (DarkColors' surfaceContainerLowest). colors.xml's
- * call_window_background, the call's launch window, must match it (CallWindowColorTest).
+ * The call screen's colour while the app is light (DarkGreyColors' surfaceContainerLowest).
+ * colors.xml's call_window_background, the call's launch window, must match it (CallWindowColorTest).
  */
 internal val CallScreenColor = Color(0xFF101010)
 
-private val DarkColors = darkColorScheme(
+/**
+ * Dark grey: the screens that are dark in light mode too (a call, the QR scanner) while the app
+ * is light. The app's own dark mode is [DarkColors], on black.
+ */
+private val DarkGreyColors = darkColorScheme(
     primary = Color(0xFFA9C7FF),
     onPrimary = Color(0xFF002F65),
     primaryContainer = Color(0xFF00458F),
@@ -125,8 +129,11 @@ private val DarkColors = darkColorScheme(
     surfaceContainerHighest = Color(0xFF383838),
 )
 
-/** The dark scheme on pure black (the AMOLED setting): cards and raised surfaces a little lighter. */
-private val AmoledColors = DarkColors.copy(
+/**
+ * The dark mode: pure black (saves battery on OLED screens), cards and raised surfaces a little
+ * lighter. values-night/colors.xml's window colours must match it (CallWindowColorTest).
+ */
+internal val DarkColors = DarkGreyColors.copy(
     background = Color.Black,
     surface = Color.Black,
     surfaceDim = Color.Black,
@@ -138,7 +145,7 @@ private val AmoledColors = DarkColors.copy(
     surfaceContainerHighest = Color(0xFF2B2B2B),
 )
 
-private val LightColors = lightColorScheme(
+internal val LightColors = lightColorScheme(
     primary = Color(0xFF005CBB),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFD6E3FF),
@@ -195,13 +202,12 @@ val AppShapes = Shapes(
 
 /**
  * The app theme: neutral greys with Sotto's blue as the accent (the same on every phone, whatever
- * its wallpaper); follows the system light/dark mode. [amoledBlack]: the dark theme on pure black.
+ * its wallpaper); follows the system light/dark mode, and the dark mode is on pure black.
  * System bars stay transparent (edge-to-edge) and only their icons are tinted.
  */
 @Composable
 fun SottoTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    amoledBlack: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val view = LocalView.current
@@ -217,8 +223,8 @@ fun SottoTheme(
             }
         }
     }
-    CompositionLocalProvider(LocalReduceMotion provides systemOff, LocalAmoledBlack provides amoledBlack) {
-        AppTheme(darkTheme = darkTheme, amoledBlack = amoledBlack, content = content)
+    CompositionLocalProvider(LocalReduceMotion provides systemOff) {
+        AppTheme(scheme = if (darkTheme) DarkColors else LightColors, darkTheme = darkTheme, content = content)
     }
 }
 
@@ -232,21 +238,12 @@ fun ForcedDarkTheme(content: @Composable () -> Unit) {
     // Read before the override below: the theme the bars return to afterwards.
     val appIsDark = SottoTheme.colors.isDark
     LightSystemBarIconsWhileShown(restoreLightIcons = !appIsDark)
-    // Pure black reaches these screens too (a call, the QR scanner) when the app is dark: the
-    // setting is for dark mode, and light mode keeps these screens their usual dark grey.
-    AppTheme(darkTheme = true, amoledBlack = LocalAmoledBlack.current && appIsDark, content = content)
+    // Black like the rest of the app when it is dark; light mode keeps these screens dark grey.
+    AppTheme(scheme = if (appIsDark) DarkColors else DarkGreyColors, darkTheme = true, content = content)
 }
 
-/** The Pure black setting SottoTheme was given, for ForcedDarkTheme's screens inside it. */
-private val LocalAmoledBlack = staticCompositionLocalOf { false }
-
 @Composable
-private fun AppTheme(darkTheme: Boolean, amoledBlack: Boolean = false, content: @Composable () -> Unit) {
-    val scheme = when {
-        darkTheme && amoledBlack -> AmoledColors
-        darkTheme -> DarkColors
-        else -> LightColors
-    }
+private fun AppTheme(scheme: ColorScheme, darkTheme: Boolean, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalSottoColors provides remember(scheme, darkTheme) { sottoColors(scheme, darkTheme) }) {
         MaterialTheme(
             colorScheme = scheme,

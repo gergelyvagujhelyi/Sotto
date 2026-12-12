@@ -69,6 +69,22 @@
     <string name="diag_allowed">Engedélyezve</string>
     <string name="diag_not_allowed">Nincs engedélyezve</string>
     <string name="diag_database">Adatbázis megnyitása (a Sotto mostani indulásakor)</string>
+    <string name="diag_app_stopped">A Sotto leállt</string>
+    <string name="diag_app_stopped_value">%1$s, %2$s</string>
+    <string name="diag_app_stopped_detail">%1$s, %2$s (%3$s)</string>
+    <string name="diag_exit_self">Saját magát zárta be</string>
+    <string name="diag_exit_signaled">Az Android állította le</string>
+    <string name="diag_exit_low_memory">Kevés memória miatt leállítva</string>
+    <string name="diag_exit_crash">Összeomlott</string>
+    <string name="diag_exit_anr">Nem válaszolt</string>
+    <string name="diag_exit_init_failure">Nem tudott elindulni</string>
+    <string name="diag_exit_permission_change">Megváltozott egy engedély</string>
+    <string name="diag_exit_excessive">Túl sok akkumulátort vagy processzort használt</string>
+    <string name="diag_exit_user">Te állítottad le</string>
+    <string name="diag_exit_dependency">Leállt valami, amire szüksége volt</string>
+    <string name="diag_exit_freezer">Szüneteltetés közben leállítva</string>
+    <string name="diag_exit_updated">Frissült</string>
+    <string name="diag_exit_other">Egyéb</string>
     <string name="diag_database_derived">%1$d ms, a kulcs kiszámításával</string>
     <string name="diag_unsent">Küldésre váró üzenetek (utolsó nap)</string>
     <string name="diag_late">Utolsó késve érkezett üzenet (elmúlt hét)</string>
@@ -217,8 +233,6 @@
     <!-- Keys -->
     <string name="settings_section_keys">Kulcsok</string>
     <string name="settings_rotating_keys">Új kulcsok készülnek…</string>
-    <string name="settings_amoled_title">Teljesen fekete</string>
-    <string name="settings_amoled_subtitle">Fekete háttér sötét módban. OLED kijelzős telefonon kíméli az akkumulátort</string>
     <string name="settings_rotate_keys">Új kulcsok</string>
     <string name="settings_rotate_keys_subtitle">Új kulcsok és új megosztási kód; minden ismerősödnek el kell fogadnia őket</string>
     <string name="settings_rotate_title">Új kulcsokat készítesz?</string>

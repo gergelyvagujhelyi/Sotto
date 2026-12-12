@@ -60,7 +60,6 @@ class SettingsRepositoryImpl @Inject constructor(
                 backgroundConnection = prefs[BACKGROUND_CONNECTION] ?: false,
                 directCalls = prefs[DIRECT_CALLS] ?: true,
                 highQualityCalls = prefs[HIGH_QUALITY_CALLS] ?: false,
-                amoledBlack = prefs[AMOLED_BLACK] ?: false,
                 levelVoices = prefs[LEVEL_VOICES] ?: false,
                 webRtcVoiceProcessing = prefs[WEBRTC_VOICE_PROCESSING] ?: false,
                 callRingtone = prefs[CALL_RINGTONE],
@@ -78,12 +77,10 @@ class SettingsRepositoryImpl @Inject constructor(
             prefs[BACKGROUND_CONNECTION] = settings.backgroundConnection
             prefs[DIRECT_CALLS] = settings.directCalls
             prefs[HIGH_QUALITY_CALLS] = settings.highQualityCalls
-            prefs[AMOLED_BLACK] = settings.amoledBlack
             prefs[LEVEL_VOICES] = settings.levelVoices
             prefs[WEBRTC_VOICE_PROCESSING] = settings.webRtcVoiceProcessing
             settings.callRingtone?.let { prefs[CALL_RINGTONE] = it } ?: prefs.remove(CALL_RINGTONE)
         }
-        com.sotto.app.ui.theme.AmoledStartCopy.write(context, settings.amoledBlack)
     }
 
     /**
@@ -139,6 +136,8 @@ class SettingsRepositoryImpl @Inject constructor(
         messageDao.deleteAll()
         // Counted decrypt tries name message ids, in a file of their own.
         receiveRetries.clearAll()
+        // Call endings not sent yet name the old account's contacts: not for a new account to send.
+        com.sotto.app.call.OwedEndSignals.forget(context)
         // Voice messages and photos are files beside the database.
         java.io.File(context.filesDir, "media").deleteRecursively()
         // Decrypted copies made for opening files, and records of unfinished uploads.
@@ -150,8 +149,6 @@ class SettingsRepositoryImpl @Inject constructor(
         keyManager.wipeAll()
         context.deleteDatabase("sotto.db")
         context.settingsDataStore.edit { it.clear() }
-        // Saved now, not in the background: the process ends below.
-        com.sotto.app.ui.theme.AmoledStartCopy.write(context, false, now = true)
         // The account was on this relay; starting over may pick another.
         relayConfig.clear()
         // Kill the process so the Hilt singleton graph (including the now-closed
@@ -175,7 +172,6 @@ class SettingsRepositoryImpl @Inject constructor(
         private val BACKGROUND_CONNECTION = booleanPreferencesKey("background_connection")
         private val DIRECT_CALLS = booleanPreferencesKey("direct_calls")
         private val HIGH_QUALITY_CALLS = booleanPreferencesKey("high_quality_calls")
-        private val AMOLED_BLACK = booleanPreferencesKey("amoled_black")
         private val LEVEL_VOICES = booleanPreferencesKey("level_voices")
         private val WEBRTC_VOICE_PROCESSING = booleanPreferencesKey("webrtc_voice_processing")
         private val CALL_RINGTONE = stringPreferencesKey("call_ringtone")
