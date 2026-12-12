@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **The top of Chats and Settings no longer flashes dark while you scroll** — With the grey background (light or dark, not Pure black), the top bar turned darker as the list scrolled under it and light again once it had settled: halfway through, it was mid grey on the light page (169 against 242) and nearly black on the dark one (12 against 22). The bar faded from "transparent", which is black with no opacity, to the background colour, and so passed through a darker shade on the way. It now keeps the background colour and fades only its opacity. Measured on the Note 9 with the bar held halfway: the old build darkened as described, this one matches the page exactly in both modes.
+
 ## 0.7.55 — 2026-12-10
 
 - **A call no longer says "Reconnecting…" while you are talking** — In the middle of a call, one of the two phones would beep and show "Reconnecting…", then play the chime and show "Reconnected" a moment later, while both people could hear each other and the other phone showed nothing. Sotto said it at once on two signs, and neither means the sound has stopped.
