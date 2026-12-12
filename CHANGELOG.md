@@ -4,6 +4,14 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **A call you hang up ends on the other phone too** — On 12 December one phone hung up (most likely from the notification) and the other kept saying "Reconnecting…" and then "Can't reach…" for a minute. The relay's log shows that the hangup never left the phone that hung up: its app had stopped and started again 13 seconds later, and it said nothing to the other phone's attempts to reconnect, which reached it then. A call was taken down first and its hangup sent afterwards, and an app that ends in that moment (nothing of it on screen, the call's service stopping) took the hangup with it.
+  - **Kept on disk first.** A hangup, a decline or a busy is written to the phone before the call is taken down, and forgotten once the relay has it. One the app ended before sending goes out the next time it starts, if it's less than two minutes old.
+  - **The app keeps running until it's out.** The call's service stays (without its notification) until the signal that ends the call has gone, for at most 40 seconds, so Android doesn't pause or end the app in the meantime.
+  - **A reconnect of a call this phone no longer has is answered with a hangup**, at most once every five seconds per call. On 12 December that would have ended the other phone's call as soon as the restarted app got its first attempt.
+  - **Diagnostics says why Android last stopped Sotto** (the last three times, Android 11 and later): crashed, not responding, ended by Android, stopped by you, and so on, with the time.
+
+  Tried with two copies of Sotto calling each other on an emulator through a relay of their own. Hung up from the notification with both apps off screen: the other copy got the hangup at once. The relay blocked for the copy that hung up, so its hangup failed four times, and its app ended right after: it was started again two seconds later and sent the hangup it owed, which ended the call on the other copy. One copy's app ended in the middle of a call: the other copy asked it to reconnect, the restarted app answered with a hangup 0.3 seconds later, and the call ended there instead of a minute later. Diagnostics then showed both ends ("Ended by Android"). Not tried on two real phones, and why the app stopped on 12 December is still unknown: the new Diagnostics line will tell next time.
+
 ## 0.7.55 — 2026-12-10
 
 - **A call no longer says "Reconnecting…" while you are talking** — In the middle of a call, one of the two phones would beep and show "Reconnecting…", then play the chime and show "Reconnected" a moment later, while both people could hear each other and the other phone showed nothing. Sotto said it at once on two signs, and neither means the sound has stopped.
