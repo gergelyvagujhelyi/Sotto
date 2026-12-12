@@ -2544,12 +2544,18 @@ class CallManager @Inject constructor(
     /** One resend of what is owed at a time. */
     private val owedResend = Mutex()
 
+    /** A resend was asked for while one ran: that one makes another pass. Main thread only. */
+    private var owedResendAgain = false
+
+    /** Tries what is owed again every [OWED_RETRY_INTERVAL_MS] after a failed send. */
+    private var owedRetryJob: kotlinx.coroutines.Job? = null
+
     /**
      * Sends [owed]; once the relay has it, it's no longer owed. Its tries stop after
      * [END_SIGNAL_DEADLINE_MS] (each can wait out a connection's timeouts), within the call
      * service's wait for it: what didn't go out is tried again later ([sendOwedEndSignals]).
      */
-    private suspend fun payOwed(owed: OwedEndSignal) {
+    private suspend fun payOwed(owed: OwedEndSignal): Boolean {
         val result = try {
             withTimeoutOrNull(END_SIGNAL_DEADLINE_MS) { sendSignal(owed.peerId, owed.type, owed.callId, "") }
         } catch (e: CancellationException) {
@@ -2558,13 +2564,43 @@ class CallManager @Inject constructor(
             logWarn("Couldn't send ${owed.type}: ${e.message}")
             null
         }
-        when (result) {
-            true -> owedEndSignals.paid(owed.callId)
+        return when (result) {
+            true -> {
+                owedEndSignals.paid(owed.callId)
+                true
+            }
             false -> {
                 logWarn("${owed.type} kept by the relay: the other phone gets it once it is connected")
                 owedEndSignals.paid(owed.callId)
+                true
             }
-            null -> logWarn("${owed.type} not sent: tried again when the relay or a network is back")
+            null -> {
+                logWarn("${owed.type} not sent: tried again shortly, and when the relay or a network is back")
+                retryOwedSoon()
+                false
+            }
+        }
+    }
+
+    /**
+     * After a send that failed: what is owed is tried again every [OWED_RETRY_INTERVAL_MS] until
+     * none is left, also while the socket and the network stay as they are (the relay refused it
+     * for a moment: a key rotation pending, a rate limit). It ends with the last one's two
+     * minutes. Counted as on its way, so the call's service waits for it, as long as it waits.
+     */
+    private fun retryOwedSoon() {
+        if (owedRetryJob?.isActive == true) return
+        owedEndSignals.started()
+        owedRetryJob = scope.launch {
+            try {
+                val until = SystemClock.elapsedRealtime() + OWED_END_SIGNAL_TTL_MS
+                while (SystemClock.elapsedRealtime() < until) {
+                    kotlinx.coroutines.delay(OWED_RETRY_INTERVAL_MS)
+                    if (!sendOwedEndSignals()) break
+                }
+            } finally {
+                owedEndSignals.finished()
+            }
         }
     }
 
@@ -2573,29 +2609,44 @@ class CallManager @Inject constructor(
      * still worth sending; not one that is on its way now. As the app starts, and whenever the
      * relay socket connects or a network comes back.
      */
-    private suspend fun sendOwedEndSignals() {
-        if (!owedResend.tryLock()) return // A resend is under way: it sends them.
+    /** Returns whether anything is still owed after it (sent by nobody yet, or failed again). */
+    private suspend fun sendOwedEndSignals(): Boolean {
+        if (!owedResend.tryLock()) {
+            // A resend is under way, and may have read what is owed before this was asked for.
+            owedResendAgain = true
+            return true
+        }
         try {
-            val owed = try {
-                withContext(Dispatchers.IO) { owedEndSignals.due(System.currentTimeMillis()) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logWarn("Couldn't read the call endings owed: ${e.message}")
-                return
-            }
-            for (signal in owed) {
-                if (signal.callId in endSignalsSending) continue
-                logInfo("Sending the ${signal.type} still owed")
-                endSignalsSending += signal.callId
-                owedEndSignals.started()
-                try {
-                    payOwed(signal)
-                } finally {
-                    endSignalsSending -= signal.callId
-                    owedEndSignals.finished()
+            var left: Boolean
+            do {
+                owedResendAgain = false
+                val owed = try {
+                    withContext(Dispatchers.IO) { owedEndSignals.due(System.currentTimeMillis()) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logWarn("Couldn't read the call endings owed: ${e.message}")
+                    return false
                 }
-            }
+                left = false
+                for (signal in owed) {
+                    if (signal.callId in endSignalsSending) {
+                        // On its way now: still owed until it has gone (a retry looks again).
+                        left = true
+                        continue
+                    }
+                    logInfo("Sending the ${signal.type} still owed")
+                    endSignalsSending += signal.callId
+                    owedEndSignals.started()
+                    try {
+                        if (!payOwed(signal)) left = true
+                    } finally {
+                        endSignalsSending -= signal.callId
+                        owedEndSignals.finished()
+                    }
+                }
+            } while (owedResendAgain)
+            return left
         } finally {
             owedResend.unlock()
         }
@@ -2982,6 +3033,9 @@ class CallManager @Inject constructor(
 
         /** How long a call's ending signal is tried for at a time; below CallService.END_SIGNAL_WAIT_MS. */
         internal const val END_SIGNAL_DEADLINE_MS = 35_000L
+
+        /** How often a call's ending signal that failed is tried again, within its two minutes. */
+        private const val OWED_RETRY_INTERVAL_MS = 5_000L
         /**
          * Caller side: how long a call may go unanswered before the caller gives up (ms). A minute:
          * the other phone can only ring once its push wakes it, and that push sometimes arrives 30

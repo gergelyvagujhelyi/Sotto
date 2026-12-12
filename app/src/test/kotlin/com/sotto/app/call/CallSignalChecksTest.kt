@@ -691,6 +691,20 @@ class CallSignalChecksTest {
     }
 
     @Test
+    fun `a hangup the relay refused for a moment is tried again while nothing else changes`() {
+        // Refused once (a key rotation pending), then let through; the socket and the network
+        // stay as they are, so only the retry can send it.
+        coEvery { api.sendCallSignal(any()) } throws com.sotto.app.data.remote.ApiHttpException(401, "Unauthorized") andThen
+            mockk<com.sotto.app.data.remote.dto.CallSignalResponse>(relaxed = true)
+        val made = callManager()
+        made.calling()
+        every { owed.due(any()) } answers { listOf(OwedEndSignal(OUR_CALL, CALLER, "call_hangup", System.currentTimeMillis())) }
+        made.hangUp()
+        coVerify(timeout = WAIT_MS) { owed.paid(OUR_CALL) }
+        assertEquals(listOf("call_hangup $OUR_CALL $CALLER", "call_hangup $OUR_CALL $CALLER"), sentToRelay())
+    }
+
+    @Test
     fun `a stranger's reconnect isn't answered`() {
         strangerLookup.complete(
             com.sotto.app.crypto.KeyCheck.Unknown(
