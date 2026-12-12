@@ -70,6 +70,9 @@ class CallService : Service() {
                         enterForeground(state, force = false)
                     } else {
                         ServiceCompat.stopForeground(this@CallService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                        // No longer in the foreground: a call that starts during the wait below
+                        // must enter it again, not only update a notification it no longer has.
+                        foregroundId = null
                         // The signal that ends the call may still be on its way (hung up from the
                         // notification, the app off screen): running, the app isn't frozen or
                         // ended before it goes out. The notification is gone meanwhile.
@@ -143,7 +146,7 @@ class CallService : Service() {
     private companion object {
         val LIVE = setOf(CallStatus.RINGING, CallStatus.CONNECTING, CallStatus.CONNECTED)
 
-        /** Longest wait for a call's ending signal: its tries take about half a minute at most. */
+        /** Longest wait for a call's ending signal: its tries stop after CallManager.END_SIGNAL_DEADLINE_MS. */
         const val END_SIGNAL_WAIT_MS = 40_000L
     }
 }
