@@ -75,8 +75,17 @@ class OwedEndSignals @Inject constructor(@ApplicationContext private val context
 
     internal fun finished() = sending.update { (it - 1).coerceAtLeast(0) }
 
-    private companion object {
-        const val PREFS = "call_owed_signals"
+    companion object {
+        private const val PREFS = "call_owed_signals"
+
+        /**
+         * Forgets every call ending still owed, on disk before returning: deleting the account
+         * (the app ends right after). They name the old account's contacts, and a new account
+         * set up within their two minutes would send them, signed as itself.
+         */
+        fun forget(context: Context) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(commit = true) { clear() }
+        }
     }
 }
 

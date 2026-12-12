@@ -136,6 +136,8 @@ class SettingsRepositoryImpl @Inject constructor(
         messageDao.deleteAll()
         // Counted decrypt tries name message ids, in a file of their own.
         receiveRetries.clearAll()
+        // Call endings not sent yet name the old account's contacts: not for a new account to send.
+        com.sotto.app.call.OwedEndSignals.forget(context)
         // Voice messages and photos are files beside the database.
         java.io.File(context.filesDir, "media").deleteRecursively()
         // Decrypted copies made for opening files, and records of unfinished uploads.
