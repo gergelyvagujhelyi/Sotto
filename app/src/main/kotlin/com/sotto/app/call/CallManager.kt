@@ -93,6 +93,8 @@ class CallManager @Inject constructor(
     private val deliveryLog: com.sotto.app.connection.DeliveryLog,
     /** Sends the notice of a call that never rang on the other phone (#126). */
     private val messages: javax.inject.Provider<com.sotto.app.domain.repository.MessageRepository>,
+    /** The signals that end a call, kept on disk until the relay has them. */
+    private val owedEndSignals: OwedEndSignals,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -112,6 +114,8 @@ class CallManager @Inject constructor(
         scope.launch {
             _callState.collect { reflectInSystemUi(it) }
         }
+        // What the app owed when it ended last time (a hangup it had no time to send).
+        scope.launch { sendOwedEndSignals() }
     }
 
     /**
@@ -333,6 +337,8 @@ class CallManager @Inject constructor(
      * [signalMutex].
      */
     private val earlyIceCandidates = LinkedHashMap<String, Pair<Long, MutableList<CallSignalDto>>>()
+    /** Reconnects of calls this phone no longer has, answered with a hangup; guarded by [signalMutex]. */
+    private val endedCallAnswered = EndedCallAnswers()
     /** Calls ("sender|callId") hung up before their offer was seen, so a late
      *  offer doesn't ring for a call that is already over. Guarded by [signalMutex]. */
     private val callsEndedBeforeOffer = LinkedHashMap<String, Long>()
@@ -811,6 +817,16 @@ class CallManager @Inject constructor(
                         if (state == null || signal.senderId != state.peerId || signal.callId != state.callId ||
                             state.status in TERMINAL_STATUSES
                         ) {
+                            // The other phone is trying to get a call back that this one no
+                            // longer has: say it's over, or it keeps trying for a minute.
+                            val ours = state != null && state.callId == signal.callId
+                            if (signal.signalType == "call_ice_restart" &&
+                                (!ours || (signal.senderId == state?.peerId && state.status in TERMINAL_STATUSES)) &&
+                                endedCallAnswered.answerDue(earlyKey, now)
+                            ) {
+                                logInfo("The other phone is reconnecting a call this one doesn't have: telling it the call is over")
+                                scope.launch { sendSignal(signal.senderId, "call_hangup", signal.callId, "") }
+                            }
                             logDebug("Ignoring ${signal.signalType}: no matching active call")
                             return@launch
                         }
@@ -847,7 +863,7 @@ class CallManager @Inject constructor(
                     "call_offer" -> {
                         // Ours gave way to theirs: tell them, so the offer of ours they got
                         // can't ring later (once their call is over, say).
-                        droppedCallId?.let { sendSignal(signal.senderId, "call_hangup", it, "") }
+                        droppedCallId?.let { sendEndSignal(signal.senderId, "call_hangup", it).join() }
                         if (missedCallToRecord != null) {
                             // Not twice: after a restart the replay check has forgotten the call,
                             // and the relay may hand its offer and hangup over again.
@@ -875,7 +891,7 @@ class CallManager @Inject constructor(
                             logInfo("Both called at once: the other phone rings for ours instead")
                         } else {
                             // Already in a call — send busy outside the mutex
-                            sendSignal(signal.senderId, "call_busy", signal.callId, "")
+                            sendEndSignal(signal.senderId, "call_busy", signal.callId).join()
                         }
                     }
                     "call_answer" -> processAnswerPayload(signal)
@@ -962,30 +978,24 @@ class CallManager @Inject constructor(
                     },
                     state.callId,
                 )
-                try {
-                    sendSignal(state.peerId, "call_hangup", state.callId, "")
-                } catch (_: Exception) { }
+                sendEndSignal(state.peerId, "call_hangup", state.callId).join()
             }
         }
     }
 
     fun rejectCall() {
         val state = _callState.value ?: return
+        // Kept on disk before the call is taken down: the app may end right after.
+        sendEndSignal(state.peerId, "call_reject", state.callId)
         endCall(CallStatus.REJECTED)
-        scope.launch {
-            val result = sendSignal(state.peerId, "call_reject", state.callId, "")
-            if (result != true) logWarn("Reject signal not delivered — peer may not know call was declined")
-        }
     }
 
     fun hangup() {
         val state = _callState.value ?: return
         if (state.status in TERMINAL_STATUSES) return
+        // Kept on disk before the call is taken down: the app may end right after (2026-12-12).
+        sendEndSignal(state.peerId, "call_hangup", state.callId)
         endCall(CallStatus.ENDED)
-        scope.launch {
-            val result = sendSignal(state.peerId, "call_hangup", state.callId, "")
-            if (result != true) logWarn("Hangup signal not delivered — peer may not know call ended")
-        }
     }
 
     fun toggleMute() {
@@ -1042,7 +1052,7 @@ class CallManager @Inject constructor(
         // Only before an answer: a valid call_answer replaces this with the connect timeout.
         if (state != null && state.callId == callId && state.status in setOf(CallStatus.RINGING, CallStatus.CONNECTING)) {
             logWarn("Ringing timeout — no answer after ${RINGING_TIMEOUT_MS / 1000}s")
-            sendSignal(state.peerId, "call_hangup", callId, "")
+            sendEndSignal(state.peerId, "call_hangup", callId).join()
             endCall(CallStatus.UNAVAILABLE, callId)
         }
     }
@@ -1053,7 +1063,7 @@ class CallManager @Inject constructor(
         val state = _callState.value
         if (state != null && state.callId == callId && state.status == CallStatus.CONNECTING) {
             logWarn("Connect timeout — not connected ${CONNECT_TIMEOUT_MS / 1000}s after the answer")
-            sendSignal(state.peerId, "call_hangup", callId, "")
+            sendEndSignal(state.peerId, "call_hangup", callId).join()
             endCall(CallStatus.FAILED, callId)
         }
     }
@@ -1095,7 +1105,7 @@ class CallManager @Inject constructor(
                     // We waited for the callee's agreement because there is no relay; without
                     // it there's no way to connect that both agreed to.
                     logWarn("No relay and no direct call: ending the call")
-                    scope.launch { sendSignal(signal.senderId, "call_hangup", signal.callId, "") }
+                    sendEndSignal(signal.senderId, "call_hangup", signal.callId)
                     endCall(CallStatus.NO_RELAY, signal.callId)
                     return
                 }
@@ -1880,8 +1890,8 @@ class CallManager @Inject constructor(
                 return@launch
             }
             logWarn("Connection not back after ${CONNECTION_LOSS_TIMEOUT_MS / 1000} s: ending the call")
-            // endCall() cancels this job: send the hangup from its own coroutine.
-            scope.launch { sendSignal(current.peerId, "call_hangup", callLink.callId, "") }
+            // endCall() cancels this job: the hangup goes from its own coroutine.
+            sendEndSignal(current.peerId, "call_hangup", callLink.callId)
             endCall(CallStatus.FAILED, callLink.callId)
         }
     }
@@ -2075,8 +2085,8 @@ class CallManager @Inject constructor(
                     }
                     PeerVerdict.GONE -> {
                         logWarn("Nothing from the other phone for ${silentFor / 1000} s: ending the call")
-                        // endCall() cancels this job: send the hangup from its own coroutine.
-                        scope.launch { sendSignal(state.peerId, "call_hangup", callLink.callId, "") }
+                        // endCall() cancels this job: the hangup goes from its own coroutine.
+                        sendEndSignal(state.peerId, "call_hangup", callLink.callId)
                         endCall(CallStatus.PEER_GONE, callLink.callId)
                         return@launch
                     }
@@ -2481,6 +2491,73 @@ class CallManager @Inject constructor(
             if (link !== callLink || peerId == null) return@launch
             logInfo("TURN credentials expire soon: renewing them with an ICE restart")
             if (callLink.isCaller) scheduleRestart(callLink, "TURN credentials") else sendRestartRequest(callLink, peerId)
+        }
+    }
+
+    /**
+     * Sends a signal that ends a call (hangup, reject, busy), kept on disk first: written before
+     * this returns, so a caller that takes the call down next can't lose it with the app. Ending
+     * a call lets Android freeze or end the app (nothing of it on screen, the call's service
+     * stopping); the hangup went out afterwards, and on 2026-12-12 it never did, and the other
+     * phone tried to reconnect for a minute. The call's service keeps the app running while one
+     * is on its way ([OwedEndSignals.inFlight]); one the app ended before sending goes out at
+     * the next start ([sendOwedEndSignals]).
+     */
+    private fun sendEndSignal(peerId: String, signalType: String, callId: String): kotlinx.coroutines.Job {
+        val owed = OwedEndSignal(callId, peerId, signalType, System.currentTimeMillis())
+        try {
+            owedEndSignals.owe(owed)
+        } catch (e: Exception) {
+            logWarn("Couldn't keep the $signalType on disk: ${e.message}")
+        }
+        owedEndSignals.started()
+        return scope.launch {
+            try {
+                payOwed(owed)
+            } finally {
+                owedEndSignals.finished()
+            }
+        }
+    }
+
+    /** Sends [owed]; once the relay has it (or refused it for good), it's no longer owed. */
+    private suspend fun payOwed(owed: OwedEndSignal) {
+        val result = try {
+            sendSignal(owed.peerId, owed.type, owed.callId, "")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logWarn("Couldn't send ${owed.type}: ${e.message}")
+            null
+        }
+        when (result) {
+            true -> owedEndSignals.paid(owed.callId)
+            false -> {
+                logWarn("${owed.type} kept by the relay: the other phone gets it once it is connected")
+                owedEndSignals.paid(owed.callId)
+            }
+            null -> logWarn("${owed.type} not sent: kept for the next start of the app")
+        }
+    }
+
+    /** At the start of the app: the call endings it owed when it last ended, still worth sending. */
+    private suspend fun sendOwedEndSignals() {
+        val owed = try {
+            withContext(Dispatchers.IO) { owedEndSignals.due(System.currentTimeMillis()) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logWarn("Couldn't read the call endings owed: ${e.message}")
+            return
+        }
+        for (signal in owed) {
+            logInfo("Sending the ${signal.type} owed since the app last ended")
+            owedEndSignals.started()
+            try {
+                payOwed(signal)
+            } finally {
+                owedEndSignals.finished()
+            }
         }
     }
 

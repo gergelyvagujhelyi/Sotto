@@ -19,7 +19,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 /**
@@ -32,7 +35,8 @@ import javax.inject.Inject
  * silences the microphone of a background app otherwise; it only grants that type while
  * the app is on screen, so CallManager.refreshCallService asks again from the call screen).
  * [CallManager] only starts it; the service follows the call state itself and stops when
- * the call ends. Stopping it from outside before it had called startForeground(), or
+ * the call ends: its notification at once, the service once the signal that ends the call
+ * has gone out ([OwedEndSignals.inFlight]). Stopping it from outside before it had called startForeground(), or
  * posting its CallStyle notification while it isn't in the foreground, crashes the app,
  * so it owns both.
  */
@@ -41,6 +45,7 @@ class CallService : Service() {
 
     @Inject lateinit var callNotifier: CallNotifier
     @Inject lateinit var callManager: CallManager
+    @Inject lateinit var owedEndSignals: OwedEndSignals
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var follower: Job? = null
@@ -59,11 +64,16 @@ class CallService : Service() {
         }
         if (follower == null) {
             follower = scope.launch {
-                callManager.callState.collect { state ->
+                // Latest only: a call that starts again stops the wait below.
+                callManager.callState.collectLatest { state ->
                     if (state != null && state.status in LIVE) {
                         enterForeground(state, force = false)
                     } else {
                         ServiceCompat.stopForeground(this@CallService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                        // The signal that ends the call may still be on its way (hung up from the
+                        // notification, the app off screen): running, the app isn't frozen or
+                        // ended before it goes out. The notification is gone meanwhile.
+                        withTimeoutOrNull(END_SIGNAL_WAIT_MS) { owedEndSignals.inFlight.first { it == 0 } }
                         // Only the latest start: a new call may have started it again.
                         stopSelf(lastStartId)
                     }
@@ -132,5 +142,8 @@ class CallService : Service() {
 
     private companion object {
         val LIVE = setOf(CallStatus.RINGING, CallStatus.CONNECTING, CallStatus.CONNECTED)
+
+        /** Longest wait for a call's ending signal: its tries take about half a minute at most. */
+        const val END_SIGNAL_WAIT_MS = 40_000L
     }
 }
