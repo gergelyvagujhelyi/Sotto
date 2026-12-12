@@ -658,7 +658,7 @@ class CallSignalChecksTest {
 
     @Test
     fun `a hangup owed when the app last ended goes out as it starts`() {
-        owedAtStart = listOf(OwedEndSignal("ended-call", CALLER, "call_hangup", System.currentTimeMillis() - 5_000))
+        owedAtStart = listOf(OwedEndSignal("ended-call", CALLER, "call_hangup", System.currentTimeMillis() - 5_000, senderId = "me"))
         callManager()
         coVerify(timeout = WAIT_MS) { owed.paid("ended-call") }
         assertTrue(sentToRelay().toString(), "call_hangup ended-call $CALLER" in sentToRelay())
@@ -679,7 +679,7 @@ class CallSignalChecksTest {
 
     @Test
     fun `a hangup that failed goes out when the relay socket connects again`() {
-        owedAtStart = listOf(OwedEndSignal("ended-call", CALLER, "call_hangup", System.currentTimeMillis() - 5_000))
+        owedAtStart = listOf(OwedEndSignal("ended-call", CALLER, "call_hangup", System.currentTimeMillis() - 5_000, senderId = "me"))
         // Refused at the start (a key rotation was pending, say), then let through.
         coEvery { api.sendCallSignal(any()) } throws com.sotto.app.data.remote.ApiHttpException(401, "Unauthorized") andThen
             mockk<com.sotto.app.data.remote.dto.CallSignalResponse>(relaxed = true)
@@ -698,10 +698,31 @@ class CallSignalChecksTest {
             mockk<com.sotto.app.data.remote.dto.CallSignalResponse>(relaxed = true)
         val made = callManager()
         made.calling()
-        every { owed.due(any()) } answers { listOf(OwedEndSignal(OUR_CALL, CALLER, "call_hangup", System.currentTimeMillis())) }
+        every { owed.due(any()) } answers { listOf(OwedEndSignal(OUR_CALL, CALLER, "call_hangup", System.currentTimeMillis(), senderId = "me")) }
         made.hangUp()
         coVerify(timeout = WAIT_MS) { owed.paid(OUR_CALL) }
         assertEquals(listOf("call_hangup $OUR_CALL $CALLER", "call_hangup $OUR_CALL $CALLER"), sentToRelay())
+    }
+
+    @Test
+    fun `a hangup refused for good is forgotten, not tried again`() {
+        // The other account is gone.
+        coEvery { api.sendCallSignal(any()) } throws com.sotto.app.data.remote.ApiHttpException(404, "Not found")
+        val made = callManager()
+        made.calling()
+        made.hangUp()
+        coVerify(timeout = WAIT_MS) { owed.paid(OUR_CALL) }
+        Thread.sleep(300)
+        assertEquals(listOf("call_hangup $OUR_CALL $CALLER"), sentToRelay())
+    }
+
+    @Test
+    fun `a hangup owed by an account deleted since isn't sent by the new one`() {
+        owedAtStart = listOf(OwedEndSignal("old-call", CALLER, "call_hangup", System.currentTimeMillis() - 5_000, senderId = "old me"))
+        callManager()
+        coVerify(timeout = WAIT_MS) { owed.paid("old-call") }
+        Thread.sleep(300)
+        assertEquals(emptyList<String>(), sentToRelay())
     }
 
     @Test

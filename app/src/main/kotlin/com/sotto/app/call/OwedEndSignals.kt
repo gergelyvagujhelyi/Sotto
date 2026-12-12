@@ -10,17 +10,21 @@ import kotlinx.coroutines.flow.update
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** A signal that ends a call (hangup, reject, busy), owed to the other phone until the relay has it. */
-internal data class OwedEndSignal(val callId: String, val peerId: String, val type: String, val since: Long) {
-    fun encode(): String = "$type|$peerId|$since"
+/**
+ * A signal that ends a call (hangup, reject, busy), owed to the other phone until the relay has
+ * it. [senderId]: the account that owes it; only that account ever sends it (one set up after
+ * deleting the account mustn't, signed as itself, to the old account's contacts).
+ */
+internal data class OwedEndSignal(val callId: String, val peerId: String, val type: String, val since: Long, val senderId: String) {
+    fun encode(): String = "$type|$peerId|$since|$senderId"
 
     companion object {
         fun decode(callId: String, value: String): OwedEndSignal? {
             val parts = value.split('|')
-            if (parts.size != 3 || callId.isEmpty()) return null
+            if (parts.size != 4 || callId.isEmpty()) return null
             val since = parts[2].toLongOrNull() ?: return null
-            if (parts[0].isEmpty() || parts[1].isEmpty()) return null
-            return OwedEndSignal(callId, peerId = parts[1], type = parts[0], since = since)
+            if (parts[0].isEmpty() || parts[1].isEmpty() || parts[3].isEmpty()) return null
+            return OwedEndSignal(callId, peerId = parts[1], type = parts[0], since = since, senderId = parts[3])
         }
     }
 }
