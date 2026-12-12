@@ -143,6 +143,7 @@ class SettingsViewModel @Inject constructor(
         // Its file is read from disk the first time: not on the main thread.
         val log = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { deliveryLog.state() }
         val delivery = deliveryLines(log, System.currentTimeMillis()) { dateFormat.format(java.util.Date(it)) }
+        val stopped = exitLines(appExits()) { dateFormat.format(java.util.Date(it)) }
         return listOf(
             line(R.string.diag_version, UiText.Plain("${com.sotto.app.BuildConfig.VERSION_NAME} (${com.sotto.app.BuildConfig.VERSION_CODE})")),
             line(R.string.diag_phone, UiText.Plain("${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}")),
@@ -187,7 +188,19 @@ class SettingsViewModel @Inject constructor(
                     UiText.res(R.string.diag_none)
                 },
             ),
-        ) + delivery
+        ) + delivery + stopped
+    }
+
+    /** The last three times Android ended Sotto's process, newest first; none before Android 11. */
+    private fun appExits(): List<AppExit> {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return emptyList()
+        return try {
+            val am = appContext.getSystemService(android.app.ActivityManager::class.java) ?: return emptyList()
+            am.getHistoricalProcessExitReasons(appContext.packageName, 0, 3)
+                .map { AppExit(at = it.timestamp, reason = it.reason, description = it.description) }
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 
     private val _sounds = MutableStateFlow<Sounds?>(null)

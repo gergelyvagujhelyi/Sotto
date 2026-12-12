@@ -144,6 +144,7 @@ class CallSignalAtStartTest {
             inPersonVerifier = mockk(relaxed = true),
             deliveryLog = mockk(relaxed = true),
             messages = { mockk(relaxed = true) },
+            owedEndSignals = mockk(relaxed = true) { every { due(any()) } returns emptyList() },
         ).also { manager = it }
     }
 

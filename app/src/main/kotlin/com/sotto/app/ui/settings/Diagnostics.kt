@@ -1,5 +1,6 @@
 package com.sotto.app.ui.settings
 
+import android.app.ApplicationExitInfo
 import android.content.Context
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.resolve
@@ -202,4 +203,46 @@ internal fun phoneState(c: com.sotto.app.connection.PushConditions): UiText {
         UiText.res(battery),
         if (c.vpn) UiText.res(com.sotto.app.R.string.diag_net_vpn, network) else network,
     )
+}
+
+/**
+ * One time Android ended Sotto's process, as Android keeps it (ApplicationExitInfo, Android 11
+ * and later): when, why ([reason], one of its REASON_ values) and Android's own words for it.
+ */
+data class AppExit(val at: Long, val reason: Int, val description: String?)
+
+/**
+ * The last times Sotto's process ended, newest first, one line each: a call that ended without
+ * the other phone being told (2026-12-12) left no trace of why the app had stopped. "Crashed,
+ * 12/12/26 15:31 (…)". None on Android before 11, which keeps no such record.
+ */
+fun exitLines(exits: List<AppExit>, date: (Long) -> String): List<DiagnosticsLine> {
+    val label = UiText.res(com.sotto.app.R.string.diag_app_stopped)
+    if (exits.isEmpty()) return listOf(DiagnosticsLine(label, UiText.res(com.sotto.app.R.string.diag_none)))
+    return exits.map { exit ->
+        val why = UiText.res(exitReasonText(exit.reason))
+        val value = if (exit.description.isNullOrBlank()) {
+            UiText.res(com.sotto.app.R.string.diag_app_stopped_value, why, date(exit.at))
+        } else {
+            UiText.res(com.sotto.app.R.string.diag_app_stopped_detail, why, date(exit.at), exit.description.take(120))
+        }
+        DiagnosticsLine(label, value)
+    }
+}
+
+/** Words for one of ApplicationExitInfo's REASON_ values (constants: they compile to numbers, so this runs on any Android). */
+internal fun exitReasonText(reason: Int): Int = when (reason) {
+    ApplicationExitInfo.REASON_EXIT_SELF -> com.sotto.app.R.string.diag_exit_self
+    ApplicationExitInfo.REASON_SIGNALED -> com.sotto.app.R.string.diag_exit_signaled
+    ApplicationExitInfo.REASON_LOW_MEMORY -> com.sotto.app.R.string.diag_exit_low_memory
+    ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE -> com.sotto.app.R.string.diag_exit_crash
+    ApplicationExitInfo.REASON_ANR -> com.sotto.app.R.string.diag_exit_anr
+    ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> com.sotto.app.R.string.diag_exit_init_failure
+    ApplicationExitInfo.REASON_PERMISSION_CHANGE -> com.sotto.app.R.string.diag_exit_permission_change
+    ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> com.sotto.app.R.string.diag_exit_excessive
+    ApplicationExitInfo.REASON_USER_REQUESTED, ApplicationExitInfo.REASON_USER_STOPPED -> com.sotto.app.R.string.diag_exit_user
+    ApplicationExitInfo.REASON_DEPENDENCY_DIED -> com.sotto.app.R.string.diag_exit_dependency
+    ApplicationExitInfo.REASON_FREEZER -> com.sotto.app.R.string.diag_exit_freezer
+    ApplicationExitInfo.REASON_PACKAGE_UPDATED, ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE -> com.sotto.app.R.string.diag_exit_updated
+    else -> com.sotto.app.R.string.diag_exit_other // UNKNOWN, OTHER, and reasons added later
 }

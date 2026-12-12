@@ -1,0 +1,104 @@
+package com.sotto.app.call
+
+import android.content.Context
+import androidx.core.content.edit
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** A signal that ends a call (hangup, reject, busy), owed to the other phone until the relay has it. */
+internal data class OwedEndSignal(val callId: String, val peerId: String, val type: String, val since: Long) {
+    fun encode(): String = "$type|$peerId|$since"
+
+    companion object {
+        fun decode(callId: String, value: String): OwedEndSignal? {
+            val parts = value.split('|')
+            if (parts.size != 3 || callId.isEmpty()) return null
+            val since = parts[2].toLongOrNull() ?: return null
+            if (parts[0].isEmpty() || parts[1].isEmpty()) return null
+            return OwedEndSignal(callId, peerId = parts[1], type = parts[0], since = since)
+        }
+    }
+}
+
+/**
+ * The ones still worth sending at [now] (wall clock): younger than [OWED_END_SIGNAL_TTL_MS],
+ * oldest first. Later than that the other phone has ended the call by itself, and the relay
+ * would no longer keep the signal for it either. One from the future (the clock was set back)
+ * is dropped too: its age can't be told.
+ */
+internal fun stillOwed(stored: Map<String, String>, now: Long): List<OwedEndSignal> =
+    stored.mapNotNull { (callId, value) -> OwedEndSignal.decode(callId, value) }
+        .filter { now - it.since in 0..OWED_END_SIGNAL_TTL_MS }
+        .sortedBy { it.since }
+
+internal const val OWED_END_SIGNAL_TTL_MS = 2 * 60_000L
+
+/**
+ * The signals that end a call, kept on disk from before the call is taken down until the relay
+ * has them. Ending a call lets Android freeze or end the app (nothing of it is on screen, the
+ * call's service stops), and the signal used to go out afterwards: lost with the app, it left
+ * the other phone trying to reconnect for a minute (2026-12-12). What is still owed when the
+ * app starts again goes out then ([CallManager]).
+ */
+@Singleton
+class OwedEndSignals @Inject constructor(@ApplicationContext private val context: Context) {
+    private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    private val sending = MutableStateFlow(0)
+
+    /** How many are on their way now: the call's service keeps the app running until none is. */
+    val inFlight: StateFlow<Int> = sending.asStateFlow()
+
+    /** Kept before returning (on disk, not in the background): the app may end right after. */
+    internal fun owe(signal: OwedEndSignal) {
+        prefs.edit(commit = true) { putString(signal.callId, signal.encode()) }
+    }
+
+    internal fun paid(callId: String) {
+        prefs.edit { remove(callId) }
+    }
+
+    /** What is still owed; the ones too old to matter are forgotten. */
+    internal fun due(now: Long): List<OwedEndSignal> {
+        val stored = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+        val owed = stillOwed(stored, now)
+        val stale = stored.keys - owed.map { it.callId }.toSet()
+        if (stale.isNotEmpty()) prefs.edit { stale.forEach { remove(it) } }
+        return owed
+    }
+
+    internal fun started() = sending.update { it + 1 }
+
+    internal fun finished() = sending.update { (it - 1).coerceAtLeast(0) }
+
+    private companion object {
+        const val PREFS = "call_owed_signals"
+    }
+}
+
+/**
+ * When a reconnect of a call this phone no longer has is answered with a hangup: once per
+ * call ("sender|callId") in [EVERY_MS], however many tries the other phone sends meanwhile
+ * (it asks again after 1.5, 2, 3, 5 and 8 s); again after that, in case the first answer was
+ * lost. At most [MAX] calls are remembered.
+ */
+internal class EndedCallAnswers {
+    private val answeredAt = LinkedHashMap<String, Long>()
+
+    fun answerDue(key: String, now: Long): Boolean {
+        answeredAt.entries.removeAll { now - it.value >= EVERY_MS || it.value > now }
+        if (answeredAt.containsKey(key)) return false
+        answeredAt[key] = now
+        while (answeredAt.size > MAX) answeredAt.remove(answeredAt.keys.first())
+        return true
+    }
+
+    companion object {
+        const val EVERY_MS = 5_000L
+        const val MAX = 32
+    }
+}

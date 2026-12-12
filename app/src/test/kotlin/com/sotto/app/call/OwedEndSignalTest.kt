@@ -1,0 +1,36 @@
+package com.sotto.app.call
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/** The call endings kept on disk until the relay has them: what is still worth sending. */
+class OwedEndSignalTest {
+    @Test
+    fun `one kept reads back as it was`() {
+        val owed = OwedEndSignal("call-1", "peer", "call_hangup", 1_000)
+        assertEquals(owed, OwedEndSignal.decode("call-1", owed.encode()))
+    }
+
+    @Test
+    fun `what can't be read is dropped`() {
+        assertNull(OwedEndSignal.decode("call-1", "call_hangup|peer"))
+        assertNull(OwedEndSignal.decode("call-1", "call_hangup|peer|soon"))
+        assertNull(OwedEndSignal.decode("call-1", "|peer|5"))
+        assertNull(OwedEndSignal.decode("", "call_hangup|peer|5"))
+    }
+
+    @Test
+    fun `only the last two minutes' are still owed, oldest first`() {
+        val now = 10 * 60_000L
+        val stored = mapOf(
+            "fresh" to "call_hangup|a|${now - 1_000}",
+            "older" to "call_reject|b|${now - OWED_END_SIGNAL_TTL_MS}",
+            "too old" to "call_hangup|c|${now - OWED_END_SIGNAL_TTL_MS - 1}",
+            // The clock was set back since: its age can't be told.
+            "from the future" to "call_hangup|d|${now + 5_000}",
+            "broken" to "nonsense",
+        )
+        assertEquals(listOf("older", "fresh"), stillOwed(stored, now).map { it.callId })
+    }
+}
