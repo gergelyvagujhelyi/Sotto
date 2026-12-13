@@ -4,7 +4,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
-- **Theme setting** — Settings > Theme chooses Dark, Light or Same as phone. Dark, the black look 0.7.57 made the only one, stays the default, so nothing changes until you pick another. Light is the light theme from before 0.7.57, and Same as phone follows the phone's light/dark mode as Sotto did then. On Android 12 and later, the window Android shows while Sotto or a call opens is in the chosen theme too. Older Android can't know the setting that early, so that window is black and the light theme follows a moment later. In the light theme a call and the QR scanner stay dark grey, as before 0.7.57.
+- **Theme setting** — Settings > Theme chooses Dark, Light or Same as phone. Dark, the black look 0.7.57 made the only one, stays the default, so nothing changes until you pick another. Light is the light theme from before 0.7.57, and Same as phone follows the phone's light/dark mode as Sotto did then. On Android 12 and later, the window Android shows while Sotto or a call opens is in the chosen theme too (after the update, from the second time Sotto opens: Android learns the theme once Sotto has been in the background). Older Android can't know the setting that early, so that window is black and the light theme follows a moment later. In the light theme a call and the QR scanner stay dark grey, as before 0.7.57.
 
 ## 0.7.58 — 2026-12-13
 
