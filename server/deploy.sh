@@ -4,6 +4,10 @@ export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"
 # Pull-based deploy: checks for new commits on develop and redeploys if changed.
 # Install in cron: */5 * * * * /path/to/ChatControll/server/deploy.sh >> /var/log/chatcontroll-deploy.log 2>&1
 
+# This script's own path and contents: `git reset --hard` below may replace it (see there).
+SELF="$(readlink -f "$0")"
+SELF_HASH=$(sha256sum < "$SELF")
+
 LOCK="/tmp/chatcontroll-deploy.lock"
 exec 200>"$LOCK"
 flock -n 200 || { echo "$(date): Deploy already running, skipping"; exit 0; }
@@ -74,8 +78,6 @@ apply_mss_clamp() {
 IMAGE_UPDATE_HOUR="${IMAGE_UPDATE_HOUR:-02}"
 IMAGE_UPDATE_STAMP="${IMAGE_UPDATE_STAMP:-/var/lib/sotto/images-updated}"
 COTURN_HEALTHY_SECONDS="${COTURN_HEALTHY_SECONDS:-150}"
-# Where TURN_SECRET is, for the check that coturn relays (from the repository's root).
-TURN_ENV_FILE="${TURN_ENV_FILE:-server/.env}"
 
 # The image a service's running container was started from; empty when none runs.
 running_image() {
@@ -93,16 +95,24 @@ compose_image() {
         | awk -v service="$1:" '/^[^ ]/ {s = ""} /^  [^ ]/ {s = $1} s == service && /^    image: / {print $2; exit}'
 }
 
-# Whether coturn relays: two allocations through it, with credentials made from TURN_SECRET as
+# Whether coturn relays: two allocations through it, with credentials made from its secret as
 # the relay makes them for phones, send each other packets and lose none (as two relayed phones
-# do, through the machine's own address). Its health check only asks for a STUN answer.
+# do, through the machine's own address). Its health check only asks for a STUN answer. The
+# secret is the one coturn runs with, from its own command line (it is process 1): .env's line
+# may have quotes or a comment compose takes off. At most 20 s, or a coturn that takes packets
+# and never relays them would hold this script (and its lock) for good.
+COTURN_RELAY_CHECK='
+secret=$(tr "\0" "\n" < /proc/1/cmdline | sed -n "s/^--static-auth-secret=//p")
+[ -n "$secret" ] || { echo "Total lost packets 0 (no secret: health check alone)"; exit 0; }
+timeout 20 turnutils_uclient -W "$secret" -u "$(( $(date +%s) + 600 )):deploy-check" -y -n 3 -l 100 127.0.0.1 2>&1
+'
+
 coturn_relays() {
-    local secret
-    secret=$(sed -n 's/^TURN_SECRET=//p' "$TURN_ENV_FILE" 2>/dev/null | tail -1)
-    [ -n "$secret" ] || return 0  # nothing to make credentials with: the health check alone
-    $COMPOSE exec -T -e TURN_CHECK_SECRET="$secret" coturn sh -c \
-        'turnutils_uclient -W "$TURN_CHECK_SECRET" -u "$(( $(date +%s) + 600 )):deploy-check" -y -n 3 -l 100 127.0.0.1 2>&1' \
-        | grep -q "Total lost packets 0 ("
+    local out
+    # Read whole, then searched: `| grep -q` would stop reading at the match, and with pipefail
+    # the client's next write (SIGPIPE) would count as a failure.
+    out=$($COMPOSE exec -T coturn sh -c "$COTURN_RELAY_CHECK" 2>&1) || true
+    grep -q "Total lost packets 0 (" <<< "$out"
 }
 
 # A new coturn can't be tried beside the running one (both want port 3478), so it is tried in
@@ -133,9 +143,13 @@ keep_coturn_working() {
 # nginx must pass `nginx -t` with nginx.conf first (compose run pulls it if it's new): if it
 # fails, the running image is put back under the name compose uses, so neither this start nor a
 # later deploy runs the failing one. Then a new coturn has to work (keep_coturn_working).
+nginx_config_ok() {
+    $COMPOSE run --rm --no-deps -T nginx nginx -t >/dev/null 2>&1
+}
+
 start_checked() {
-    local nginx_before="$1" coturn_before="$2"
-    if ! $COMPOSE run --rm --no-deps -T nginx nginx -t >/dev/null 2>&1; then
+    local nginx_before="$1" coturn_before="$2" nginx_ok=yes server_before
+    if ! nginx_config_ok; then
         if [ -n "$nginx_before" ]; then
             echo "$(date): the new nginx fails nginx -t; keeping the running nginx"
             docker tag "$nginx_before" "$(compose_image nginx)" \
@@ -143,8 +157,23 @@ start_checked() {
         else
             echo "$(date): nginx fails nginx -t, and none ran before"
         fi
+        # The running image again: if it still fails, it's nginx.conf (apply_nginx_conf keeps
+        # the running nginx on the config it has).
+        nginx_config_ok || nginx_ok=no
     fi
+    server_before=$($COMPOSE ps -q server 2>/dev/null) || true
     $COMPOSE up -d || echo "$(date): starting what changed failed"
+    # nginx looks up the relay's address only when it starts, and a relay started in a new
+    # container may have another one: restart nginx after it. Not while nginx.conf fails its
+    # test, or the restart would load it and take nginx down; the running nginx keeps the
+    # config it has (and maybe the old address) until a working nginx.conf arrives.
+    if [ "$($COMPOSE ps -q server 2>/dev/null)" != "$server_before" ]; then
+        if [ "$nginx_ok" = yes ]; then
+            $COMPOSE restart nginx || echo "$(date): could not restart nginx"
+        else
+            echo "$(date): the relay is new but nginx.conf fails nginx -t; nginx not restarted"
+        fi
+    fi
     keep_coturn_working "$coturn_before"
 }
 
@@ -220,6 +249,16 @@ REMOTE=$(git rev-parse origin/develop)
 
 # Always ensure working tree matches origin/develop
 git reset --hard origin/develop --quiet
+
+# `git reset` may have just replaced this script, but bash goes on reading the copy it opened:
+# run the new one instead, so a change to deploy.sh applies to the very deploy that brings it.
+# Once only. The lock is let go first; the new script takes it again.
+if [ -z "${SOTTO_DEPLOY_RERUN:-}" ] && [ "$(sha256sum < "$SELF")" != "$SELF_HASH" ]; then
+    echo "$(date): deploy.sh changed, running the new one"
+    export SOTTO_DEPLOY_RERUN=1
+    exec 200>&-
+    exec bash "$SELF" "$@"
+fi
 
 # Every run, also when nothing new arrived: the first run after this script changed, a
 # deploy that failed halfway, or a hand-made change all get the repo's nginx.conf applied.
