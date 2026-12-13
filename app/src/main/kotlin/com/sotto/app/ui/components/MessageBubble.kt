@@ -66,7 +66,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.State
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import com.sotto.app.R
 import com.sotto.app.domain.model.MessageState
@@ -348,6 +352,7 @@ private fun BubbleSurface(
                 color = bubbleTextColor,
                 links = !unreadable,
                 onLongClick = onLongClick,
+                onDoubleClick = onDoubleClick,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -531,13 +536,17 @@ private fun TextWithTrailingMeta(
     links: Boolean = false,
     /** Holding the bubble; holding a link in the text does this too, not open the link. */
     onLongClick: (() -> Unit)? = null,
+    /** Double-tapping the bubble; double-tapping a link in the text does this too, not open the link. */
+    onDoubleClick: (() -> Unit)? = null,
     meta: @Composable () -> Unit,
 ) {
     // Written during the text's own measure pass and read right after it in the
     // same pass, so this must not be snapshot state.
     val textLayout = remember { arrayOfNulls<TextLayoutResult>(1) }
     val linked = rememberLinked(text, color, links)
-    val hold = rememberUpdatedState(onLongClick)
+    // The latest of each, read when the gesture comes: the chat makes new actions each time it
+    // recomposes, which mustn't restart a press being watched.
+    val gestures = rememberUpdatedState(LinkGestures(onLongClick, onDoubleClick, linked))
     Layout(
         content = {
             Text(
@@ -545,9 +554,12 @@ private fun TextWithTrailingMeta(
                 style = style,
                 color = color,
                 onTextLayout = { textLayout[0] = it },
-                // The latest hold action, read when the hold comes: the chat makes a new one each
-                // time it recomposes, which mustn't restart a press being watched.
-                modifier = Modifier.holdOnLinks(onLongClick != null) { hold.value?.invoke() },
+                modifier = Modifier.linkGestures(
+                    hold = onLongClick != null,
+                    doubleTap = onDoubleClick != null,
+                    gestures = gestures,
+                    layout = { textLayout[0] },
+                ),
             )
             meta()
         },
@@ -624,41 +636,104 @@ private fun MessageStateIcon(state: MessageState, baseTint: Color, clockShows: B
 private val StateIconSize = 15.dp
 
 
+/** What a link in a bubble's text passes on to the bubble, and the text that has the links. */
+private class LinkGestures(val onLongClick: (() -> Unit)?, val onDoubleClick: (() -> Unit)?, val text: AnnotatedString)
+
 /**
- * Holding a link does what holding the bubble does ([onLongClick]: react, copy) instead of opening
- * it; with nothing to do when held (not [enabled]), the link keeps the press. A link takes the press for its own tap, so the bubble never sees it held: this watches presses
- * the link took, and once one is held as long as a long press, it calls [onLongClick] and takes the
- * rest of the press, so the link doesn't open when the finger lifts. A press on the text outside a
- * link is left to the bubble. Scrolling (moving past the touch slop) or a second finger ends the watch.
+ * Holding a link, or double-tapping it, does what doing so to the bubble does ([LinkGestures]: react
+ * and copy; heart) instead of opening it. A link takes the press for its own tap, so the bubble never
+ * sees it: this watches presses the link took.
+ *  - Held as long as a long press ([hold]): the hold action runs, and the rest of the press is taken,
+ *    so the link doesn't open when the finger lifts.
+ *  - Lifted ([doubleTap]): the lift is taken from the link, and a second tap within the double-tap
+ *    time hearts the message. With none, the link opens then: a tap on a link waits that long,
+ *    as a tap on the bubble does. Without [doubleTap], the link opens as the finger lifts.
+ * A press on the text outside a link is left to the bubble. Scrolling (moving past the touch slop)
+ * or a second finger ends the watch.
  */
-private fun Modifier.holdOnLinks(enabled: Boolean, onLongClick: () -> Unit): Modifier =
-    if (!enabled) {
+private fun Modifier.linkGestures(
+    hold: Boolean,
+    doubleTap: Boolean,
+    gestures: State<LinkGestures>,
+    layout: () -> TextLayoutResult?,
+): Modifier =
+    if (!hold && !doubleTap) {
         this
     } else {
-        pointerInput(Unit) {
+        pointerInput(hold, doubleTap) {
             awaitEachGesture {
                 // Main pass: the link (a child of the text) has had it; the bubble (a parent) not yet.
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
                 if (!down.isConsumed) return@awaitEachGesture
-                // Null when the press lasted a long press; Unit when it ended, moved or got a second finger first.
+                // The first press. Null: still down after a long press. Otherwise it ended: lifted
+                // ([lift]), or moved or got a second finger first (no lift).
+                var lift: PointerInputChange? = null
                 val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed || event.changes.count { it.pressed } > 1) break
+                        if (event.changes.count { it.pressed } > 1) break
+                        if (!change.pressed) {
+                            lift = change
+                            break
+                        }
                         if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
                     }
                 }
-                if (ended != null) return@awaitEachGesture
-                onLongClick()
-                // Initial pass: the link never sees the lift, so it doesn't open.
-                do {
+                if (ended == null) {
+                    if (!hold) return@awaitEachGesture
+                    gestures.value.onLongClick?.invoke()
+                    takeRestOfPress()
+                    return@awaitEachGesture
+                }
+                val tap = lift ?: return@awaitEachGesture
+                if (!doubleTap) return@awaitEachGesture
+                // Initial pass: the link never sees the lift, so it doesn't open yet.
+                tap.consume()
+                val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                }
+                if (second == null) {
+                    // Only one tap: the link opens, as its own tap would have.
+                    layout()?.let { linkAt(it, gestures.value.text, down.position) }?.let { link ->
+                        (link as? LinkAnnotation.Url)?.linkInteractionListener?.onClick(link)
+                    }
+                    return@awaitEachGesture
+                }
+                // The second tap is ours, not the link's or the bubble's: it hearts the message as it
+                // lifts. One that moves first is a scroll, left to the list (and nothing opens).
+                second.consume()
+                while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == second.id } ?: return@awaitEachGesture
+                    if ((change.position - second.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
                     event.changes.forEach { it.consume() }
-                } while (event.changes.any { it.pressed })
+                    if (!change.pressed) break
+                }
+                gestures.value.onDoubleClick?.invoke()
+                takeRestOfPress()
             }
         }
     }
+
+/** Takes every change until all fingers are up (Initial pass), so nothing under the text sees them. */
+private suspend fun AwaitPointerEventScope.takeRestOfPress() {
+    while (currentEvent.changes.any { it.pressed }) {
+        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+    }
+}
+
+/** The link in [text] at [position] (the text's own coordinates), if any. */
+private fun linkAt(layout: TextLayoutResult, text: AnnotatedString, position: Offset): LinkAnnotation? {
+    val offset = layout.getOffsetForPosition(position)
+    val links = text.getLinkAnnotations(0, text.length)
+    // The character under the finger: the one after the caret position or the one before it.
+    for (o in listOf(offset, offset - 1)) {
+        if (o !in text.indices || !layout.getBoundingBox(o).contains(position)) continue
+        links.firstOrNull { o >= it.start && o < it.end }?.let { return it.item }
+    }
+    return links.firstOrNull { offset >= it.start && offset <= it.end }?.item
+}
 
 /**
  * [text] with its web links ([findLinks]) underlined and opening on tap. A link's
