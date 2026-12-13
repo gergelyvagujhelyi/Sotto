@@ -6,21 +6,32 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Processing of the incoming voice in every call, inside WebRTC's own playback (ADR-23): the
- * [leveler] lifts quiet voices, and more with Louder.
+ * Processing of the incoming voice in every call, inside WebRTC's own playback (ADR-23): on the
+ * loudspeaker [speakerLowPass] keeps it to a phone call's range (ADR-37), then the [leveler]
+ * lifts quiet voices, and more with Louder. Both run before WebRTC's echo canceller sees the
+ * voice, so it cancels what actually plays.
  *
  * The WebRTC library keeps one audio processing module for the whole app, and its destroy()
  * leaves that one dangling. So the factory is made once, when the first call needs it, and
  * never destroyed; each call's PeerConnectionFactory holds its own reference to the module.
  */
 internal object CallAudioProcessing {
+    val speakerLowPass = SpeakerLowPass()
     val leveler = VoiceLeveler()
 
-    /** Null if it couldn't be made: calls then use WebRTC's default processing, unlevelled. */
+    /**
+     * Null if it couldn't be made: calls then use WebRTC's default processing, unlevelled and
+     * unfiltered.
+     */
     val factory: ExternalAudioProcessingFactory? by lazy {
         try {
             ExternalAudioProcessingFactory().apply {
-                setRenderPreProcessing(PlaybackProcessing(leveler::process))
+                setRenderPreProcessing(
+                    PlaybackProcessing(processSamples = { samples, count ->
+                        speakerLowPass.process(samples, count)
+                        leveler.process(samples, count)
+                    }),
+                )
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Voice levelling unavailable", t)
