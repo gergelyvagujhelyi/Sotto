@@ -298,7 +298,7 @@ private fun WindowInsetsControllerCompat.setBarIcons(light: Boolean) {
 }
 
 private const val TRANSPARENT = android.graphics.Color.TRANSPARENT
-/** The scrims Android 8-9 draws behind light-mode navigation buttons (androidx.activity's own). */
+/** The scrims behind light-mode navigation buttons on Android 8-9 (androidx.activity's own). */
 private const val LIGHT_NAV_SCRIM = 0xE6FFFFFF.toInt()
 private const val DARK_NAV_SCRIM = 0x801B1B1B.toInt()
 
@@ -316,7 +316,14 @@ fun ComponentActivity.applySystemBars(dark: Boolean) {
     } else {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(TRANSPARENT, TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(LIGHT_NAV_SCRIM, DARK_NAV_SCRIM),
+            // androidx.activity paints a light style's scrim as the navigation bar's colour on
+            // every Android version. Android 10+ gets a transparent bar, as before 0.7.57; only
+            // Android 8-9, which draws nothing behind the buttons itself, gets the scrim.
+            navigationBarStyle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                SystemBarStyle.light(TRANSPARENT, TRANSPARENT)
+            } else {
+                SystemBarStyle.light(LIGHT_NAV_SCRIM, DARK_NAV_SCRIM)
+            },
         )
     }
     if ((forcedDarkScreens[window] ?: 0) > 0) {
