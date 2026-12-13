@@ -95,32 +95,76 @@ class SpeakerLowPassTest {
         assertEquals(0f, away.subList(off + 1600, away.size).max(), 0f)
     }
 
+    /** Speech-like: a 1 kHz tone that passes, and a quieter 12 kHz one that's taken out. */
+    private fun voice(rate: Int, blocks: Int): List<FloatArray> {
+        val n = rate / 100
+        return List(blocks) { b ->
+            FloatArray(n) { i ->
+                val t = (b * n + i).toDouble() / rate
+                (3000 * sin(2 * PI * 1_000 * t) + 1000 * sin(2 * PI * 12_000 * t)).toFloat()
+            }
+        }
+    }
+
+    /**
+     * Block [index] of [voice] as it plays on the loudspeaker once the filter has long settled:
+     * the 1 kHz part (a few samples late, as the filter delays it), the 12 kHz part gone.
+     */
+    private fun settled(rate: Int, index: Int): FloatArray {
+        val filter = SpeakerLowPass().apply { onSpeaker = true }
+        val blocks = voice(rate, index + 1)
+        for ((b, block) in blocks.withIndex()) filter.process(block, block.size, b * 10 * ms)
+        return blocks[index]
+    }
+
+    /**
+     * [played] never goes beyond the voice's own peak (no spike), and from sample [from] on it's
+     * what the long-settled filter plays. Before that they differ by the filter's delay of a few
+     * samples, which a filter that has only just started can't have yet.
+     */
+    private fun assertNoJump(what: String, played: FloatArray, settled: FloatArray, from: Int) {
+        assertTrue("$what: peak ${played.maxOf { abs(it) }}", played.maxOf { abs(it) } < 4000f)
+        val away = played.indices.drop(from).maxOf { abs(played[it] - settled[it]) }
+        assertTrue("$what: $away away after sample $from", away < 100f)
+    }
+
+    private val ms = 1_000_000L
+
     @Test
     fun `a new call starts clean, whatever the last one left`() {
         // The last call ended on the loudspeaker, mid-word: no block came after to fade out.
         val filter = SpeakerLowPass().apply { onSpeaker = true }
-        for (block in tone(12_000.0, 48_000, 10)) filter.process(block, block.size)
+        for ((b, block) in voice(48_000, 10).withIndex()) filter.process(block, block.size, b * 10 * ms)
+        // The next one starts a second later, on the earpiece: exactly as it came from the first sample.
         filter.onSpeaker = false
-        filter.startCall()
-        // The next one is on the earpiece: from its very first sample, exactly as it came.
-        for (block in tone(1_000.0, 48_000, 3)) {
+        for ((b, block) in tone(1_000.0, 48_000, 3).withIndex()) {
             val before = block.copyOf()
-            filter.process(block, block.size)
+            filter.process(block, block.size, 1_100 * ms + b * 10 * ms)
             assertArrayEquals(before, block, 0f)
         }
+        // And one on the loudspeaker is filtered from its first block, without a fade in.
+        filter.onSpeaker = true
+        val next = voice(48_000, 11)[10]
+        filter.process(next, next.size, 3_000 * ms)
+        assertNoJump("new call", next, settled(48_000, 10), from = 96)
     }
 
     @Test
-    fun `a new playback rate fades the filter in again`() {
+    fun `a new playback rate keeps the filter on, without a jump`() {
         val filter = SpeakerLowPass().apply { onSpeaker = true }
-        for (block in tone(12_000.0, 48_000, 10)) filter.process(block, block.size)
-        for (rate in listOf(32_000, 16_000, 48_000)) {
-            val block = tone(12_000.0.coerceAtMost(rate / 2.0 - 500), rate, 1)[0]
-            val before = block.copyOf()
-            filter.process(block, block.size)
-            // The first sample at the new rate plays (nearly) as it came: no jump to full strength.
-            assertEquals("at $rate", before[1].toDouble(), block[1].toDouble(), 3000 * 0.01)
+        var now = 0L
+        for (block in voice(48_000, 10)) filter.process(block, block.size, now.also { now += 10 * ms })
+        for (rate in listOf(32_000, 48_000)) {
+            val block = voice(rate, 11)[10]
+            filter.process(block, block.size, now.also { now += 10 * ms })
+            // The 12 kHz part stays out at the new rate: the filter settles within 2 ms.
+            assertNoJump("at $rate", block, settled(rate, 10), from = rate / 500)
         }
+        // Through 16 kHz (nothing to take out there) and back up: on again at once.
+        for (block in voice(16_000, 2)) filter.process(block, block.size, now.also { now += 10 * ms })
+        val back = voice(48_000, 11)[10]
+        filter.process(back, back.size, now)
+        assertNoJump("back at 48 kHz", back, settled(48_000, 10), from = 96)
     }
 
     @Test

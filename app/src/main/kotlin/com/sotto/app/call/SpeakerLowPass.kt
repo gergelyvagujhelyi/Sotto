@@ -18,8 +18,11 @@ import kotlin.math.sin
  * An 8th-order Butterworth low-pass (four biquads) on WebRTC's playback thread, 10 ms at a time,
  * at whatever rate WebRTC processes the playback (told by the block's length): at 16 kHz there
  * is nothing above 8 kHz to take out. Switching fades over [FADE_MS], so the speaker button
- * never clicks. No allocation and no locks on the playback thread; [onSpeaker] is set from
- * other threads.
+ * never clicks, and whenever the filter starts from nothing (a new call, a new rate) it's
+ * filled from the first sample, so it doesn't start with a step either. The object lives as
+ * long as the app and serves every call: a pause in the playback ([NEW_STREAM_GAP_NS]) tells
+ * it a new call began. No allocation and no locks on the playback thread; [onSpeaker] is set
+ * from other threads.
  */
 internal class SpeakerLowPass {
 
@@ -30,9 +33,6 @@ internal class SpeakerLowPass {
     @Volatile var rateHz: Int = 0
         private set
 
-    /** Set by [startCall]; the playback thread clears its state before the next block. */
-    @Volatile private var restart = false
-
     // The playback thread's state.
     private var coefficientsRate = 0
     private val b0 = DoubleArray(SECTIONS)
@@ -42,48 +42,49 @@ internal class SpeakerLowPass {
     private val a2 = DoubleArray(SECTIONS)
     private val z1 = DoubleArray(SECTIONS)
     private val z2 = DoubleArray(SECTIONS)
+    /** The filter holds nothing yet: it starts from the first sample it gets ([prime]). */
+    private var unprimed = true
     /** How much of the filtered voice plays: 0 = as it came, 1 = filtered. */
     private var mix = 0f
+    /** When the last block came, in ns; [Long.MIN_VALUE] before the first. */
+    private var lastBlockNs = Long.MIN_VALUE
 
     /**
-     * A new call: forget the last one's filter and fade, so it can't ring on into this one (a
-     * call that ends on the loudspeaker stops playing before its fade out). [onSpeaker] stays
-     * as the call's audio route sets it.
+     * Processes one block of [count] samples (10 ms) in place. [nowNs] is the time, for telling
+     * a new stream of playback from the one before (a test gives its own).
      */
-    fun startCall() {
-        restart = true
-    }
-
-    /** Processes one block of [count] samples (10 ms) in place. */
-    fun process(samples: FloatArray, count: Int) {
+    fun process(samples: FloatArray, count: Int, nowNs: Long = System.nanoTime()) {
         if (count <= 0 || count > samples.size) return
-        if (restart) {
-            restart = false
-            mix = 0f
-            coefficientsRate = 0
-            clear()
+        val target = if (onSpeaker) 1f else 0f
+        val gap = lastBlockNs == Long.MIN_VALUE || nowNs - lastBlockNs > NEW_STREAM_GAP_NS
+        lastBlockNs = nowNs
+        if (gap) {
+            // Nothing played just now (a new call, or playback that stopped): start as the route
+            // is, with nothing left over from the last playback, and no fade (there's nothing
+            // to fade from).
+            mix = target
+            unprimed = true
         }
         val rate = count * BLOCKS_PER_SECOND
         rateHz = rate
-        val target = if (onSpeaker) 1f else 0f
         if (rate <= 2 * CUTOFF_HZ + NARROW_MARGIN_HZ) {
             // Nothing above the cutoff to take out (16 kHz playback goes up to 8 kHz only).
-            // Should the rate rise again, the filter fades in from a clean start.
-            mix = 0f
-            clear()
+            mix = target
+            unprimed = true
             return
         }
         if (mix == 0f && target == 0f) {
-            // Off: the voice plays exactly as it came, and the filter starts clean next time.
-            clear()
+            // Off: the voice plays exactly as it came.
+            unprimed = true
             return
         }
         if (rate != coefficientsRate) {
-            // A new rate starts the filter clean, so it fades in again instead of starting
-            // at full strength from nothing.
+            // A new rate: new coefficients, primed from the next sample, so the filter carries
+            // on at the strength it had without a jump.
             design(rate)
-            mix = 0f
+            unprimed = true
         }
+        if (unprimed) prime(samples[0].toDouble())
 
         val fadeStep = 1000f / (FADE_MS * rate)
         var m = mix
@@ -105,12 +106,20 @@ internal class SpeakerLowPass {
             samples[i] = (dry + (y - dry) * m).toFloat()
         }
         mix = m
-        if (mix == 0f) clear()
+        if (mix == 0f) unprimed = true
     }
 
-    private fun clear() {
-        z1.fill(0.0)
-        z2.fill(0.0)
+    /**
+     * Fills the filter as if [x] had been playing all along (each section passes a steady
+     * level unchanged), so it starts from where the voice is instead of from silence, which
+     * would be a step and a click.
+     */
+    private fun prime(x: Double) {
+        for (s in 0 until SECTIONS) {
+            z2[s] = (b2[s] - a2[s]) * x
+            z1[s] = (b1[s] - a1[s]) * x + z2[s]
+        }
+        unprimed = false
     }
 
     /** A Butterworth low-pass at [CUTOFF_HZ] for [rate]: one biquad per pair of poles. */
@@ -129,7 +138,7 @@ internal class SpeakerLowPass {
             a2[s] = (1 - alpha) / a0
         }
         coefficientsRate = rate
-        clear()
+        unprimed = true
     }
 
     internal companion object {
@@ -137,6 +146,11 @@ internal class SpeakerLowPass {
         const val CUTOFF_HZ = 7_000
         /** Fade between the voice as it came and the filtered one. */
         const val FADE_MS = 30
+        /**
+         * Blocks come every 10 ms while anything plays: a longer pause than this means the
+         * playback stopped (a call ended), and the next block starts afresh.
+         */
+        const val NEW_STREAM_GAP_NS = 200_000_000L
         const val SECTIONS = 4
         private const val BLOCKS_PER_SECOND = 100
         /** A rate this close above twice the cutoff has too little above it to bother with. */
