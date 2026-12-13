@@ -654,9 +654,11 @@ private class LinkGestures(
  * sees it: this watches presses the link took.
  *  - Held as long as a long press ([hold]): the hold action runs, and the rest of the press is taken,
  *    so the link doesn't open when the finger lifts.
- *  - Lifted ([doubleTap]): the lift is taken from the link, and a second tap within the double-tap
- *    time hearts the message. With none, the link opens then: a tap on a link waits that long,
- *    as a tap on the bubble does. Without [doubleTap], the link opens as the finger lifts.
+ *  - Lifted ([doubleTap]): the lift is taken from the link, and a second tap on the text within the
+ *    double-tap time hearts the message (a second press held does what holding does). With none, the
+ *    link opens then: a tap on a link waits that long, as a tap on the bubble does. A second tap
+ *    elsewhere on the bubble (its time, a quote) isn't seen here: the link opens, and the bubble
+ *    takes that tap as a first one. Without [doubleTap], the link opens as the finger lifts.
  * A press on the text outside a link is left to the bubble. Scrolling (moving past the touch slop)
  * or a second finger ends the watch.
  */
@@ -716,18 +718,32 @@ private fun Modifier.linkGestures(
                     }
                     return@awaitEachGesture
                 }
-                // The second tap is ours, not the link's or the bubble's: it hearts the message as it
-                // lifts. One that moves first is a scroll, left to the list (and nothing opens).
+                // The second press is ours, not the link's or the bubble's (its down is taken). Lifted
+                // in place, it hearts the message; held as long as a long press, it does what holding
+                // does; once it moves past the touch slop, it's a scroll, left to the list (its moves
+                // are never taken), and nothing opens.
                 second.consume()
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == second.id } ?: return@awaitEachGesture
-                    if ((change.position - second.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
-                    event.changes.forEach { it.consume() }
-                    if (!change.pressed) break
+                val lifted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == second.id } ?: return@withTimeoutOrNull false
+                        if ((change.position - second.position).getDistance() > viewConfiguration.touchSlop) return@withTimeoutOrNull false
+                        if (!change.pressed) {
+                            change.consume()
+                            return@withTimeoutOrNull true
+                        }
+                    }
+                    @Suppress("UNREACHABLE_CODE")
+                    false
                 }
-                gestures.value.onDoubleClick?.invoke()
-                takeRestOfPress()
+                when (lifted) {
+                    true -> gestures.value.onDoubleClick?.invoke()
+                    false -> Unit
+                    null -> if (hold) {
+                        gestures.value.onLongClick?.invoke()
+                        takeRestOfPress()
+                    }
+                }
             }
         }
     }
