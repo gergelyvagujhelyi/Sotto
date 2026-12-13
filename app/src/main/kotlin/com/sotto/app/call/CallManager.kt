@@ -2975,6 +2975,7 @@ class CallManager @Inject constructor(
         if (audioRouter == null) {
             audioRouter = CallAudioRouter(context) { routes, current ->
                 _callState.update { it?.copy(audioRoutes = routes, audioRoute = current) }
+                setSpeakerLowPass(current?.kind == com.sotto.app.domain.model.AudioRouteKind.SPEAKER)
             }.also { it.start() }
         }
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -2989,9 +2990,28 @@ class CallManager @Inject constructor(
         audioManager.requestAudioFocus(request)
     }
 
+    /**
+     * On the loudspeaker the incoming voice plays only up to a phone call's 7 kHz, so its echo
+     * leaves no high-pitched hiss for the other person to hear (ADR-37). Logged when it changes.
+     */
+    private fun setSpeakerLowPass(onSpeaker: Boolean) {
+        val lowPass = CallAudioProcessing.speakerLowPass
+        if (lowPass.onSpeaker == onSpeaker) return
+        lowPass.onSpeaker = onSpeaker
+        val rate = lowPass.rateHz.let { if (it > 0) ", playback at ${it / 1000} kHz" else "" }
+        logInfo(
+            if (onSpeaker) {
+                "Loudspeaker: the voice plays up to ${SpeakerLowPass.CUTOFF_HZ / 1000} kHz$rate"
+            } else {
+                "Off the loudspeaker: the voice plays in full$rate"
+            },
+        )
+    }
+
     private fun abandonAudioFocus() {
         audioRouter?.stop()
         audioRouter = null
+        setSpeakerLowPass(false)
         audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
         audioFocusRequest = null
         focusCallId = null
