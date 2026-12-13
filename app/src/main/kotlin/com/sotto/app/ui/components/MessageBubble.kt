@@ -36,6 +36,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +64,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import com.sotto.app.R
 import com.sotto.app.domain.model.MessageState
 import com.sotto.app.ui.theme.SottoTheme
@@ -342,6 +347,7 @@ private fun BubbleSurface(
                 },
                 color = bubbleTextColor,
                 links = !unreadable,
+                onLongClick = onLongClick,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -523,12 +529,15 @@ private fun TextWithTrailingMeta(
     color: Color,
     /** Web links in the text are underlined and open on tap. */
     links: Boolean = false,
+    /** Holding the bubble; holding a link in the text does this too, not open the link. */
+    onLongClick: (() -> Unit)? = null,
     meta: @Composable () -> Unit,
 ) {
     // Written during the text's own measure pass and read right after it in the
     // same pass, so this must not be snapshot state.
     val textLayout = remember { arrayOfNulls<TextLayoutResult>(1) }
     val linked = rememberLinked(text, color, links)
+    val hold = rememberUpdatedState(onLongClick)
     Layout(
         content = {
             Text(
@@ -536,6 +545,9 @@ private fun TextWithTrailingMeta(
                 style = style,
                 color = color,
                 onTextLayout = { textLayout[0] = it },
+                // The latest hold action, read when the hold comes: the chat makes a new one each
+                // time it recomposes, which mustn't restart a press being watched.
+                modifier = Modifier.holdOnLinks(onLongClick != null) { hold.value?.invoke() },
             )
             meta()
         },
@@ -611,6 +623,42 @@ private fun MessageStateIcon(state: MessageState, baseTint: Color, clockShows: B
 /** The delivery state's icon after the time. */
 private val StateIconSize = 15.dp
 
+
+/**
+ * Holding a link does what holding the bubble does ([onLongClick]: react, copy) instead of opening
+ * it; with nothing to do when held (not [enabled]), the link keeps the press. A link takes the press for its own tap, so the bubble never sees it held: this watches presses
+ * the link took, and once one is held as long as a long press, it calls [onLongClick] and takes the
+ * rest of the press, so the link doesn't open when the finger lifts. A press on the text outside a
+ * link is left to the bubble. Scrolling (moving past the touch slop) or a second finger ends the watch.
+ */
+private fun Modifier.holdOnLinks(enabled: Boolean, onLongClick: () -> Unit): Modifier =
+    if (!enabled) {
+        this
+    } else {
+        pointerInput(Unit) {
+            awaitEachGesture {
+                // Main pass: the link (a child of the text) has had it; the bubble (a parent) not yet.
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                if (!down.isConsumed) return@awaitEachGesture
+                // Null when the press lasted a long press; Unit when it ended, moved or got a second finger first.
+                val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed || event.changes.count { it.pressed } > 1) break
+                        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                    }
+                }
+                if (ended != null) return@awaitEachGesture
+                onLongClick()
+                // Initial pass: the link never sees the lift, so it doesn't open.
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    event.changes.forEach { it.consume() }
+                } while (event.changes.any { it.pressed })
+            }
+        }
+    }
 
 /**
  * [text] with its web links ([findLinks]) underlined and opening on tap. A link's
