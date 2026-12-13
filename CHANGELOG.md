@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.7.57 — 2026-12-13
+
 - **Always black** — Sotto no longer has a light mode: it's black whatever the phone's light/dark setting, with the cards and raised surfaces a shade lighter, as dark mode was in 0.7.56. A call and the QR scanner are black too (in light mode they were dark grey), and so is the window Android shows while Sotto opens. The status and navigation bars always have light icons.
 - **Double-tap to zoom a photo** — In the photo viewer a double tap zooms in 2.5 times on the spot you tapped, which stays under your finger, and a double tap on a zoomed photo zooms back out. Pinching and dragging work as before, and a pinch stops a double tap's zoom where it is.
 
