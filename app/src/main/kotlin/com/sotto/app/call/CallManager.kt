@@ -1315,12 +1315,17 @@ class CallManager @Inject constructor(
         }
     }
 
-    /** "speech -31 dBFS, gain +8.0 dB": how loud the voice arrives, and what the leveler adds. */
+    /**
+     * "speech -31 dBFS, gain +8.0 dB, playback 48 kHz": how loud the voice arrives, what the
+     * leveler adds, and the rate the playback is processed at (at 16 kHz the loudspeaker's
+     * filter has nothing to take out, ADR-37).
+     */
     private fun voiceLevelText(): String {
         val leveler = CallAudioProcessing.leveler
         val speech = leveler.speechLevelDb
         val heard = if (speech.isNaN()) "no speech yet" else "speech ${speech.roundToInt()} dBFS"
-        return "$heard, gain +${(leveler.gainDb * 10).roundToInt() / 10.0} dB"
+        val rate = CallAudioProcessing.speakerLowPass.rateHz.let { if (it > 0) ", playback ${it / 1000} kHz" else "" }
+        return "$heard, gain +${(leveler.gainDb * 10).roundToInt() / 10.0} dB$rate"
     }
 
     private suspend fun directCallsOn(): Boolean = try {
@@ -2998,12 +3003,11 @@ class CallManager @Inject constructor(
         val lowPass = CallAudioProcessing.speakerLowPass
         if (lowPass.onSpeaker == onSpeaker) return
         lowPass.onSpeaker = onSpeaker
-        val rate = lowPass.rateHz.let { if (it > 0) ", playback at ${it / 1000} kHz" else "" }
         logInfo(
             if (onSpeaker) {
-                "Loudspeaker: the voice plays up to ${SpeakerLowPass.CUTOFF_HZ / 1000} kHz$rate"
+                "Loudspeaker: the voice plays up to ${SpeakerLowPass.CUTOFF_HZ / 1000} kHz"
             } else {
-                "Off the loudspeaker: the voice plays in full$rate"
+                "Off the loudspeaker: the voice plays in full"
             },
         )
     }
