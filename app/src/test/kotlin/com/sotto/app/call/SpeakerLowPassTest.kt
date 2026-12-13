@@ -96,6 +96,34 @@ class SpeakerLowPassTest {
     }
 
     @Test
+    fun `a new call starts clean, whatever the last one left`() {
+        // The last call ended on the loudspeaker, mid-word: no block came after to fade out.
+        val filter = SpeakerLowPass().apply { onSpeaker = true }
+        for (block in tone(12_000.0, 48_000, 10)) filter.process(block, block.size)
+        filter.onSpeaker = false
+        filter.startCall()
+        // The next one is on the earpiece: from its very first sample, exactly as it came.
+        for (block in tone(1_000.0, 48_000, 3)) {
+            val before = block.copyOf()
+            filter.process(block, block.size)
+            assertArrayEquals(before, block, 0f)
+        }
+    }
+
+    @Test
+    fun `a new playback rate fades the filter in again`() {
+        val filter = SpeakerLowPass().apply { onSpeaker = true }
+        for (block in tone(12_000.0, 48_000, 10)) filter.process(block, block.size)
+        for (rate in listOf(32_000, 16_000, 48_000)) {
+            val block = tone(12_000.0.coerceAtMost(rate / 2.0 - 500), rate, 1)[0]
+            val before = block.copyOf()
+            filter.process(block, block.size)
+            // The first sample at the new rate plays (nearly) as it came: no jump to full strength.
+            assertEquals("at $rate", before[1].toDouble(), block[1].toDouble(), 3000 * 0.01)
+        }
+    }
+
+    @Test
     fun `the filter is a Butterworth one`() {
         val q = (0 until SpeakerLowPass.SECTIONS).map { SpeakerLowPass.butterworthQ(it) }
         val expected = listOf(0.5098, 0.6013, 0.9000, 2.5629)

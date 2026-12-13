@@ -30,6 +30,9 @@ internal class SpeakerLowPass {
     @Volatile var rateHz: Int = 0
         private set
 
+    /** Set by [startCall]; the playback thread clears its state before the next block. */
+    @Volatile private var restart = false
+
     // The playback thread's state.
     private var coefficientsRate = 0
     private val b0 = DoubleArray(SECTIONS)
@@ -42,15 +45,31 @@ internal class SpeakerLowPass {
     /** How much of the filtered voice plays: 0 = as it came, 1 = filtered. */
     private var mix = 0f
 
+    /**
+     * A new call: forget the last one's filter and fade, so it can't ring on into this one (a
+     * call that ends on the loudspeaker stops playing before its fade out). [onSpeaker] stays
+     * as the call's audio route sets it.
+     */
+    fun startCall() {
+        restart = true
+    }
+
     /** Processes one block of [count] samples (10 ms) in place. */
     fun process(samples: FloatArray, count: Int) {
         if (count <= 0 || count > samples.size) return
+        if (restart) {
+            restart = false
+            mix = 0f
+            coefficientsRate = 0
+            clear()
+        }
         val rate = count * BLOCKS_PER_SECOND
         rateHz = rate
         val target = if (onSpeaker) 1f else 0f
         if (rate <= 2 * CUTOFF_HZ + NARROW_MARGIN_HZ) {
             // Nothing above the cutoff to take out (16 kHz playback goes up to 8 kHz only).
-            mix = target
+            // Should the rate rise again, the filter fades in from a clean start.
+            mix = 0f
             clear()
             return
         }
@@ -59,7 +78,12 @@ internal class SpeakerLowPass {
             clear()
             return
         }
-        if (rate != coefficientsRate) design(rate)
+        if (rate != coefficientsRate) {
+            // A new rate starts the filter clean, so it fades in again instead of starting
+            // at full strength from nothing.
+            design(rate)
+            mix = 0f
+        }
 
         val fadeStep = 1000f / (FADE_MS * rate)
         var m = mix

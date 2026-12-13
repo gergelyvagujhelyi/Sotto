@@ -1195,6 +1195,7 @@ class CallManager @Inject constructor(
             false
         }
         CallAudioProcessing.leveler.startCall(levelling = settings.levelVoices, louder = louder)
+        CallAudioProcessing.speakerLowPass.startCall()
         _callState.update { if (it?.callId == callId) it.copy(louder = louder) else it }
         logInfo("Voice levelling ${if (settings.levelVoices) "on" else "off"}, Louder ${if (louder) "on" else "off"}")
         return if (settings.webRtcVoiceProcessing) VoiceProcessing.WEBRTC else VoiceProcessing.PHONE
