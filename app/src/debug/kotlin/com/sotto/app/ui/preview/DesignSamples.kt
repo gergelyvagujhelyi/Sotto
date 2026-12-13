@@ -210,6 +210,7 @@ internal fun DesignSample(name: String) {
 }
 
 @Preview(name = "Dark", uiMode = Configuration.UI_MODE_NIGHT_YES or Configuration.UI_MODE_TYPE_NORMAL, device = "id:pixel_8")
+@Preview(name = "Light", uiMode = Configuration.UI_MODE_NIGHT_NO or Configuration.UI_MODE_TYPE_NORMAL, device = "id:pixel_8")
 private annotation class ThemePreviews
 
 @ThemePreviews @Composable private fun ChatsPreview() = SottoTheme { DesignSample("conversations") }

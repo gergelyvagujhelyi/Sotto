@@ -6,8 +6,6 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.SystemBarStyle
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -46,6 +44,10 @@ import com.sotto.app.ui.contacts.PREFILLED_SHARE_CODE_KEY
 import com.sotto.app.ui.navigation.ChatNavGraph
 import com.sotto.app.ui.navigation.Routes
 import com.sotto.app.ui.theme.SottoTheme
+import com.sotto.app.ui.theme.ThemeSetting
+import com.sotto.app.ui.theme.WindowBackgroundFollows
+import com.sotto.app.ui.theme.applySystemBars
+import com.sotto.app.ui.theme.rememberAppDarkTheme
 import com.sotto.app.update.AppUpdateNotifier
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.filterNotNull
@@ -73,12 +75,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Always dark: dark bar scrims (Android 8-9 draws them from these, not from the theme)
-        // and light bar icons, whatever the phone's light/dark setting; the app has no light mode.
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-        )
+        // The bars in the theme's look from the start; again below whenever the theme changes.
+        applySystemBars(ThemeSetting.isDark(this))
 
         // Only a fresh launch carries a deep link to act on. On recreation (rotation,
         // theme change, restore after process death) `intent` is still the original
@@ -116,7 +114,10 @@ class MainActivity : ComponentActivity() {
         appUpdateNotifier.createChannel(onlyIfExists = true)
 
         setContent {
-            SottoTheme {
+            val dark = rememberAppDarkTheme()
+            WindowBackgroundFollows(dark)
+            LaunchedEffect(dark) { applySystemBars(dark) }
+            SottoTheme(darkTheme = dark) {
                 var showDbResetDialog by remember {
                     mutableStateOf(DatabaseModule.databaseWasReset)
                 }

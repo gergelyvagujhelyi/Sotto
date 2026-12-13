@@ -18,7 +18,7 @@ Privacy-first Android messenger for 1:1 chats and voice calls, with hybrid post-
 | **Invite someone** | **Joining with an invite** | **Conversation** | **Settings** |
 | <img src="docs/screenshots/light-invite.jpg" width="200" alt="The invite sheet with the invite link as a QR code, and Copy link and Share buttons, light theme"> | <img src="docs/screenshots/light-join.jpg" width="200" alt="Setup asking whether to join the relay an invite link came from, the invite included, light theme"> | <img src="docs/screenshots/light-chat.jpg" width="200" alt="A conversation, light theme"> | <img src="docs/screenshots/light-settings.jpg" width="200" alt="Settings with the share code as a QR code and Invite someone, light theme"> |
 
-The app is always black: it has no light mode. The second row still shows the light theme it had before, until black screenshots replace it. These are the sample-data previews from the debug build; every name and message in them is made up.
+The app is dark (on black) unless Settings > Theme says Light or Same as phone. The first row is the dark theme, the second the light one. These are the sample-data previews from the debug build; every name and message in them is made up.
 
 ## Joining with an invite
 
