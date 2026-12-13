@@ -36,6 +36,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -536,6 +537,7 @@ private fun TextWithTrailingMeta(
     // same pass, so this must not be snapshot state.
     val textLayout = remember { arrayOfNulls<TextLayoutResult>(1) }
     val linked = rememberLinked(text, color, links)
+    val hold = rememberUpdatedState(onLongClick)
     Layout(
         content = {
             Text(
@@ -543,7 +545,9 @@ private fun TextWithTrailingMeta(
                 style = style,
                 color = color,
                 onTextLayout = { textLayout[0] = it },
-                modifier = Modifier.holdOnLinks(onLongClick),
+                // The latest hold action, read when the hold comes: the chat makes a new one each
+                // time it recomposes, which mustn't restart a press being watched.
+                modifier = Modifier.holdOnLinks(onLongClick != null) { hold.value?.invoke() },
             )
             meta()
         },
@@ -622,16 +626,16 @@ private val StateIconSize = 15.dp
 
 /**
  * Holding a link does what holding the bubble does ([onLongClick]: react, copy) instead of opening
- * it. A link takes the press for its own tap, so the bubble never sees it held: this watches presses
+ * it; with nothing to do when held (not [enabled]), the link keeps the press. A link takes the press for its own tap, so the bubble never sees it held: this watches presses
  * the link took, and once one is held as long as a long press, it calls [onLongClick] and takes the
  * rest of the press, so the link doesn't open when the finger lifts. A press on the text outside a
  * link is left to the bubble. Scrolling (moving past the touch slop) or a second finger ends the watch.
  */
-private fun Modifier.holdOnLinks(onLongClick: (() -> Unit)?): Modifier =
-    if (onLongClick == null) {
+private fun Modifier.holdOnLinks(enabled: Boolean, onLongClick: () -> Unit): Modifier =
+    if (!enabled) {
         this
     } else {
-        pointerInput(onLongClick) {
+        pointerInput(Unit) {
             awaitEachGesture {
                 // Main pass: the link (a child of the text) has had it; the bubble (a parent) not yet.
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
