@@ -295,10 +295,10 @@ Looking up someone's keys (`GET /v1/identity/{id}/keys`, `/v1/identity/resolve/{
 The same release dropped two routes no app used: `DELETE /v1/push/register` (deleting the account clears the push target) and call signals sent over the WebSocket (they go through `POST /v1/calls/signal`; the socket only takes `auth` and `ping`). nginx no longer passes `/metrics` through: it's read inside the server container.
 
 ### Relay Updates (2026-12-13)
-- nginx (`nginx:stable-alpine`), coturn (`coturn/coturn:4-alpine`) and PostgreSQL (`postgres:16-alpine`) follow their maintained releases. `deploy.sh` pulls them every night at 02:00 UTC and rebuilds the relay on a fresh Python base. A new nginx takes over only if `nginx -t` passes with the relay's config. Before this, nginx 1.27.5 and coturn 4.6.3 ran from images that had had no fixes since early 2025.
+- nginx (`nginx:stable-alpine`), coturn (`coturn/coturn:4-alpine`) and PostgreSQL (`postgres:16-alpine`) follow their maintained releases. `deploy.sh` pulls them every night at 02:00 UTC and rebuilds the relay on a fresh Python base. A new nginx takes over only if `nginx -t` passes with the relay's config, and a new coturn stays only if it passes its health check within 150 seconds. Before this, nginx 1.27.5 and coturn 4.6.3 ran from images that had had no fixes since early 2025.
 - The relay's Python packages are pinned to exact versions in `server/requirements.txt`, every package included, so a version changes only through a pull request and its checks.
 - `deploy.sh` also sets up the machine's unattended upgrades: Debian's updates plus the Docker engine and Google's guest tools, installed at 02:30 UTC, with a reboot at 03:00 UTC when an update needs one.
-- coturn refuses TCP relays (`no-tcp-relay`). The relay lets relayed audio reach its own internal address (`--allowed-peer-ip`), and a TCP relay to that address could reach the machine's other ports, SSH among them, past the firewall's tunnel-only rule.
+- coturn refuses TCP relays (`no-tcp-relay`). The relay lets relayed audio reach its own internal address (`--allowed-peer-ip`), and a TCP relay to that address could reach the machine's other ports, SSH among them, past the firewall's tunnel-only rule. UDP relays to that address are still allowed, since relayed calls need them. On 2026-12-13 the only UDP services listening there were coturn itself (3478, 3479), the DHCP client (68) and systemd-resolved's LLMNR (5355, on every address).
 
 ### Relay Logs and Scanners (2026-11-20)
 **No addresses in the logs.**

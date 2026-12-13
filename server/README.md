@@ -122,7 +122,7 @@ crontab -e
 
 Features: file-based locking (no overlapping deploys), Docker layer caching, corrupt/force-pushed commit recovery, and dirty working tree cleanup.
 
-It also keeps the server up to date. Every night at 02:00 UTC (`IMAGE_UPDATE_HOUR`) it pulls the nginx, coturn and PostgreSQL images again and rebuilds the app server on a fresh Python base. A new nginx takes over only once it passes `nginx -t`. On Debian it also sets up unattended upgrades, which install Debian's updates, Docker's and Google's guest tools at 02:30 UTC and reboot at 03:00 UTC when an update needs it. The app server's Python packages stay at the exact versions in `requirements.txt`.
+It also keeps the server up to date. Every night at 02:00 UTC (`IMAGE_UPDATE_HOUR`) it pulls the nginx, coturn and PostgreSQL images again and rebuilds the app server on a fresh Python base. A new nginx takes over only once it passes `nginx -t`, and a new coturn stays only if it is healthy within `COTURN_HEALTHY_SECONDS` (150). On Debian it also sets up unattended upgrades, which install Debian's updates, Docker's and Google's guest tools at 02:30 UTC and reboot at 03:00 UTC when an update needs it. The app server's Python packages stay at the exact versions in `requirements.txt`.
 
 ### Manual Deployment
 

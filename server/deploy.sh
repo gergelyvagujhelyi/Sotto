@@ -69,9 +69,43 @@ apply_mss_clamp() {
 # their security fixes arrive by themselves. Compose then restarts only what changed: calls
 # drop, and phones reconnect within seconds. At 02 UTC (03 or 04 in Sweden and Serbia), once a
 # night; skipped while nginx is down (a certificate renewal), tried again 5 minutes later.
-# A new nginx must pass `nginx -t` with nginx.conf first, or the running one stays.
+# A new nginx must pass `nginx -t` with nginx.conf first, or the running one stays. A new coturn
+# must pass its health check within COTURN_HEALTHY_SECONDS, or the one before it comes back.
 IMAGE_UPDATE_HOUR="${IMAGE_UPDATE_HOUR:-02}"
 IMAGE_UPDATE_STAMP="${IMAGE_UPDATE_STAMP:-/var/lib/sotto/images-updated}"
+COTURN_HEALTHY_SECONDS="${COTURN_HEALTHY_SECONDS:-150}"
+
+# The image a running service's container was started from, and the name it was pulled by.
+running_image() {
+    local container
+    container=$($COMPOSE ps -q "$1")
+    [ -n "$container" ] || return 0
+    docker inspect -f '{{.Image}} {{.Config.Image}}' "$container"
+}
+
+# A new coturn can't be tried beside the running one (both want port 3478), so it is tried in
+# its place. coturn 4.19 already refused an option 4.6 took; should a later 4.x refuse one of
+# turnserver.conf's and stop, or never answer STUN, calls through the relay would fail until
+# someone noticed. Unless it is healthy in time, the name goes back on the image before it, and
+# that one runs again; the next night tries the new one again.
+keep_coturn_healthy() {
+    local before="$1" name="$2" container status waited=0
+    [ -n "$before" ] && [ -n "$name" ] || return 0
+    container=$($COMPOSE ps -aq coturn)
+    [ "$(docker inspect -f '{{.Image}}' "$container" 2>/dev/null)" != "$before" ] || return 0
+    while [ "$waited" -lt "$COTURN_HEALTHY_SECONDS" ]; do
+        status=$(docker inspect -f '{{.State.Health.Status}}' "$container" 2>/dev/null)
+        if [ "$status" = healthy ]; then
+            echo "$(date): the new coturn is healthy"
+            return 0
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    echo "$(date): the new coturn isn't healthy after $COTURN_HEALTHY_SECONDS s; back to the one before"
+    docker tag "$before" "$name" && $COMPOSE up -d --no-deps coturn \
+        || echo "$(date): could not bring the coturn before back"
+}
 
 update_images() {
     local today
@@ -83,11 +117,10 @@ update_images() {
     # Before the work: a failure is logged and waits for the next night, not retried all hour.
     echo "$today" > "$IMAGE_UPDATE_STAMP"
     echo "$(date): updating images"
-    # The running nginx's image and its name, to go back to should the new one fail its test.
-    local nginx_container nginx_image nginx_name
-    nginx_container=$($COMPOSE ps -q nginx)
-    nginx_image=$(docker inspect -f '{{.Image}}' "$nginx_container")
-    nginx_name=$(docker inspect -f '{{.Config.Image}}' "$nginx_container")
+    # The images nginx and coturn run now, and their names, to go back to should a new one fail.
+    local nginx_image nginx_name coturn_image coturn_name
+    read -r nginx_image nginx_name <<< "$(running_image nginx)"
+    read -r coturn_image coturn_name <<< "$(running_image coturn)"
     $COMPOSE pull --quiet db coturn nginx || echo "$(date): could not pull every image"
     $COMPOSE build --pull --quiet server || echo "$(date): could not rebuild the relay"
     if ! $COMPOSE run --rm --no-deps -T nginx nginx -t >/dev/null 2>&1; then
@@ -97,6 +130,7 @@ update_images() {
         docker tag "$nginx_image" "$nginx_name" || echo "$(date): could not keep the running nginx's image"
     fi
     $COMPOSE up -d || echo "$(date): restarting with the new images failed"
+    keep_coturn_healthy "$coturn_image" "$coturn_name"
     docker image prune -f >/dev/null || true
     echo "$(date): images up to date"
 }
