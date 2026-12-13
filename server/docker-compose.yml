@@ -146,7 +146,11 @@ services:
       - ${TLS_CERT_PATH:?Set TLS_CERT_PATH in .env}:/etc/nginx/ssl/cert.pem:ro
       - ${TLS_KEY_PATH:?Set TLS_KEY_PATH in .env}:/etc/nginx/ssl/key.pem:ro
     depends_on:
-      - server
+      server:
+        condition: service_started
+        # Restarted after the relay is: nginx looks up the relay's address only when it starts,
+        # and a relay started again (a deploy, a nightly update) may have another one.
+        restart: true
     # nginx holds the phones' connections, in its own network namespace, which doesn't take the
     # host's setting: probe for lines that silently lose large packets here (with deploy.sh's
     # MSS clamp; RFC 4821).

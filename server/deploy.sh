@@ -69,69 +69,111 @@ apply_mss_clamp() {
 # their security fixes arrive by themselves. Compose then restarts only what changed: calls
 # drop, and phones reconnect within seconds. At 02 UTC (03 or 04 in Sweden and Serbia), once a
 # night; skipped while nginx is down (a certificate renewal), tried again 5 minutes later.
-# A new nginx must pass `nginx -t` with nginx.conf first, or the running one stays. A new coturn
-# must pass its health check within COTURN_HEALTHY_SECONDS, or the one before it comes back.
+# A new nginx or coturn has to work, or the one before it stays (start_checked); a deploy that
+# brings a new one is checked the same way.
 IMAGE_UPDATE_HOUR="${IMAGE_UPDATE_HOUR:-02}"
 IMAGE_UPDATE_STAMP="${IMAGE_UPDATE_STAMP:-/var/lib/sotto/images-updated}"
 COTURN_HEALTHY_SECONDS="${COTURN_HEALTHY_SECONDS:-150}"
+# Where TURN_SECRET is, for the check that coturn relays (from the repository's root).
+TURN_ENV_FILE="${TURN_ENV_FILE:-server/.env}"
 
-# The image a running service's container was started from, and the name it was pulled by.
+# The image a service's running container was started from; empty when none runs.
 running_image() {
     local container
-    container=$($COMPOSE ps -q "$1")
+    container=$($COMPOSE ps -q "$1" 2>/dev/null) || true
     [ -n "$container" ] || return 0
-    docker inspect -f '{{.Image}} {{.Config.Image}}' "$container"
+    docker inspect -f '{{.Image}}' "$container" 2>/dev/null || true
+}
+
+# The image name docker-compose.yml gives a service now: what compose starts, which may differ
+# from the name the running container was pulled by (a commit that changed it).
+compose_image() {
+    # From the whole config: `config --images <service>` lists its dependencies' images too.
+    $COMPOSE config 2>/dev/null \
+        | awk -v service="$1:" '/^[^ ]/ {s = ""} /^  [^ ]/ {s = $1} s == service && /^    image: / {print $2; exit}'
+}
+
+# Whether coturn relays: two allocations through it, with credentials made from TURN_SECRET as
+# the relay makes them for phones, send each other packets and lose none (as two relayed phones
+# do, through the machine's own address). Its health check only asks for a STUN answer.
+coturn_relays() {
+    local secret
+    secret=$(sed -n 's/^TURN_SECRET=//p' "$TURN_ENV_FILE" 2>/dev/null | tail -1)
+    [ -n "$secret" ] || return 0  # nothing to make credentials with: the health check alone
+    $COMPOSE exec -T -e TURN_CHECK_SECRET="$secret" coturn sh -c \
+        'turnutils_uclient -W "$TURN_CHECK_SECRET" -u "$(( $(date +%s) + 600 )):deploy-check" -y -n 3 -l 100 127.0.0.1 2>&1' \
+        | grep -q "Total lost packets 0 ("
 }
 
 # A new coturn can't be tried beside the running one (both want port 3478), so it is tried in
 # its place. coturn 4.19 already refused an option 4.6 took; should a later 4.x refuse one of
-# turnserver.conf's and stop, or never answer STUN, calls through the relay would fail until
-# someone noticed. Unless it is healthy in time, the name goes back on the image before it, and
-# that one runs again; the next night tries the new one again.
-keep_coturn_healthy() {
-    local before="$1" name="$2" container status waited=0
-    [ -n "$before" ] && [ -n "$name" ] || return 0
-    container=$($COMPOSE ps -aq coturn)
+# turnserver.conf's and stop, or not relay, calls through the relay would fail until someone
+# noticed. Unless it is healthy and relays in time, the image before it is put back under the
+# name compose uses, and runs again; the next night tries the new one again.
+keep_coturn_working() {
+    local before="$1" container waited=0
+    [ -n "$before" ] || return 0
+    container=$($COMPOSE ps -aq coturn 2>/dev/null) || true
     [ "$(docker inspect -f '{{.Image}}' "$container" 2>/dev/null)" != "$before" ] || return 0
     while [ "$waited" -lt "$COTURN_HEALTHY_SECONDS" ]; do
-        status=$(docker inspect -f '{{.State.Health.Status}}' "$container" 2>/dev/null)
-        if [ "$status" = healthy ]; then
-            echo "$(date): the new coturn is healthy"
+        if [ "$(docker inspect -f '{{.State.Health.Status}}' "$container" 2>/dev/null)" = healthy ] \
+            && coturn_relays; then
+            echo "$(date): the new coturn answers and relays"
             return 0
         fi
         sleep 5
         waited=$((waited + 5))
     done
-    echo "$(date): the new coturn isn't healthy after $COTURN_HEALTHY_SECONDS s; back to the one before"
-    docker tag "$before" "$name" && $COMPOSE up -d --no-deps coturn \
+    echo "$(date): the new coturn doesn't work after $COTURN_HEALTHY_SECONDS s; back to the one before"
+    docker tag "$before" "$(compose_image coturn)" && $COMPOSE up -d --no-deps coturn \
         || echo "$(date): could not bring the coturn before back"
 }
 
+# Starts whatever changed, given the images nginx and coturn ran before (running_image). A new
+# nginx must pass `nginx -t` with nginx.conf first (compose run pulls it if it's new): if it
+# fails, the running image is put back under the name compose uses, so neither this start nor a
+# later deploy runs the failing one. Then a new coturn has to work (keep_coturn_working).
+start_checked() {
+    local nginx_before="$1" coturn_before="$2"
+    if ! $COMPOSE run --rm --no-deps -T nginx nginx -t >/dev/null 2>&1; then
+        if [ -n "$nginx_before" ]; then
+            echo "$(date): the new nginx fails nginx -t; keeping the running nginx"
+            docker tag "$nginx_before" "$(compose_image nginx)" \
+                || echo "$(date): could not keep the running nginx's image"
+        else
+            echo "$(date): nginx fails nginx -t, and none ran before"
+        fi
+    fi
+    $COMPOSE up -d || echo "$(date): starting what changed failed"
+    keep_coturn_working "$coturn_before"
+}
+
+# Unused images, and build cache not used for a week: a nightly rebuild on a new Python base
+# leaves a few hundred MB of cache behind each time, on a 30 GB disk.
+tidy_docker() {
+    docker image prune -f >/dev/null || true
+    docker builder prune -f --filter until=168h >/dev/null || true
+}
+
 update_images() {
-    local today
+    local today nginx_before coturn_before
     today=$(date -u +%F)
     [ "$(date -u +%H)" = "$IMAGE_UPDATE_HOUR" ] || return 0
     [ "$(cat "$IMAGE_UPDATE_STAMP" 2>/dev/null)" != "$today" ] || return 0
     [ -n "$($COMPOSE ps --status running -q nginx 2>/dev/null)" ] || return 0
-    mkdir -p "$(dirname "$IMAGE_UPDATE_STAMP")"
     # Before the work: a failure is logged and waits for the next night, not retried all hour.
-    echo "$today" > "$IMAGE_UPDATE_STAMP"
+    # Without the stamp it would run every 5 minutes, so then it doesn't run at all.
+    if ! { mkdir -p "$(dirname "$IMAGE_UPDATE_STAMP")" && echo "$today" > "$IMAGE_UPDATE_STAMP"; }; then
+        echo "$(date): can't write $IMAGE_UPDATE_STAMP; not updating images"
+        return 1
+    fi
     echo "$(date): updating images"
-    # The images nginx and coturn run now, and their names, to go back to should a new one fail.
-    local nginx_image nginx_name coturn_image coturn_name
-    read -r nginx_image nginx_name <<< "$(running_image nginx)"
-    read -r coturn_image coturn_name <<< "$(running_image coturn)"
+    nginx_before=$(running_image nginx)
+    coturn_before=$(running_image coturn)
     $COMPOSE pull --quiet db coturn nginx || echo "$(date): could not pull every image"
     $COMPOSE build --pull --quiet server || echo "$(date): could not rebuild the relay"
-    if ! $COMPOSE run --rm --no-deps -T nginx nginx -t >/dev/null 2>&1; then
-        # The name back on the running image: otherwise the next deploy would start the new
-        # one, and nginx would be down. The next night tries the new one again.
-        echo "$(date): the new nginx fails nginx -t; keeping the running nginx"
-        docker tag "$nginx_image" "$nginx_name" || echo "$(date): could not keep the running nginx's image"
-    fi
-    $COMPOSE up -d || echo "$(date): restarting with the new images failed"
-    keep_coturn_healthy "$coturn_image" "$coturn_name"
-    docker image prune -f >/dev/null || true
+    start_checked "$nginx_before" "$coturn_before"
+    tidy_docker
     echo "$(date): images up to date"
 }
 
@@ -144,8 +186,10 @@ update_images() {
 write_if_changed() {
     local file="$1" content="$2"
     [ "$(cat "$file" 2>/dev/null)" = "$content" ] && return 1
-    mkdir -p "$(dirname "$file")"
-    printf '%s\n' "$content" > "$file"
+    if ! { mkdir -p "$(dirname "$file")" && printf '%s\n' "$content" > "$file"; }; then
+        echo "$(date): could not write $file"
+        return 2
+    fi
     echo "$(date): wrote $file"
 }
 
@@ -198,9 +242,12 @@ SERVER_CHANGES=$(git diff --name-only "$LOCAL" "$REMOTE" -- server/ 2>/dev/null 
 if [ "$LOCAL" = "none" ] || [ -n "$SERVER_CHANGES" ]; then
     echo "$(date): Server changed ($LOCAL -> $REMOTE), deploying"
     # Rebuild the app image and apply every change in the compose file. Services
-    # whose image and settings didn't change keep running.
-    $COMPOSE up -d --build
-    docker image prune -f
+    # whose image and settings didn't change keep running; a new nginx or coturn has to work.
+    nginx_before=$(running_image nginx)
+    coturn_before=$(running_image coturn)
+    $COMPOSE build server
+    start_checked "$nginx_before" "$coturn_before"
+    tidy_docker
     echo "$(date): Deploy complete"
 else
     echo "$(date): New commits ($LOCAL -> $REMOTE) but server/ unchanged, skipping deploy"
