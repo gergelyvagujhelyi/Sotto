@@ -186,6 +186,10 @@
     <string name="settings_direct_calls_subtitle">Ha az ismerősödnél is be van kapcsolva, a hívások hangja és a fájlok a szerver helyett közvetlenül a telefonjaitok között mennek: jobb hang, kevesebb szerverforgalom, de láthatjátok egymás IP-címeit (internet, otthoni hálózat és mobil). Akik nem az ismerőseid, azokkal a hívások és a fájlok mindig a szerveren át mennek.</string>
 
     <!-- Display -->
+    <string name="settings_section_theme">Téma</string>
+    <string name="settings_theme_dark">Sötét</string>
+    <string name="settings_theme_light">Világos</string>
+    <string name="settings_theme_phone">Mint a telefonon</string>
     <string name="settings_language">Nyelv</string>
     <string name="settings_language_phone">A telefon nyelve</string>
 

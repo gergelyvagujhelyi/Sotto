@@ -124,6 +124,7 @@ import com.sotto.app.ui.text.resolve
 import com.sotto.app.ui.theme.SottoTheme
 import com.sotto.app.ui.theme.CallGreen
 import com.sotto.app.ui.theme.CallRed
+import com.sotto.app.ui.theme.ForcedDarkTheme
 import com.sotto.app.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.delay
 
@@ -282,7 +283,7 @@ fun CallContent(
     onVerifyDismiss: () -> Unit = {},
     /** Leave the screen now, once the call is over. */
     onClose: () -> Unit = {},
-) {
+) = ForcedDarkTheme {
     val name = callState?.peerDisplayName ?: stringResource(R.string.call_unknown_caller)
     val colors = MaterialTheme.colorScheme
 

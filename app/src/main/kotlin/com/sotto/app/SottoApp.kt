@@ -66,6 +66,9 @@ class SottoApp : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        // Android 12+: the Theme setting, if Android doesn't have it yet (the first start, or the
+        // first since an update), once no screen is in front, so none is rebuilt for it.
+        com.sotto.app.ui.theme.ThemeSetting.giveToAndroidWhileHidden(this)
         // Before anything talks to a relay: an account made before the relay was a
         // setting keeps the relay this build always used.
         relayConfig.migrate(keyManager.hasIdentity())
