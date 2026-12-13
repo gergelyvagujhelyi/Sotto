@@ -121,18 +121,19 @@ coturn_relays() {
 # noticed. Unless it is healthy and relays in time, the image before it is put back under the
 # name compose uses, and runs again; the next night tries the new one again.
 keep_coturn_working() {
-    local before="$1" container waited=0
+    local before="$1" container deadline
     [ -n "$before" ] || return 0
     container=$($COMPOSE ps -aq coturn 2>/dev/null) || true
     [ "$(docker inspect -f '{{.Image}}' "$container" 2>/dev/null)" != "$before" ] || return 0
-    while [ "$waited" -lt "$COTURN_HEALTHY_SECONDS" ]; do
+    # By the clock: a check of coturn_relays can take up to 20 s itself.
+    deadline=$((SECONDS + COTURN_HEALTHY_SECONDS))
+    while [ "$SECONDS" -lt "$deadline" ]; do
         if [ "$(docker inspect -f '{{.State.Health.Status}}' "$container" 2>/dev/null)" = healthy ] \
             && coturn_relays; then
             echo "$(date): the new coturn answers and relays"
             return 0
         fi
         sleep 5
-        waited=$((waited + 5))
     done
     echo "$(date): the new coturn doesn't work after $COTURN_HEALTHY_SECONDS s; back to the one before"
     docker tag "$before" "$(compose_image coturn)" && $COMPOSE up -d --no-deps coturn \
@@ -145,6 +146,16 @@ keep_coturn_working() {
 # later deploy runs the failing one. Then a new coturn has to work (keep_coturn_working).
 nginx_config_ok() {
     $COMPOSE run --rm --no-deps -T nginx nginx -t >/dev/null 2>&1
+}
+
+# The relay's container and when it last started: it changes when the relay gets a new container
+# or is restarted in its own (after the database, depends_on restart), and either way it may
+# have come back on another address.
+server_started() {
+    local container
+    container=$($COMPOSE ps -q server 2>/dev/null) || true
+    [ -n "$container" ] || return 0
+    docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$container" 2>/dev/null || true
 }
 
 start_checked() {
@@ -161,17 +172,17 @@ start_checked() {
         # the running nginx on the config it has).
         nginx_config_ok || nginx_ok=no
     fi
-    server_before=$($COMPOSE ps -q server 2>/dev/null) || true
+    server_before=$(server_started)
     $COMPOSE up -d || echo "$(date): starting what changed failed"
-    # nginx looks up the relay's address only when it starts, and a relay started in a new
-    # container may have another one: restart nginx after it. Not while nginx.conf fails its
-    # test, or the restart would load it and take nginx down; the running nginx keeps the
-    # config it has (and maybe the old address) until a working nginx.conf arrives.
-    if [ "$($COMPOSE ps -q server 2>/dev/null)" != "$server_before" ]; then
+    # nginx looks up the relay's address only when it starts, and a relay that started again
+    # may have another one: restart nginx after it. Not while nginx.conf fails its test, or
+    # the restart would load it and take nginx down; the running nginx keeps the config it
+    # has (and maybe the old address) until a working nginx.conf arrives.
+    if [ "$(server_started)" != "$server_before" ]; then
         if [ "$nginx_ok" = yes ]; then
             $COMPOSE restart nginx || echo "$(date): could not restart nginx"
         else
-            echo "$(date): the relay is new but nginx.conf fails nginx -t; nginx not restarted"
+            echo "$(date): the relay started again but nginx.conf fails nginx -t; nginx not restarted"
         fi
     fi
     keep_coturn_working "$coturn_before"

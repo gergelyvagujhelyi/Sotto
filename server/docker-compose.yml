@@ -145,8 +145,8 @@ services:
       - ./nginx-relay-hostname.sh:/docker-entrypoint.d/40-relay-hostname.sh:ro
       - ${TLS_CERT_PATH:?Set TLS_CERT_PATH in .env}:/etc/nginx/ssl/cert.pem:ro
       - ${TLS_KEY_PATH:?Set TLS_KEY_PATH in .env}:/etc/nginx/ssl/key.pem:ro
-    # deploy.sh restarts nginx after the relay gets a new container (start_checked), once
-    # nginx.conf passes its test.
+    # deploy.sh restarts nginx after the relay starts again (start_checked), once nginx.conf
+    # passes its test.
     depends_on:
       - server
     # nginx holds the phones' connections, in its own network namespace, which doesn't take the
