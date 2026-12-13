@@ -64,6 +64,77 @@ apply_mss_clamp() {
     return $rc
 }
 
+# Every night the images nginx, coturn and the database run are pulled again, and the relay's
+# own is rebuilt on a fresh Python base (its packages stay at requirements.txt's versions), so
+# their security fixes arrive by themselves. Compose then restarts only what changed: calls
+# drop, and phones reconnect within seconds. At 02 UTC (03 or 04 in Sweden and Serbia), once a
+# night; skipped while nginx is down (a certificate renewal), tried again 5 minutes later.
+# A new nginx must pass `nginx -t` with nginx.conf first, or the running one stays.
+IMAGE_UPDATE_HOUR="${IMAGE_UPDATE_HOUR:-02}"
+IMAGE_UPDATE_STAMP="${IMAGE_UPDATE_STAMP:-/var/lib/sotto/images-updated}"
+
+update_images() {
+    local today
+    today=$(date -u +%F)
+    [ "$(date -u +%H)" = "$IMAGE_UPDATE_HOUR" ] || return 0
+    [ "$(cat "$IMAGE_UPDATE_STAMP" 2>/dev/null)" != "$today" ] || return 0
+    [ -n "$($COMPOSE ps --status running -q nginx 2>/dev/null)" ] || return 0
+    mkdir -p "$(dirname "$IMAGE_UPDATE_STAMP")"
+    # Before the work: a failure is logged and waits for the next night, not retried all hour.
+    echo "$today" > "$IMAGE_UPDATE_STAMP"
+    echo "$(date): updating images"
+    # The running nginx's image and its name, to go back to should the new one fail its test.
+    local nginx_container nginx_image nginx_name
+    nginx_container=$($COMPOSE ps -q nginx)
+    nginx_image=$(docker inspect -f '{{.Image}}' "$nginx_container")
+    nginx_name=$(docker inspect -f '{{.Config.Image}}' "$nginx_container")
+    $COMPOSE pull --quiet db coturn nginx || echo "$(date): could not pull every image"
+    $COMPOSE build --pull --quiet server || echo "$(date): could not rebuild the relay"
+    if ! $COMPOSE run --rm --no-deps -T nginx nginx -t >/dev/null 2>&1; then
+        # The name back on the running image: otherwise the next deploy would start the new
+        # one, and nginx would be down. The next night tries the new one again.
+        echo "$(date): the new nginx fails nginx -t; keeping the running nginx"
+        docker tag "$nginx_image" "$nginx_name" || echo "$(date): could not keep the running nginx's image"
+    fi
+    $COMPOSE up -d || echo "$(date): restarting with the new images failed"
+    docker image prune -f >/dev/null || true
+    echo "$(date): images up to date"
+}
+
+# The machine's own updates (unattended-upgrades): Debian's, plus the Docker engine and Google's
+# guest tools, which it left alone. They install at 02:30 UTC instead of a random time after
+# 06:00, when the family may be on a call; a Docker update restarts every container. When an
+# update needs a reboot (a new kernel), the machine restarts at 03:00 UTC and everything comes
+# back by itself (restart: unless-stopped; this script sets the MSS clamp again within 5 minutes).
+# Written here, so the setup is in the repository and comes back on a rebuilt machine.
+write_if_changed() {
+    local file="$1" content="$2"
+    [ "$(cat "$file" 2>/dev/null)" = "$content" ] && return 1
+    mkdir -p "$(dirname "$file")"
+    printf '%s\n' "$content" > "$file"
+    echo "$(date): wrote $file"
+}
+
+ensure_host_updates() {
+    command -v unattended-upgrade >/dev/null || return 0
+    write_if_changed /etc/apt/apt.conf.d/52sotto-unattended-upgrades '// Written by Sotto'"'"'s server/deploy.sh (ensure_host_updates); changes here are overwritten.
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Docker,label=Docker CE";
+        "origin=google-compute-engine-${distro_codename}-stable";
+};
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+Unattended-Upgrade::Automatic-Reboot-Time "03:00";' || true
+    if write_if_changed /etc/systemd/system/apt-daily-upgrade.timer.d/sotto.conf '# Written by Sotto'"'"'s server/deploy.sh (ensure_host_updates).
+[Timer]
+OnCalendar=
+OnCalendar=*-*-* 02:30
+RandomizedDelaySec=0'; then
+        systemctl daemon-reload && systemctl restart apt-daily-upgrade.timer
+    fi
+    return 0
+}
+
 LAST_DEPLOY_FILE="/tmp/chatcontroll-last-deploy"
 git fetch origin develop --quiet
 LOCAL=$(cat "$LAST_DEPLOY_FILE" 2>/dev/null || echo "none")
@@ -76,6 +147,8 @@ git reset --hard origin/develop --quiet
 # deploy that failed halfway, or a hand-made change all get the repo's nginx.conf applied.
 apply_nginx_conf
 apply_mss_clamp || echo "$(date): could not set the MSS clamp"
+ensure_host_updates || echo "$(date): could not set up the machine's updates"
+update_images || echo "$(date): the image update stopped"
 
 if [ "$LOCAL" = "$REMOTE" ]; then
     exit 0
