@@ -4,6 +4,9 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Always black** — Sotto no longer has a light mode: it's black whatever the phone's light/dark setting, with the cards and raised surfaces a shade lighter, as dark mode was in 0.7.56. A call and the QR scanner are black too (in light mode they were dark grey), and so is the window Android shows while Sotto opens. The status and navigation bars always have light icons. The README's light-theme screenshots are gone with it.
+- **Double-tap to zoom a photo** — In the photo viewer a double tap zooms in 2.5 times on the spot you tapped, which stays under your finger, and a double tap on a zoomed photo zooms back out. Pinching and dragging work as before, and a pinch stops a double tap's zoom where it is.
+
 ## 0.7.56 — 2026-12-12
 
 - **A call you hang up ends on the other phone too** — On 12 December one phone hung up (perhaps from the notification) and the other kept saying "Reconnecting…" and then "Can't reach…" for a minute. The relay's log shows that the hangup never left the phone that hung up: its app had stopped and started again 13 seconds later, and when the other phone's attempts to reconnect reached it then, it didn't tell that phone the call was over. A call was taken down first and its hangup sent afterwards, and an app that ends in that moment (nothing of it on screen, the call's service stopping) took the hangup with it.

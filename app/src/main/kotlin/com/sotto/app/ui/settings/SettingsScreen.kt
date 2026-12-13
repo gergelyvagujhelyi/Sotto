@@ -1132,7 +1132,7 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .clip(shape)
-            .background(if (selected) colors.primary.copy(alpha = if (SottoTheme.colors.isDark) 0.22f else 0.12f) else Color.Transparent)
+            .background(if (selected) colors.primary.copy(alpha = 0.22f) else Color.Transparent)
             .border(1.dp, if (selected) colors.primary.copy(alpha = 0.5f) else colors.outlineVariant, shape)
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .heightIn(min = 36.dp)

@@ -33,7 +33,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.sotto.app.ui.theme.SottoTheme
 
 /**
  * The app's text field: a filled capsule whose outline takes the accent colour while
@@ -59,7 +58,6 @@ fun AppTextField(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    val sotto = SottoTheme.colors
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val border = when {
@@ -70,7 +68,7 @@ fun AppTextField(
     Box(
         modifier
             .clip(shape)
-            .background(if (sotto.isDark) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
+            .background(colors.surfaceContainerHigh)
             .border(border, shape),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
