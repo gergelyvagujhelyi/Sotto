@@ -2,7 +2,9 @@ package com.sotto.app.ui.chat
 
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -17,6 +19,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -90,6 +93,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -111,6 +115,7 @@ import com.sotto.app.domain.model.Message
 import com.sotto.app.media.VoicePlayer
 import com.sotto.app.ui.components.LocalBubbleGestures
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -612,8 +617,9 @@ private fun AlbumTile(message: Message, modifier: Modifier) {
 
 /**
  * Photos full screen: the one tapped, and for an album its other photos a swipe away, in the
- * album's order, with "2 / 5" at the top. Pinch to zoom, drag to move a zoomed photo (a swipe
- * moves to the next photo only while the shown one isn't zoomed), Back or ← to close.
+ * album's order, with "2 / 5" at the top. Pinch or double-tap to zoom, drag to move a zoomed
+ * photo (a swipe moves to the next photo only while the shown one isn't zoomed), Back or ← to
+ * close.
  * [photos] are the album's (or just the tapped one); [onShown] hears which one is shown, so
  * the viewer comes back on it after a rotation.
  */
@@ -657,6 +663,9 @@ fun PhotoViewer(photos: List<Message>, startId: String, onShown: (String) -> Uni
     }
 }
 
+/** How far a double tap zooms a photo in the viewer. */
+private const val DOUBLE_TAP_ZOOM = 2.5f
+
 /** One photo of the viewer: its own zoom, and the HD copy's button. */
 @Composable
 private fun ViewerPage(messageId: String, message: Message?) {
@@ -670,6 +679,9 @@ private fun ViewerPage(messageId: String, message: Message?) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    // The double tap's zoom while it runs; a pinch or drag stops it where it is.
+    var zoomAnimation by remember { mutableStateOf<Job?>(null) }
     Box(
         Modifier
             .fillMaxSize()
@@ -681,7 +693,10 @@ private fun ViewerPage(messageId: String, message: Message?) {
                     do {
                         val event = awaitPointerEvent()
                         val fingers = event.changes.count { it.pressed }
-                        if (fingers > 1 || scale > 1f) {
+                        // Only a finger that moved: the double tap's own lift comes through here
+                        // too, after its zoom has started, and mustn't stop it.
+                        if ((fingers > 1 || scale > 1f) && event.changes.any { it.positionChanged() }) {
+                            zoomAnimation?.cancel()
                             scale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
                             if (scale == 1f) {
                                 offsetX = 0f
@@ -695,6 +710,28 @@ private fun ViewerPage(messageId: String, message: Message?) {
                         }
                     } while (event.changes.any { it.pressed })
                 }
+            }
+            .pointerInput(Unit) {
+                // A double tap zooms in on the spot tapped (it stays under the finger), and back
+                // out when the photo is zoomed.
+                detectTapGestures(
+                    onDoubleTap = { tap ->
+                        val fromScale = scale
+                        val fromX = offsetX
+                        val fromY = offsetY
+                        val toScale = if (scale > 1f) 1f else DOUBLE_TAP_ZOOM
+                        val toX = (tap.x - size.width / 2f) * (1f - toScale)
+                        val toY = (tap.y - size.height / 2f) * (1f - toScale)
+                        zoomAnimation?.cancel()
+                        zoomAnimation = scope.launch {
+                            animate(0f, 1f, animationSpec = tween(250)) { t, _ ->
+                                scale = lerp(fromScale, toScale, t)
+                                offsetX = lerp(fromX, toX, t)
+                                offsetY = lerp(fromY, toY, t)
+                            }
+                        }
+                    },
+                )
             },
         contentAlignment = Alignment.Center,
     ) {

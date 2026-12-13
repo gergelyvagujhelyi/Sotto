@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Keep in sync with the background in ui/theme/Theme.kt (LightColors). -->
-    <color name="window_background">#FFF2F2F2</color>
-    <!-- The call screen is always dark, in light mode too: its window in the colour it draws
-         (DarkGreyColors' surfaceContainerLowest in ui/theme/Theme.kt; keep in sync).
-         In dark mode the call is black: values-night/colors.xml. -->
-    <color name="call_window_background">#FF101010</color>
+    <!-- The app is black only (no light mode): keep in sync with the background in
+         ui/theme/Theme.kt (DarkColors), checked by WindowColorTest. -->
+    <color name="window_background">#FF000000</color>
+    <!-- The call screen (CallActivity) is black like the rest of the app. -->
+    <color name="call_window_background">#FF000000</color>
 </resources>

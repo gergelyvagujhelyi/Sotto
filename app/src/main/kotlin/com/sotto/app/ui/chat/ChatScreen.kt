@@ -1849,7 +1849,7 @@ internal fun NoticeCard(
             .fillMaxWidth()
             .padding(start = 12.dp, end = 12.dp, top = 6.dp)
             .clip(shape)
-            .background(if (SottoTheme.colors.isDark) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
+            .background(colors.surfaceContainerHigh)
             .background(tint.copy(alpha = 0.08f))
             .border(1.dp, tint.copy(alpha = 0.28f), shape)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
