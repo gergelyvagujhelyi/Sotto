@@ -129,6 +129,8 @@ import com.sotto.app.ui.components.tile
 import com.sotto.app.ui.text.asString
 import com.sotto.app.ui.text.resolve
 import com.sotto.app.ui.theme.SottoTheme
+import com.sotto.app.ui.theme.ThemeMode
+import com.sotto.app.ui.theme.ThemeSetting
 import kotlinx.coroutines.launch
 
 @Composable
@@ -139,6 +141,8 @@ fun SettingsScreen(
 ) {
     val settings by viewModel.privacySettings.collectAsState()
     val shareCode by viewModel.shareCode.collectAsState()
+    val appContext = LocalContext.current.applicationContext
+    val themeMode by ThemeSetting.mode(appContext).collectAsState()
     // The identity QR code changes every second while Settings is in front (BankID-style).
     var liveQr by remember { mutableStateOf<String?>(null) }
     // No live code for a few seconds in a row (no signing key right now): the share code's QR
@@ -435,6 +439,8 @@ fun SettingsScreen(
         onReadReceiptsChange = viewModel::updateReadReceipts,
         onScreenSecurityChange = viewModel::updateScreenSecurity,
         onDirectCallsChange = viewModel::updateDirectCalls,
+        themeMode = themeMode,
+        onThemeChange = { ThemeSetting.set(appContext, it) },
         onHighQualityCallsChange = viewModel::updateHighQualityCalls,
         onLevelVoicesChange = viewModel::updateLevelVoices,
         onWebRtcVoiceProcessingChange = viewModel::updateWebRtcVoiceProcessing,
@@ -494,6 +500,9 @@ fun SettingsContent(
     onReadReceiptsChange: (Boolean) -> Unit,
     onScreenSecurityChange: (Boolean) -> Unit,
     onDirectCallsChange: (Boolean) -> Unit,
+    /** Settings > Theme; previews show the default. */
+    themeMode: ThemeMode = ThemeSetting.DEFAULT,
+    onThemeChange: (ThemeMode) -> Unit = {},
     onHighQualityCallsChange: (Boolean) -> Unit = {},
     onLevelVoicesChange: (Boolean) -> Unit = {},
     onWebRtcVoiceProcessingChange: (Boolean) -> Unit = {},
@@ -692,6 +701,18 @@ fun SettingsContent(
                         checked = settings.directCalls,
                         onCheckedChange = onDirectCallsChange,
                     )
+                }
+
+                // Theme: dark (black) by default.
+                SectionLabel(stringResource(R.string.settings_section_theme), Modifier.padding(start = 4.dp))
+                SettingsGroup(Modifier.selectableGroup()) {
+                    ThemeMode.entries.forEach { mode ->
+                        SettingsRadioRow(
+                            title = themeLabel(mode),
+                            selected = themeMode == mode,
+                            onClick = { onThemeChange(mode) },
+                        )
+                    }
                 }
 
                 // The language: Android 13+ keeps a language per app; before that, or on a phone
@@ -1035,6 +1056,14 @@ private fun BlockedUserRow(user: BlockedUser, onUnblock: () -> Unit) {
 
 private val RETENTION_OPTIONS = listOf(0, 365, 90, 30)
 
+/** Settings > Theme's options. */
+@Composable
+private fun themeLabel(mode: ThemeMode): String = when (mode) {
+    ThemeMode.DARK -> stringResource(R.string.settings_theme_dark)
+    ThemeMode.LIGHT -> stringResource(R.string.settings_theme_light)
+    ThemeMode.PHONE -> stringResource(R.string.settings_theme_phone)
+}
+
 /** A history option: kept forever, for a year, or for some days. */
 @Composable
 private fun keepLabel(days: Int): String = when (days) {
@@ -1132,7 +1161,7 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .clip(shape)
-            .background(if (selected) colors.primary.copy(alpha = 0.22f) else Color.Transparent)
+            .background(if (selected) colors.primary.copy(alpha = if (SottoTheme.colors.isDark) 0.22f else 0.12f) else Color.Transparent)
             .border(1.dp, if (selected) colors.primary.copy(alpha = 0.5f) else colors.outlineVariant, shape)
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .heightIn(min = 36.dp)

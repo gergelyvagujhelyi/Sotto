@@ -79,6 +79,7 @@ import com.sotto.app.ui.components.TopBarIconButton
 import com.sotto.app.ui.components.PrimaryButton
 import com.sotto.app.ui.components.InfoPill
 import com.sotto.app.ui.components.SoftButton
+import com.sotto.app.ui.theme.ForcedDarkTheme
 import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
 
@@ -186,7 +187,7 @@ fun ScanQrContent(
     title: String = stringResource(R.string.contacts_scan_share_code_title),
     hint: String = stringResource(R.string.contacts_scan_share_code_hint),
     camera: @Composable () -> Unit,
-) {
+) = ForcedDarkTheme {
     Box(
         Modifier
             .fillMaxSize()

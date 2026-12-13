@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The app is black only (no light mode): keep in sync with the background in
-         ui/theme/Theme.kt (DarkColors), checked by WindowColorTest. -->
+    <!-- The windows Android shows while Sotto or a call opens, before any of Sotto's code runs,
+         in the theme's colours (checked by WindowColorTest). Black: the dark theme, which is the
+         default (DarkColors in ui/theme/Theme.kt). Android 12+ knows the Theme setting
+         (ThemeSetting.giveToAndroid) and takes values-notnight-v31 while the app is light;
+         older Android can't, so these are black there in light mode too. -->
     <color name="window_background">#FF000000</color>
-    <!-- The call screen (CallActivity) is black like the rest of the app. -->
     <color name="call_window_background">#FF000000</color>
 </resources>
