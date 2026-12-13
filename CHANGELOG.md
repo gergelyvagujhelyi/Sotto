@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.7.58 — 2026-12-13
+
 - **Holding a link reacts and copies, as holding the rest of a message does** — Holding a link in a message opened it when you let go, and the reactions and Copy never showed: the link took the press for its own tap, so the bubble never saw it held. Now a link held as long as a long press shows the reactions and Copy, and doesn't open; a tap still opens it. A message that is only a link can now be reacted to and copied at all. Copy copies the whole message, as before. Tried on an emulator with the message bubble itself: holding a link showed the reactions once and opened nothing, a tap opened the link, holding plain text beside a link showed them once (not twice), a link held while the bubble changed (its time ticking over) still showed them, and scrolling over a link did neither; the build before this one showed no reactions for a held link.
 
 ## 0.7.57 — 2026-12-13
