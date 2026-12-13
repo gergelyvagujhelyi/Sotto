@@ -47,6 +47,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -546,7 +547,7 @@ private fun TextWithTrailingMeta(
     val linked = rememberLinked(text, color, links)
     // The latest of each, read when the gesture comes: the chat makes new actions each time it
     // recomposes, which mustn't restart a press being watched.
-    val gestures = rememberUpdatedState(LinkGestures(onLongClick, onDoubleClick, linked))
+    val gestures = rememberUpdatedState(LinkGestures(onLongClick, onDoubleClick, linked, LocalUriHandler.current))
     Layout(
         content = {
             Text(
@@ -636,8 +637,16 @@ private fun MessageStateIcon(state: MessageState, baseTint: Color, clockShows: B
 private val StateIconSize = 15.dp
 
 
-/** What a link in a bubble's text passes on to the bubble, and the text that has the links. */
-private class LinkGestures(val onLongClick: (() -> Unit)?, val onDoubleClick: (() -> Unit)?, val text: AnnotatedString)
+/**
+ * What a link in a bubble's text passes on to the bubble, the text that has the links, and what
+ * opens a link that has no action of its own.
+ */
+private class LinkGestures(
+    val onLongClick: (() -> Unit)?,
+    val onDoubleClick: (() -> Unit)?,
+    val text: AnnotatedString,
+    val uriHandler: UriHandler,
+)
 
 /**
  * Holding a link, or double-tapping it, does what doing so to the bubble does ([LinkGestures]: react
@@ -694,9 +703,16 @@ private fun Modifier.linkGestures(
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 }
                 if (second == null) {
-                    // Only one tap: the link opens, as its own tap would have.
+                    // Only one tap: the link opens, as its own tap would have (its action; a web
+                    // link without one opens as Compose would open it).
                     layout()?.let { linkAt(it, gestures.value.text, down.position) }?.let { link ->
-                        (link as? LinkAnnotation.Url)?.linkInteractionListener?.onClick(link)
+                        link.linkInteractionListener?.onClick(link) ?: (link as? LinkAnnotation.Url)?.let {
+                            try {
+                                gestures.value.uriHandler.openUri(it.url)
+                            } catch (_: IllegalArgumentException) {
+                                // Nothing on the phone opens it.
+                            }
+                        }
                     }
                     return@awaitEachGesture
                 }
