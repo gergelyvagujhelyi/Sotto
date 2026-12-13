@@ -38,7 +38,7 @@ class CallActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Always dark: dark bar scrims (Android 8-9 draws them from these, not from the theme)
-        // and light bar icons, in light mode too.
+        // and light bar icons, like the rest of the app.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),

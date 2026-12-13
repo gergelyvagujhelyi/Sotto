@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Compose draws the UI; the window only needs the right background so the
-         launch frame (and the Android 12+ splash) matches the app instead of flashing white. -->
-    <style name="Theme.Sotto" parent="android:Theme.Material.Light.NoActionBar">
+         launch frame (and the Android 12+ splash) is black like the app instead of flashing white.
+         Dark parent: the app has no light mode. -->
+    <style name="Theme.Sotto" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>
     </style>
 
-    <!-- The call screen (CallActivity): always dark, so its launch frame is dark in light mode too. -->
+    <!-- The call screen (CallActivity); black like the app. -->
     <style name="Theme.SottoCall" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/call_window_background</item>
     </style>
