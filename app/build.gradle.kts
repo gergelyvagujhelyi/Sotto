@@ -99,7 +99,7 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "com.sotto.app"
-    compileSdk = 35
+    compileSdk = 36
 
     signingConfigs {
         create("release") {
