@@ -1,0 +1,33 @@
+name: Dependency report
+
+# Tells GitHub which libraries the Android app uses, with their versions and what they bring
+# along, so its security alerts (and Dependabot's security fixes) cover the app. GitHub can't
+# read them from the version catalog by itself: before this its dependency list had none of the
+# app's libraries. Each push to develop sends a fresh report.
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: write  # to submit the report
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      # A placeholder: the real Firebase config is a secret only release builds get.
+      - name: Placeholder google-services.json
+        run: .github/scripts/placeholder_google_services.sh
+
+      - name: Report the app's dependencies
+        uses: gradle/actions/dependency-submission@v5

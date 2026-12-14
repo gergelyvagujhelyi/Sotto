@@ -1,6 +1,7 @@
-# The relay's Python packages are pinned to exact versions (server/requirements.txt), so their
-# fixes arrive only through a pull request that moves a pin. Dependabot opens one a week with
-# every update in it; the checks run on it, and it waits for the owner like any pull request.
+# Weekly update pull requests for the relay's Python packages (pinned to exact versions in
+# server/requirements.txt, so their fixes arrive only through a pull request that moves a pin).
+# The checks run on each, and each waits for the owner like any pull request. Security fixes
+# come at once, apart from these (repository settings), for the relay and the app alike.
 version: 2
 updates:
   - package-ecosystem: pip
@@ -27,3 +28,10 @@ updates:
     open-pull-requests-limit: 2
     commit-message:
       prefix: "Relay packages"
+
+  # The Android app's libraries get no weekly pull requests yet: they are about two years behind,
+  # and nearly every update needs another first (compileSdk 36, a newer Kotlin, Android Gradle
+  # Plugin 9, kotlinx-datetime's move to kotlin.time, OkHttp 5 for Ktor), so a weekly batch
+  # would fail its checks every week. They catch up by hand first; then a gradle entry goes here.
+  # Security fixes for them still come at once: the dependency report workflow tells GitHub
+  # which libraries the app uses.
