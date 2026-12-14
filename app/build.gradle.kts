@@ -210,6 +210,11 @@ androidComponents {
 }
 
 dependencies {
+    // Versions of libraries the app gets only through others, raised for their security fixes.
+    constraints {
+        implementation(libs.guava) { because("33.3.1-android, from CameraX, has GHSA alert #8") }
+    }
+
     // AndroidX Core
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

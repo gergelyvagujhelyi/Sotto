@@ -28,6 +28,7 @@ webrtc = "150.7871.10"
 zxing = "3.5.4"
 camerax = "1.7.0"
 exifinterface = "1.4.2"
+guava = "33.8.0-android"
 
 [libraries]
 # AndroidX Core
@@ -111,6 +112,11 @@ androidx-camera-view = { group = "androidx.camera", name = "camera-view", versio
 
 # Photo orientation (it came only through CameraX before)
 androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version.ref = "exifinterface" }
+
+# Guava comes only through CameraX (androidx.media3), which asks for 33.3.1-android: before
+# 33.7.2 its CompactHashMap and friends could be fooled when deserialized (GHSA alert #8).
+# Held at a fixed version here (a constraint in app/build.gradle.kts); the app doesn't use it.
+guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }
 
 # Testing
 junit = { group = "junit", name = "junit", version.ref = "junit" }
