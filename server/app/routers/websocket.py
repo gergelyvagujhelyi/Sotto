@@ -44,12 +44,19 @@ def idle_timeout_seconds(has_push: bool) -> int:
 
 async def _has_push(db: AsyncSession, user_id: str) -> bool:
     try:
-        token = (await db.execute(
-            select(Identity.fcm_token).where(Identity.user_id == user_id)
-        )).scalar_one_or_none()
+        row = (await db.execute(
+            select(Identity.fcm_token, Identity.fcm_fid).where(Identity.user_id == user_id)
+        )).one_or_none()
     finally:
         await db.close()
-    return bool(token)
+    return row is not None and _push_target(*row)
+
+
+def _push_target(fcm_token: Optional[str], fcm_fid: Optional[str]) -> bool:
+    """Whether the account can be pushed: by its Firebase installation ID (every app since
+    0.5.5) or by an older app's FCM token. Until 2026-12-14 only the token counted, so every
+    current phone got the long timeout meant for phones without push."""
+    return bool(fcm_fid or fcm_token)
 
 
 async def _next_frame(websocket: WebSocket, db: AsyncSession, user_id: str, has_push: bool) -> tuple[Optional[str], bool]:
@@ -125,7 +132,7 @@ async def websocket_endpoint(
 
         claimed_user_id = parts[0]
         result = await db.execute(
-            select(Identity.public_signing_key, Identity.pqc_signing_key, Identity.fcm_token).where(
+            select(Identity.public_signing_key, Identity.pqc_signing_key, Identity.fcm_token, Identity.fcm_fid).where(
                 Identity.user_id == claimed_user_id
             )
         )
@@ -141,8 +148,8 @@ async def websocket_endpoint(
             )
             await websocket.close(code=4003)
             return
-        pub_key_b64, pqc_signing_key_b64, fcm_token = row
-        has_push = bool(fcm_token)
+        pub_key_b64, pqc_signing_key_b64, fcm_token, fcm_fid = row
+        has_push = _push_target(fcm_token, fcm_fid)
 
         try:
             user_id = verify_token(token, pub_key_b64, pqc_signing_key_b64 or "")
