@@ -31,8 +31,8 @@ class PqcKeys:
 
 
 def generate_pqc_keys() -> PqcKeys:
-    from pqcrypto.kem.ml_kem_768 import generate_keypair as kem_keygen
-    from pqcrypto.sign.ml_dsa_65 import generate_keypair as dsa_keygen
+    from pqcrypto.kem.ml_kem_768 import keygen as kem_keygen
+    from pqcrypto.sign.ml_dsa_65 import keygen as dsa_keygen
 
     kem_pub, _ = kem_keygen()
     dsa_pub, dsa_priv = dsa_keygen()

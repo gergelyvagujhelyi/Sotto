@@ -90,10 +90,10 @@ async def test_rotation_endorsement_must_reference_current_keys(client: AsyncCli
 
 @pytest.mark.asyncio
 async def test_pqc_rotation_requires_mldsa_endorsement(client: AsyncClient, alice: User):
-    from pqcrypto.sign.ml_dsa_65 import generate_keypair, sign
+    from pqcrypto.sign.ml_dsa_65 import keygen, sign
 
     new_pk, new_pub = _new_ed25519()
-    new_dsa_pub, new_dsa_priv = generate_keypair()
+    new_dsa_pub, new_dsa_priv = keygen()
     new_dsa_b64 = _b64(new_dsa_pub)
     body = _rotation_body(new_pk, new_pub, _b64(b"pqc_new_identity_key"))
     body["pqc_signing_key"] = new_dsa_b64

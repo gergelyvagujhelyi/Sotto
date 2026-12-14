@@ -115,9 +115,11 @@ def _verify_mldsa_signature(
 ) -> bool:
     """Verify an ML-DSA-65 signature using pqcrypto. Fails closed.
 
-    pqcrypto 0.4.x ``verify`` returns a bool (False for a bad signature, no
-    exception); 1.x returns None on success and raises on failure. The return
-    value MUST be checked — ignoring it accepts any signature.
+    pqcrypto 1.x (the relay's, since 2026-12-14) returns None on success and raises
+    ``pqcrypto.InvalidSignatureError``, a ``ValueError``, on a bad signature. 0.4.x
+    returned a bool (False for a bad signature, no exception), so the return value
+    is still checked: under 0.4, ignoring it would accept any signature.
+    tests/test_app_signatures.py checks signatures the app made (Bouncy Castle).
     """
     from pqcrypto.sign.ml_dsa_65 import verify
     try:
