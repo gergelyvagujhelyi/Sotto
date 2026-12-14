@@ -13,6 +13,17 @@ updates:
     groups:
       relay-packages:
         patterns: ["*"]
+    # Not in the weekly batch:
+    ignore:
+      # The post-quantum signature library behind every sign-in. 1.0 changed how verify()
+      # reports a bad signature (app/auth.py handles both, but untested on 1.x); requirements
+      # kept it below 1.0 until the pins replaced that. A move to 1.x is its own pull request.
+      - dependency-name: pqcrypto
+        update-types: ["version-update:semver-major"]
+      # firebase-admin requires httpx below 0.29, so a batch with 0.29 can't be installed
+      # (pip: ResolutionImpossible). Patch releases of 0.28 still come.
+      - dependency-name: httpx
+        versions: [">=0.29"]
     open-pull-requests-limit: 2
     commit-message:
       prefix: "Relay packages"
