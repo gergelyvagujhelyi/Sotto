@@ -29,5 +29,11 @@ jobs:
       - name: Placeholder google-services.json
         run: .github/scripts/placeholder_google_services.sh
 
+      # Only what ships in the app: the release build's runtime libraries. The build tools'
+      # own libraries (the Android Gradle Plugin's, lint's, Kotlin's) run only while building;
+      # reported, they raised alerts no change here could fix (Dependabot can't move a library
+      # that a plugin brings along), and its attempts failed on every run.
       - name: Report the app's dependencies
         uses: gradle/actions/dependency-submission@v5
+        with:
+          dependency-graph-include-configurations: releaseRuntimeClasspath
