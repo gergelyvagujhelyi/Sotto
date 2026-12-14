@@ -68,7 +68,7 @@ apply_mss_clamp() {
     return $rc
 }
 
-# Every night the images nginx, coturn and the database run are pulled again, and the relay's
+# Every night the images nginx and coturn run are pulled again, and the relay's
 # own is rebuilt on a fresh Python base (its packages stay at requirements.txt's versions), so
 # their security fixes arrive by themselves. Compose then restarts only what changed: calls
 # drop, and phones reconnect within seconds. At 02 UTC (03 or 04 in Sweden and Serbia), once a
@@ -141,26 +141,8 @@ keep_coturn_working() {
 }
 
 # Whether nginx (the image compose would start) takes nginx.conf, in a container of its own.
-# nginx looks up the relay's name as it reads the config, and a relay that isn't running just
-# then (restarting, say) would fail the test with nothing wrong in nginx or its config: in the
-# test container the name stands for a fixed address instead.
 nginx_config_ok() {
-    local override rc
-    override=$(mktemp) || return 1
-    printf 'services:\n  nginx:\n    extra_hosts:\n      - "server:127.0.0.1"\n' > "$override"
-    $COMPOSE -f "$override" run --rm --no-deps -T nginx nginx -t >/dev/null 2>&1 && rc=0 || rc=$?
-    rm -f "$override"
-    return "$rc"
-}
-
-# The relay's container and when it last started: it changes when the relay gets a new container
-# or is restarted in its own (after the database, depends_on restart), and either way it may
-# have come back on another address.
-server_started() {
-    local container
-    container=$($COMPOSE ps -q server 2>/dev/null) || true
-    [ -n "$container" ] || return 0
-    docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$container" 2>/dev/null || true
+    $COMPOSE run --rm --no-deps -T nginx nginx -t >/dev/null 2>&1
 }
 
 # Starts whatever changed, given the images nginx and coturn ran before (running_image). A new
@@ -170,7 +152,7 @@ server_started() {
 # Fails when compose couldn't start everything: a deploy then isn't recorded as done, and the
 # next run tries again.
 start_checked() {
-    local nginx_before="$1" coturn_before="$2" nginx_ok=yes server_before started=0
+    local nginx_before="$1" coturn_before="$2" started=0
     if ! nginx_config_ok; then
         if [ -n "$nginx_before" ]; then
             echo "$(date): the new nginx fails nginx -t; keeping the running nginx"
@@ -179,25 +161,10 @@ start_checked() {
         else
             echo "$(date): nginx fails nginx -t, and none ran before"
         fi
-        # The running image again: if it still fails, it's nginx.conf (apply_nginx_conf keeps
-        # the running nginx on the config it has).
-        nginx_config_ok || nginx_ok=no
     fi
-    server_before=$(server_started)
     if ! $COMPOSE up -d; then
         echo "$(date): starting what changed failed"
         started=1
-    fi
-    # nginx looks up the relay's address only when it starts, and a relay that started again
-    # may have another one: restart nginx after it. Not while nginx.conf fails its test, or
-    # the restart would load it and take nginx down; the running nginx keeps the config it
-    # has (and maybe the old address) until a working nginx.conf arrives.
-    if [ "$(server_started)" != "$server_before" ]; then
-        if [ "$nginx_ok" = yes ]; then
-            $COMPOSE restart nginx || echo "$(date): could not restart nginx"
-        else
-            echo "$(date): the relay started again but nginx.conf fails nginx -t; nginx not restarted"
-        fi
     fi
     keep_coturn_working "$coturn_before"
     return "$started"
@@ -225,7 +192,7 @@ update_images() {
     echo "$(date): updating images"
     nginx_before=$(running_image nginx)
     coturn_before=$(running_image coturn)
-    $COMPOSE pull --quiet db coturn nginx || echo "$(date): could not pull every image"
+    $COMPOSE pull --quiet coturn nginx || echo "$(date): could not pull every image"
     $COMPOSE build --pull --quiet server || echo "$(date): could not rebuild the relay"
     start_checked "$nginx_before" "$coturn_before" || true  # the next night tries again
     tidy_docker

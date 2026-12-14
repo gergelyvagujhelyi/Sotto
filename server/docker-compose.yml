@@ -1,7 +1,8 @@
 services:
   db:
-    # PostgreSQL 16's newest release: deploy.sh pulls it every night (update_images). A move to
-    # 17 is a data upgrade, done by hand.
+    # Not in the nightly update (deploy.sh's update_images): the database isn't reachable from
+    # outside, and a release that didn't start would take the relay down. Updated by hand:
+    # `docker compose pull db && docker compose up -d` (a move to 17 is a data upgrade).
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
@@ -124,7 +125,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-        # Restarted after the database is (a nightly update, say): its pooled connections died.
+        # Restarted after the database is (an update by hand, say): its pooled connections died.
         restart: true
     expose:
       - "8000"
@@ -145,8 +146,6 @@ services:
       - ./nginx-relay-hostname.sh:/docker-entrypoint.d/40-relay-hostname.sh:ro
       - ${TLS_CERT_PATH:?Set TLS_CERT_PATH in .env}:/etc/nginx/ssl/cert.pem:ro
       - ${TLS_KEY_PATH:?Set TLS_KEY_PATH in .env}:/etc/nginx/ssl/key.pem:ro
-    # deploy.sh restarts nginx after the relay starts again (start_checked), once nginx.conf
-    # passes its test.
     depends_on:
       - server
     # nginx holds the phones' connections, in its own network namespace, which doesn't take the
