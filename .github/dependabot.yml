@@ -1,6 +1,7 @@
-# The relay's Python packages are pinned to exact versions (server/requirements.txt), so their
-# fixes arrive only through a pull request that moves a pin. Dependabot opens one a week with
-# every update in it; the checks run on it, and it waits for the owner like any pull request.
+# Weekly update pull requests: the relay's Python packages (pinned to exact versions in
+# server/requirements.txt, so their fixes arrive only through a pull request that moves a pin)
+# and the Android app's libraries. The checks run on each, and each waits for the owner like any
+# pull request. Security fixes come at once, apart from these (repository settings).
 version: 2
 updates:
   - package-ecosystem: pip
@@ -27,3 +28,44 @@ updates:
     open-pull-requests-limit: 2
     commit-message:
       prefix: "Relay packages"
+
+  # The Android app's libraries (gradle/libs.versions.toml). An app update reaches phones only
+  # with a release, so these wait for one. A few get pull requests of their own, as each needs
+  # its own test before a release; the rest come together. Groups are tried in this order.
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Stockholm
+    groups:
+      # The encryption: a new version must still read every key and message phones hold.
+      bouncy-castle:
+        patterns: ["org.bouncycastle:*"]
+      # Calls: a real call between two phones before a release.
+      webrtc:
+        patterns: ["io.github.webrtc-sdk:*"]
+      # The encrypted database: a database written by the version before must still open.
+      sqlcipher:
+        patterns: ["net.zetetic:*"]
+      # Kotlin, KSP and the Android Gradle Plugin move together.
+      build-tools:
+        patterns:
+          - "org.jetbrains.kotlin:*"
+          - "org.jetbrains.kotlin.*"
+          - "com.google.devtools.ksp*"
+          - "com.android.application*"
+          - "com.android.tools.build:*"
+      app-libraries:
+        patterns: ["*"]
+    ignore:
+      # A new major version of the Android Gradle Plugin changes the build setup: its own
+      # pull request, by hand.
+      - dependency-name: "com.android.application*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "com.android.tools.build:gradle"
+        update-types: ["version-update:semver-major"]
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "App libraries"
