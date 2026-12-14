@@ -167,12 +167,15 @@ def test_signals_sent_while_the_socket_is_still_logging_in_come_after_auth_ok(mo
     assert sent_meanwhile == [False, False]  # not delivered: a message would get its push
 
 
-def _register_push_sync(tc, user: dict) -> None:
+def _register_push_sync(tc, user: dict, fid: bool = False) -> None:
+    """Registers a push target: an older app's FCM token, or (fid) a Firebase installation
+    ID, which every app since 0.5.5 registers instead."""
     from tests.auth_helpers import make_auth_header
 
+    target = {"fid": "fid_for_ws_test"} if fid else {"token": "fcm_token_for_ws_test"}
     resp = tc.post(
         "/v1/push/register",
-        json={"token": "fcm_token_for_ws_test", "platform": "android"},
+        json={**target, "platform": "android"},
         headers=make_auth_header(user["private_key"], user["user_id"]),
     )
     assert resp.status_code == 200
@@ -211,6 +214,45 @@ def test_a_phone_without_push_keeps_its_quiet_socket_longer(monkeypatch):
 
         assert _quiet_then_ping(tc, no_push, 0.8) == {"type": "pong"}
         assert _quiet_then_ping(tc, with_push, 0.8) == {"closed": 4008}
+
+
+def test_a_phone_pushed_by_its_installation_id_gets_the_short_timeout(monkeypatch):
+    """Every app since 0.5.5 registers a Firebase installation ID, not a token. The relay
+    looked only at the token, so all of them got the long timeout meant for phones without
+    push, and a dead socket could hold back their pushes for 30 minutes instead of 5."""
+    from starlette.testclient import TestClient
+    from app import config
+    from app.main import app
+
+    monkeypatch.setattr(config, "WS_IDLE_TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr(config, "WS_NO_PUSH_IDLE_TIMEOUT_SECONDS", 5)
+    with TestClient(app) as tc:
+        user = _bootstrap_user_sync(tc, "ws_with_fid")
+        _register_push_sync(tc, user, fid=True)
+        assert _quiet_then_ping(tc, user, 0.8) == {"closed": 4008}
+
+
+def test_an_installation_id_registered_after_login_brings_back_the_short_timeout(monkeypatch):
+    from starlette.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+    from app import config
+    from app.main import app
+
+    monkeypatch.setattr(config, "WS_IDLE_TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr(config, "WS_NO_PUSH_IDLE_TIMEOUT_SECONDS", 5)
+    with TestClient(app) as tc:
+        user = _bootstrap_user_sync(tc, "ws_fid_later")
+        with tc.websocket_connect("/v1/ws") as ws:
+            ws.send_text(json.dumps({"type": "auth", "token": _make_token(user["private_key"], user["user_id"])}))
+            assert json.loads(ws.receive_text())["type"] == "auth_ok"
+            _register_push_sync(tc, user, fid=True)
+            time.sleep(0.8)
+            try:
+                ws.send_text(json.dumps({"type": "ping"}))
+                answer = json.loads(ws.receive_text())
+            except WebSocketDisconnect as e:
+                answer = {"closed": e.code}
+    assert answer == {"closed": 4008}
 
 
 

@@ -106,3 +106,25 @@ jobs:
             -v "$RUNNER_TEMP/cert.pem:/etc/nginx/ssl/cert.pem:ro" \
             -v "$RUNNER_TEMP/key.pem:/etc/nginx/ssl/key.pem:ro" \
             "$image" nginx -t
+
+      # deploy.sh starts coturn again when turnserver.conf changes: a file it doesn't relay with
+      # would end relayed calls, so it can't merge. coturn as docker-compose.yml starts it (the
+      # image it names, its options, its own address as the relay address), and two test
+      # allocations that must reach each other through it; a TCP relay must be refused.
+      - name: turnserver.conf relays
+        run: |
+          image=$(awk '/^  coturn:/ {f = 1} f && /^    image:/ {print $2; exit}' docker-compose.yml)
+          docker run -d --name coturn -v "$PWD/turnserver.conf:/etc/turnserver.conf:ro" \
+            --entrypoint sh "$image" -c 'ip=$(hostname -i | cut -d" " -f1); exec turnserver \
+              -c /etc/turnserver.conf --static-auth-secret=ci-secret --simple-log --no-stdout-log \
+              --log-file=/dev/null --relay-ip=$ip --allowed-peer-ip=$ip --external-ip=$ip/$ip'
+          sleep 3
+          relay() {
+            docker exec coturn sh -c 'ip=$(hostname -i | cut -d" " -f1); timeout 20 turnutils_uclient \
+              -W ci-secret -u "$(( $(date +%s) + 600 )):ci" -y -n 3 -l 100 '"$*"' $ip 2>&1' || true
+          }
+          udp=$(relay); echo "$udp" | tail -3
+          echo "$udp" | grep -q "Total lost packets 0 ("
+          tcp=$(relay -T -t); echo "$tcp" | tail -2
+          echo "$tcp" | grep -q "error 442"
+          docker rm -f coturn

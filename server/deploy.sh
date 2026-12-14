@@ -120,24 +120,63 @@ coturn_relays() {
 # turnserver.conf's and stop, or not relay, calls through the relay would fail until someone
 # noticed. Unless it is healthy and relays in time, the image before it is put back under the
 # name compose uses, and runs again; the next night tries the new one again.
-keep_coturn_working() {
-    local before="$1" container deadline
-    [ -n "$before" ] || return 0
+# Whether coturn is healthy and relays within COTURN_HEALTHY_SECONDS (by the clock: a check of
+# coturn_relays can take up to 20 s itself).
+coturn_works() {
+    local container deadline
     container=$($COMPOSE ps -aq coturn 2>/dev/null) || true
-    [ "$(docker inspect -f '{{.Image}}' "$container" 2>/dev/null)" != "$before" ] || return 0
-    # By the clock: a check of coturn_relays can take up to 20 s itself.
     deadline=$((SECONDS + COTURN_HEALTHY_SECONDS))
     while [ "$SECONDS" -lt "$deadline" ]; do
         if [ "$(docker inspect -f '{{.State.Health.Status}}' "$container" 2>/dev/null)" = healthy ] \
             && coturn_relays; then
-            echo "$(date): the new coturn answers and relays"
             return 0
         fi
         sleep 5
     done
+    return 1
+}
+
+keep_coturn_working() {
+    local before="$1" container
+    [ -n "$before" ] || return 0
+    container=$($COMPOSE ps -aq coturn 2>/dev/null) || true
+    [ "$(docker inspect -f '{{.Image}}' "$container" 2>/dev/null)" != "$before" ] || return 0
+    if coturn_works; then
+        echo "$(date): the new coturn answers and relays"
+        return 0
+    fi
     echo "$(date): the new coturn doesn't work after $COTURN_HEALTHY_SECONDS s; back to the one before"
     docker tag "$before" "$(compose_image coturn)" && $COMPOSE up -d --no-deps coturn \
         || echo "$(date): could not bring the coturn before back"
+}
+
+# turnserver.conf is bind-mounted as a single file, like nginx.conf, and coturn reads it only
+# when it starts: a commit that changed only the file (a new denied-peer-ip, say) waited for
+# some other restart of coturn. So compare what coturn runs with the repository's file, and
+# when they differ, start coturn again with it. Should the same commit bring a new coturn image,
+# that one is checked as any new image is (keep_coturn_working); otherwise a coturn that doesn't
+# relay with the new file is reported here (CI starts coturn with the file and relays through it,
+# so such a file shouldn't get this far).
+apply_coturn_conf() {
+    local running wanted before
+    running=$($COMPOSE exec -T coturn cat /etc/turnserver.conf 2>/dev/null | sha256sum | cut -d' ' -f1) || return 0
+    # Empty output (coturn not running) hashes to this.
+    [ "$running" != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ] || return 0
+    wanted=$(sha256sum < server/turnserver.conf | cut -d' ' -f1)
+    [ "$running" = "$wanted" ] && return 0
+    echo "$(date): turnserver.conf changed, starting coturn again with it"
+    before=$(running_image coturn)
+    if ! $COMPOSE up -d --no-deps --force-recreate coturn; then
+        echo "$(date): could not start coturn again"
+        return 0
+    fi
+    if [ "$(running_image coturn)" != "$before" ]; then
+        keep_coturn_working "$before"
+    elif coturn_works; then
+        echo "$(date): coturn relays with the new turnserver.conf"
+    else
+        echo "$(date): coturn doesn't relay with the new turnserver.conf after $COTURN_HEALTHY_SECONDS s"
+    fi
 }
 
 # Whether nginx (the image compose would start) takes nginx.conf, in a container of its own.
@@ -256,6 +295,7 @@ fi
 # Every run, also when nothing new arrived: the first run after this script changed, a
 # deploy that failed halfway, or a hand-made change all get the repo's nginx.conf applied.
 apply_nginx_conf
+apply_coturn_conf || echo "$(date): could not apply turnserver.conf"
 apply_mss_clamp || echo "$(date): could not set the MSS clamp"
 ensure_host_updates || echo "$(date): could not set up the machine's updates"
 update_images || echo "$(date): the image update stopped"
