@@ -102,7 +102,7 @@ jobs:
               -W ci-secret -u "$(( $(date +%s) + 600 )):ci" -y -n 3 -l 100 '"$*"' $ip 2>&1' || true
           }
           udp=$(relay); echo "$udp" | tail -3
-          echo "$udp" | ./turn_relayed.sh
+          echo "$udp" | ./turn_relayed.sh 12  # -y -n 3 sends 12
           tcp=$(relay -T -t); echo "$tcp" | tail -2
           echo "$tcp" | grep -q "error 442"
           docker rm -f coturn
