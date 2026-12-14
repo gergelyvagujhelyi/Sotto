@@ -1,5 +1,8 @@
 services:
   db:
+    # Not in the nightly update (deploy.sh's update_images): the database isn't reachable from
+    # outside, and a release that didn't start would take the relay down. Updated by hand:
+    # `docker compose pull db && docker compose up -d` (a move to 17 is a data upgrade).
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
@@ -18,7 +21,8 @@ services:
       retries: 5
 
   coturn:
-    image: coturn/coturn:4.6-alpine
+    # The newest 4.x: deploy.sh pulls it every night (update_images), so fixes arrive by themselves.
+    image: coturn/coturn:4-alpine
     restart: unless-stopped
     network_mode: host
     volumes:
@@ -45,9 +49,11 @@ services:
         # relay to the other through the machine's own internal address. turnserver.conf
         # denies private ranges, so allow exactly that address, and relay only on the
         # interface the public address maps to (not the Docker bridges).
-        # No log: coturn's would name every client's address, and the relay keeps none.
+        # No log: coturn's would name every client's address, and the relay keeps none. Since
+        # coturn 4.19, --simple-log has to come here too: from the config file alone it came too
+        # late, coturn looked for "/dev/null_<date>.log", and wrote a log in /var/tmp instead.
         exec turnserver -c /etc/turnserver.conf --static-auth-secret=${TURN_SECRET:?Set TURN_SECRET in .env} \
-          --no-stdout-log --log-file=/dev/null \
+          --simple-log --no-stdout-log --log-file=/dev/null \
           $${INTERNAL_IP:+--relay-ip=$$INTERNAL_IP --allowed-peer-ip=$$INTERNAL_IP} \
           $${EXTERNAL_IP:+--external-ip=$$EXTERNAL_IP$${INTERNAL_IP:+/$$INTERNAL_IP}}
     healthcheck:
@@ -119,11 +125,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
+        # Restarted after the database is (an update by hand, say): its pooled connections died.
+        restart: true
     expose:
       - "8000"
 
   nginx:
-    image: nginx:1.27-alpine
+    # nginx's stable line, whichever that is: deploy.sh pulls it every night (update_images), and
+    # checks the new nginx with nginx.conf before it takes over.
+    image: nginx:stable-alpine
     restart: unless-stopped
     ports:
       - "443:443"
