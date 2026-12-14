@@ -13,7 +13,7 @@ psycopg2-binary==2.9.13
 pydantic==2.14.4
 python-dotenv==1.2.4
 cryptography==51.0.1
-pqcrypto==0.4.0  # Kept below 1.0 (1.x changed verify(); see app/auth.py): a move is its own PR
+pqcrypto==1.0.0  # A new major version is its own PR; tests/test_app_signatures.py checks app signatures
 firebase-admin==7.8.0  # 7.5.0 or later: sending by installation ID (Message.fid)
 websockets==17.4
 httpx==0.28.1

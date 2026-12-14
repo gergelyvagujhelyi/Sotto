@@ -15,9 +15,9 @@ updates:
         patterns: ["*"]
     # Not in the weekly batch:
     ignore:
-      # The post-quantum signature library behind every sign-in. 1.0 changed how verify()
-      # reports a bad signature (app/auth.py handles both, but untested on 1.x); requirements
-      # kept it below 1.0 until the pins replaced that. A move to 1.x is its own pull request.
+      # The post-quantum signature library behind every sign-in: a new major version (1.0
+      # renamed its functions and changed how verify() reports a bad signature) is its own
+      # pull request, checked against signatures the app made (tests/test_app_signatures.py).
       - dependency-name: pqcrypto
         update-types: ["version-update:semver-major"]
       # firebase-admin requires httpx below 0.29, so a batch with 0.29 can't be installed

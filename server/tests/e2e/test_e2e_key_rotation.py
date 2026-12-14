@@ -150,8 +150,8 @@ async def test_rotate_bad_proof_rejected(client: AsyncClient, alice: User):
 @pytest.mark.asyncio
 async def test_rotate_with_pqc_keys(client: AsyncClient, alice: User):
     """Rotate Ed25519, ML-KEM-768 and ML-DSA-65 keys with valid proofs."""
-    from pqcrypto.kem.ml_kem_768 import generate_keypair as kem_keygen
-    from pqcrypto.sign.ml_dsa_65 import generate_keypair as dsa_keygen, sign as dsa_sign
+    from pqcrypto.kem.ml_kem_768 import keygen as kem_keygen
+    from pqcrypto.sign.ml_dsa_65 import keygen as dsa_keygen, sign as dsa_sign
 
     new_pk, new_pub_b64 = _new_ed25519()
     new_id_key = base64.b64encode(b"pqc_rotated_id_key!!").decode()
@@ -268,7 +268,7 @@ async def test_rotation_without_new_pqc_keys_is_refused(client: AsyncClient, ali
 @pytest.mark.asyncio
 async def test_pqc_rotation_without_proof_rejected(client: AsyncClient, alice: User):
     """PQC key rotation without proof-of-possession is rejected."""
-    from pqcrypto.sign.ml_dsa_65 import generate_keypair as dsa_keygen
+    from pqcrypto.sign.ml_dsa_65 import keygen as dsa_keygen
 
     new_pk, new_pub_b64 = _new_ed25519()
     ed_proof = _ed25519_proof(new_pk, new_pub_b64)
