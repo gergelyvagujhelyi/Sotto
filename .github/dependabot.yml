@@ -49,14 +49,22 @@ updates:
       # The encrypted database: a database written by the version before must still open.
       sqlcipher:
         patterns: ["net.zetetic:*"]
-      # Kotlin, KSP and the Android Gradle Plugin move together.
+      # Kotlin, KSP, the Android Gradle Plugin and Gradle itself move together, with the
+      # libraries tied to the Kotlin version: a library built with a newer Kotlin can't be read
+      # by an older one ("incompatible version of Kotlin", seen with Ktor 3.5 on Kotlin 2.1),
+      # and Hilt's and Room's KSP processors read the compiler's output. Apart, each would fail.
       build-tools:
         patterns:
           - "org.jetbrains.kotlin:*"
           - "org.jetbrains.kotlin.*"
+          - "org.jetbrains.kotlinx:*"
           - "com.google.devtools.ksp*"
           - "com.android.application*"
           - "com.android.tools.build:*"
+          - "gradle-wrapper"
+          - "io.ktor:*"
+          - "com.google.dagger*"
+          - "androidx.room:*"
       app-libraries:
         patterns: ["*"]
     ignore:
@@ -65,6 +73,9 @@ updates:
       - dependency-name: "com.android.application*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "com.android.tools.build:gradle"
+        update-types: ["version-update:semver-major"]
+      # Nor does a new major version of Gradle: the Android Gradle Plugin decides which it takes.
+      - dependency-name: "gradle-wrapper"
         update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
     commit-message:
