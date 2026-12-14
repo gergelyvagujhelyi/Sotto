@@ -112,7 +112,7 @@ coturn_relays() {
     # Read whole, then searched: `| grep -q` would stop reading at the match, and with pipefail
     # the client's next write (SIGPIPE) would count as a failure.
     out=$($COMPOSE exec -T coturn sh -c "$COTURN_RELAY_CHECK" 2>&1) || true
-    server/turn_relayed.sh 12 <<< "$out"  # -y -n 3 sends 12
+    server/turn_relayed.sh <<< "$out"
 }
 
 # A new coturn can't be tried beside the running one (both want port 3478), so it is tried in
