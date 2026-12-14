@@ -1,6 +1,6 @@
 package com.sotto.app.domain.model
 
-import kotlinx.datetime.Instant
+import kotlin.time.Instant
 
 /**
  * The local user's cryptographic identity.

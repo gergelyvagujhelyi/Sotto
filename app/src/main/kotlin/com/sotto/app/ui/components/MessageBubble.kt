@@ -1,5 +1,6 @@
 package com.sotto.app.ui.components
 
+import androidx.compose.ui.platform.LocalResources
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -776,6 +777,7 @@ private fun linkAt(layout: TextLayoutResult, text: AnnotatedString, position: Of
 private fun rememberLinked(text: String, color: Color, enabled: Boolean): AnnotatedString {
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
+    val res = LocalResources.current
     return remember(text, color, enabled, uriHandler) {
         val found = if (enabled) findLinks(text) else emptyList()
         if (found.isEmpty()) return@remember AnnotatedString(text)
@@ -792,7 +794,7 @@ private fun rememberLinked(text: String, color: Color, enabled: Boolean): Annota
                             uriHandler.openUri(link.url)
                         } catch (_: IllegalArgumentException) {
                             // No browser (or other app) for it.
-                            Toast.makeText(context, context.getString(R.string.chat_no_app_for_link), Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, res.getString(R.string.chat_no_app_for_link), Toast.LENGTH_SHORT).show()
                         }
                     },
                     link.range.first,

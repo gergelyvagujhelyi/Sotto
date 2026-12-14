@@ -1,7 +1,7 @@
 package com.sotto.app.domain.model
 
 import com.sotto.app.ui.text.UiText
-import kotlinx.datetime.Instant
+import kotlin.time.Instant
 
 data class Message(
     val id: String,

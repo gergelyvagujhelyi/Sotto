@@ -125,7 +125,7 @@ fun ConversationsScreen(
 /** A row of the chat list: a one-to-one chat or a group. */
 private sealed interface ChatListEntry {
     val key: String
-    val time: kotlinx.datetime.Instant?
+    val time: kotlin.time.Instant?
 
     data class Direct(val conversation: Conversation) : ChatListEntry {
         override val key get() = "c:${conversation.id}"

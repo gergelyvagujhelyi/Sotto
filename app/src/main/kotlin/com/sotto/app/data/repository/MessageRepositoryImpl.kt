@@ -50,7 +50,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
-import kotlinx.datetime.Instant
+import kotlin.time.Instant
 import kotlinx.serialization.json.Json
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -1359,7 +1359,7 @@ class MessageRepositoryImpl @Inject constructor(
         // A member known only through a group has no chat with the user to note it in.
         if (contactDao.getByUserId(peerId)?.groupOnly == true) return
         val localUserId = keyManager.getUserId() ?: ""
-        val now = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()
+        val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
         val conversationId = getOrCreateConversationId(peerId)
         messageDao.insert(MessageEntity(
             id = "keychange-$peerId-$now",

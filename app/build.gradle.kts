@@ -2,7 +2,6 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.hilt)
@@ -99,7 +98,11 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "com.sotto.app"
-    compileSdk = 36
+    // Android 17's SDK with its first minor release: Compose 1.13 builds against 37.1. What the
+    // app may call on phones is set by minSdk and targetSdk, not this.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     signingConfigs {
         create("release") {
@@ -127,12 +130,6 @@ android {
         versionName = "0.7.59"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        javaCompileOptions {
-            annotationProcessorOptions {
-                arguments["room.schemaLocation"] = "$projectDir/schemas"
-            }
-        }
 
         ksp {
             arg("room.schemaLocation", "$projectDir/schemas")
@@ -168,10 +165,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
     }
 
     androidResources {
@@ -305,4 +298,11 @@ dependencies {
     testImplementation(libs.xerial.sqlite.jdbc)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)
+}
+
+// Android Gradle Plugin 9 compiles Kotlin itself (no org.jetbrains.kotlin.android plugin).
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }
