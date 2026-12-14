@@ -12,9 +12,9 @@ import com.sotto.app.domain.model.Message
 import com.sotto.app.domain.model.MessageState
 import com.sotto.app.domain.model.ReplyRef
 import com.sotto.app.ui.settings.InviteShare
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 import kotlinx.datetime.DateTimeUnit
-import kotlinx.datetime.Instant
+import kotlin.time.Instant
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone

@@ -1,5 +1,6 @@
 package com.sotto.app.nfc
 
+import androidx.activity.compose.LocalActivity
 import android.app.Activity
 import android.content.Context
 import android.nfc.NfcAdapter
@@ -32,7 +33,7 @@ import kotlin.random.Random
  */
 @Composable
 fun InPersonNfcEffect(code: InPersonCode?) {
-    val activity = LocalContext.current as? Activity ?: return
+    val activity = LocalActivity.current ?: return
     val adapter = remember { NfcAdapter.getDefaultAdapter(activity) }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(code, adapter, lifecycleOwner) {

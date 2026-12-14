@@ -1,5 +1,6 @@
 package com.sotto.app.ui.contacts
 
+import androidx.activity.compose.LocalActivity
 import android.app.Activity
 import android.view.WindowManager
 import androidx.compose.foundation.background
@@ -620,7 +621,7 @@ private fun MyShareCodeCard(
 /** The user's own share code as a large QR, for someone to scan with "Scan QR code". */
 @Composable
 internal fun ShareCodeQrDialog(shareCode: String, onDismiss: () -> Unit, qrContent: String? = shareCode) {
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     // Full brightness makes the code easier to read from another phone's camera.
     DisposableEffect(activity) {
         val window = activity?.window

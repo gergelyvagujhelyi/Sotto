@@ -1,5 +1,6 @@
 package com.sotto.app.ui.settings
 
+import androidx.compose.ui.platform.LocalResources
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -65,6 +66,7 @@ data class InviteShare(val link: String, val expiresAt: String) {
 @Composable
 fun InviteSheet(invite: InviteShare, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val res = LocalResources.current
     val clipboard = LocalClipboardManager.current
     val expires = invite.expiresLabel(stringResource(R.string.settings_invite_date_pattern), appLanguage(LocalContext.current))
     // Fully open: half-open, the code and the buttons sat below the screen's edge.
@@ -106,7 +108,7 @@ fun InviteSheet(invite: InviteShare, onDismiss: () -> Unit) {
                     onClick = {
                         val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                             .putExtra(Intent.EXTRA_TEXT, invite.shareText(expires).resolve(context))
-                        context.startActivity(Intent.createChooser(send, context.getString(R.string.settings_invite_send_chooser)))
+                        context.startActivity(Intent.createChooser(send, res.getString(R.string.settings_invite_send_chooser)))
                     },
                     modifier = Modifier.weight(1f),
                 )

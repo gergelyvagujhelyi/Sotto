@@ -1,5 +1,6 @@
 package com.sotto.app.ui.chat
 
+import androidx.compose.ui.platform.LocalResources
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
@@ -54,6 +55,7 @@ fun GroupChatScreen(
     val infoFor by viewModel.infoFor.collectAsState()
     val infoCopies by viewModel.infoCopies.collectAsState()
     val context = LocalContext.current
+    val res = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -71,7 +73,7 @@ fun GroupChatScreen(
                 .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
             if (context.packageManager.queryIntentActivities(view, 0).isNotEmpty()) {
                 try {
-                    context.startActivity(android.content.Intent.createChooser(view, context.getString(R.string.chat_open_with)))
+                    context.startActivity(android.content.Intent.createChooser(view, res.getString(R.string.chat_open_with)))
                 } catch (_: android.content.ActivityNotFoundException) {
                     viewModel.reportError(UiText.res(R.string.chat_error_no_app_for_file))
                 }
