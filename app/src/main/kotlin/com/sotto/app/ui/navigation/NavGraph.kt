@@ -1,5 +1,6 @@
 package com.sotto.app.ui.navigation
 
+import androidx.activity.compose.LocalActivity
 import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContentScope
@@ -163,7 +164,7 @@ fun ChatNavGraph(
         screen(Routes.CONVERSATIONS) {
             // Intercept system back so it finishes the activity instead of
             // popping the start destination and leaving an empty NavHost.
-            val activity = LocalContext.current as? Activity
+            val activity = LocalActivity.current
             BackHandler { activity?.finish() }
 
             ConversationsScreen(
@@ -313,7 +314,7 @@ fun ChatNavGraph(
                 },
             ),
         ) {
-            val activity = LocalContext.current as? android.app.Activity
+            val activity = LocalActivity.current
             CallScreen(
                 onMinimize = {
                     if (navController.previousBackStackEntry != null) navController.popBackStack()

@@ -1,5 +1,6 @@
 package com.sotto.app.ui.contacts
 
+import androidx.activity.compose.LocalActivity
 import android.app.Activity
 import android.view.WindowManager
 import androidx.compose.foundation.background
@@ -93,7 +94,7 @@ private fun MyCode(
     onDone: () -> Unit,
 ) {
     // Full brightness: the other phone's camera reads a bright screen more easily.
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     DisposableEffect(activity) {
         val window = activity?.window
         val previous = window?.attributes?.screenBrightness

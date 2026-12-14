@@ -8,7 +8,7 @@ import com.sotto.app.domain.repository.ConversationRepository
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import kotlinx.datetime.Instant
+import kotlin.time.Instant
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton

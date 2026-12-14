@@ -1,5 +1,6 @@
 package com.sotto.app.ui.settings
 
+import androidx.compose.ui.platform.LocalResources
 import android.app.LocaleManager
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -318,6 +319,7 @@ fun SettingsScreen(
     }
 
     val context = LocalContext.current
+    val res = LocalResources.current
     // Whether Android may still stop the app in the background (battery optimisation on).
     fun isBatteryOptimised() = com.sotto.app.ui.components.BackgroundActivity.isRestricted(context)
     var batteryOptimised by remember { mutableStateOf(isBatteryOptimised()) }
@@ -337,7 +339,7 @@ fun SettingsScreen(
         if (picked != null && kind != null) viewModel.setSound(kind, picked.uri)
     }
     fun pickSound(kind: SoundKind) {
-        val title = context.getString(
+        val title = res.getString(
             when (kind) {
                 SoundKind.MESSAGES -> R.string.settings_sound_messages
                 SoundKind.GROUPS -> R.string.settings_sound_groups

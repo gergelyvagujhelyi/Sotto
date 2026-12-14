@@ -1,5 +1,6 @@
 package com.sotto.app.ui.chat
 
+import androidx.compose.ui.platform.LocalResources
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -181,6 +182,7 @@ fun ChatScreen(
     // A file was decrypted for opening: hand it to whichever app can show it.
     // With no app for it, the user can save a copy somewhere instead.
     val openContext = LocalContext.current
+    val openRes = LocalResources.current
     var saving by remember { mutableStateOf<ChatViewModel.OpenedFile?>(null) }
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { target ->
         val file = saving
@@ -196,7 +198,7 @@ fun ChatScreen(
             val canOpen = openContext.packageManager.queryIntentActivities(view, 0).isNotEmpty()
             if (canOpen) {
                 try {
-                    openContext.startActivity(android.content.Intent.createChooser(view, openContext.getString(R.string.chat_open_with)))
+                    openContext.startActivity(android.content.Intent.createChooser(view, openRes.getString(R.string.chat_open_with)))
                 } catch (_: android.content.ActivityNotFoundException) {
                     viewModel.reportError(UiText.res(R.string.chat_error_no_app_for_file))
                 }
@@ -267,6 +269,7 @@ fun ChatScreen(
     }
 
     val context = LocalContext.current
+    val res = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -278,7 +281,7 @@ fun ChatScreen(
     ) { granted ->
         if (granted) {
             if (verifyAfterPermission) com.sotto.app.call.VerifyOnConnect.arm(viewModel.contactId)
-            onCallClick(viewModel.contactId, conversation?.contactDisplayName ?: context.getString(R.string.chat_unknown_contact))
+            onCallClick(viewModel.contactId, conversation?.contactDisplayName ?: res.getString(R.string.chat_unknown_contact))
         }
         verifyAfterPermission = false
     }
@@ -325,7 +328,7 @@ fun ChatScreen(
             == PackageManager.PERMISSION_GRANTED
         ) {
             if (verify) com.sotto.app.call.VerifyOnConnect.arm(viewModel.contactId)
-            onCallClick(viewModel.contactId, conversation?.contactDisplayName ?: context.getString(R.string.chat_unknown_contact))
+            onCallClick(viewModel.contactId, conversation?.contactDisplayName ?: res.getString(R.string.chat_unknown_contact))
         } else {
             verifyAfterPermission = verify
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -601,6 +604,7 @@ fun ChatContent(
         }
     }
     val context = LocalContext.current
+    val res = LocalResources.current
     val voicePlayer = remember { com.sotto.app.media.VoicePlayer() }
     var viewingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
     val progressState = rememberUpdatedState(fileProgress)
@@ -654,7 +658,7 @@ fun ChatContent(
             if (recording != null) {
                 onSendVoice(recording)
             } else if (send) {
-                recordScope.launch { snackbarHostState.showSnackbar(context.getString(R.string.chat_hold_to_record)) }
+                recordScope.launch { snackbarHostState.showSnackbar(res.getString(R.string.chat_hold_to_record)) }
             }
         }
     }
@@ -670,7 +674,7 @@ fun ChatContent(
             recordState = RecordState.HOLDING
             recordHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
         } else {
-            recordScope.launch { snackbarHostState.showSnackbar(context.getString(R.string.chat_microphone_busy)) }
+            recordScope.launch { snackbarHostState.showSnackbar(res.getString(R.string.chat_microphone_busy)) }
         }
         started
     }
@@ -931,7 +935,7 @@ fun ChatContent(
                                     onQuoteClick = { targetId ->
                                         val index = newestFirst.indexOfFirst { (it as? ChatRow.Entry)?.holds(targetId) == true }
                                         if (index < 0) {
-                                            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.chat_quote_not_here)) }
+                                            scope.launch { snackbarHostState.showSnackbar(res.getString(R.string.chat_quote_not_here)) }
                                         } else {
                                             scope.launch { listState.animateScrollToItem(index) }
                                             highlighted = targetId

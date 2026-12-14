@@ -1486,6 +1486,6 @@ class GroupRepositoryTest {
 
     private fun MessageEntity.toMessage() = com.sotto.app.domain.model.Message(
         id = id, conversationId = conversationId, senderId = senderId, recipientId = recipientId, plaintext = plaintext,
-        state = MessageState.valueOf(state), timestamp = kotlinx.datetime.Instant.fromEpochMilliseconds(timestamp), isOutgoing = isOutgoing,
+        state = MessageState.valueOf(state), timestamp = kotlin.time.Instant.fromEpochMilliseconds(timestamp), isOutgoing = isOutgoing,
     )
 }

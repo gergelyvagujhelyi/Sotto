@@ -12,8 +12,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.sotto.app.R
 import kotlinx.coroutines.delay
-import kotlinx.datetime.Clock
-import kotlinx.datetime.Instant
+import kotlin.time.Clock
+import kotlin.time.Instant
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
@@ -105,9 +105,9 @@ internal fun dayLabel(date: LocalDate, today: LocalDate, formats: DateFormats): 
     val daysAgo = today.toEpochDays() - date.toEpochDays()
     val day = date.toJavaLocalDate()
     return when {
-        daysAgo == 0 -> formats.today
-        daysAgo == 1 -> formats.yesterday
-        daysAgo in 2..6 -> formats.weekday.format(day)
+        daysAgo == 0L -> formats.today
+        daysAgo == 1L -> formats.yesterday
+        daysAgo in 2L..6L -> formats.weekday.format(day)
         date.year == today.year -> formats.dayThisYear.format(day)
         else -> formats.dayOtherYear.format(day)
     }

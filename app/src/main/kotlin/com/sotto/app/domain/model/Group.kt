@@ -1,6 +1,6 @@
 package com.sotto.app.domain.model
 
-import kotlinx.datetime.Instant
+import kotlin.time.Instant
 
 /** Where the user stands in a group (ADR-32). */
 enum class GroupStatus(val wire: String) {
