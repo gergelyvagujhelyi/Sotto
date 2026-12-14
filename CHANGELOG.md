@@ -4,6 +4,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **The coturn check no longer fails a coturn that relays** (relay only) — The check that coturn relays (in the relay's checks on every pull request, and in deploy.sh after a coturn update or a change to its settings) waited for the test client's closing line, "Total lost packets 0". On 14 December in CI the client relayed 12 packets out of 12 and was still running when its 20-second limit stopped it, so that line never came and the check failed. It now also counts the client's last progress line when every packet it sent came back. In deploy.sh the same miss would have rolled back a coturn that worked.
 - **Guava raised to 33.8.0 in the app** — The app carries Guava only because CameraX does, and CameraX asked for 33.3.1, which GitHub flagged once its security alerts covered the app (#176): before 33.7.2, some of Guava's collections could be fooled when read back from Java serialization. Sotto never does that, so it was never exposed, but the app now holds Guava at 33.8.0. The report that tells GitHub the app's libraries now lists only what ships in the app (the release build's runtime libraries): it also listed the build tools' own libraries (the Android Gradle Plugin's, lint's), which raised seven alerts that only an update of those tools can fix, and Dependabot's attempts to fix them failed on every run.
 ## 0.7.60 — 2026-12-14
 
