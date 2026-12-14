@@ -1,7 +1,7 @@
-# Weekly update pull requests: the relay's Python packages (pinned to exact versions in
-# server/requirements.txt, so their fixes arrive only through a pull request that moves a pin)
-# and the Android app's libraries. The checks run on each, and each waits for the owner like any
-# pull request. Security fixes come at once, apart from these (repository settings).
+# Weekly update pull requests for the relay's Python packages (pinned to exact versions in
+# server/requirements.txt, so their fixes arrive only through a pull request that moves a pin).
+# The checks run on each, and each waits for the owner like any pull request. Security fixes
+# come at once, apart from these (repository settings), for the relay and the app alike.
 version: 2
 updates:
   - package-ecosystem: pip
@@ -29,54 +29,9 @@ updates:
     commit-message:
       prefix: "Relay packages"
 
-  # The Android app's libraries (gradle/libs.versions.toml). An app update reaches phones only
-  # with a release, so these wait for one. A few get pull requests of their own, as each needs
-  # its own test before a release; the rest come together. Groups are tried in this order.
-  - package-ecosystem: gradle
-    directory: /
-    schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
-      timezone: Europe/Stockholm
-    groups:
-      # The encryption: a new version must still read every key and message phones hold.
-      bouncy-castle:
-        patterns: ["org.bouncycastle:*"]
-      # Calls: a real call between two phones before a release.
-      webrtc:
-        patterns: ["io.github.webrtc-sdk:*"]
-      # The encrypted database: a database written by the version before must still open.
-      sqlcipher:
-        patterns: ["net.zetetic:*"]
-      # Kotlin, KSP, the Android Gradle Plugin and Gradle itself move together, with the
-      # libraries tied to the Kotlin version: a library built with a newer Kotlin can't be read
-      # by an older one ("incompatible version of Kotlin", seen with Ktor 3.5 on Kotlin 2.1),
-      # and Hilt's and Room's KSP processors read the compiler's output. Apart, each would fail.
-      build-tools:
-        patterns:
-          - "org.jetbrains.kotlin:*"
-          - "org.jetbrains.kotlin.*"
-          - "org.jetbrains.kotlinx:*"
-          - "com.google.devtools.ksp*"
-          - "com.android.application*"
-          - "com.android.tools.build:*"
-          - "gradle-wrapper"
-          - "io.ktor:*"
-          - "com.google.dagger*"
-          - "androidx.room:*"
-      app-libraries:
-        patterns: ["*"]
-    ignore:
-      # A new major version of the Android Gradle Plugin changes the build setup: its own
-      # pull request, by hand.
-      - dependency-name: "com.android.application*"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "com.android.tools.build:gradle"
-        update-types: ["version-update:semver-major"]
-      # Nor does a new major version of Gradle: the Android Gradle Plugin decides which it takes.
-      - dependency-name: "gradle-wrapper"
-        update-types: ["version-update:semver-major"]
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: "App libraries"
+  # The Android app's libraries get no weekly pull requests yet: they are about two years behind,
+  # and nearly every update needs another first (compileSdk 36, a newer Kotlin, Android Gradle
+  # Plugin 9, kotlinx-datetime's move to kotlin.time, OkHttp 5 for Ktor), so a weekly batch
+  # would fail its checks every week. They catch up by hand first; then a gradle entry goes here.
+  # Security fixes for them still come at once: the dependency report workflow tells GitHub
+  # which libraries the app uses.
