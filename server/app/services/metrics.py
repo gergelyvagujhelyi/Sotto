@@ -23,6 +23,14 @@ _MAX_METRIC_KEYS = 10_000
 # A call to Firebase this long or longer counts as slow (push_slow_total).
 SLOW_PUSH_SECONDS = 1.0
 
+# A send (POST /v1/messages/send) this long or longer counts as slow (send_slow_total).
+SLOW_SEND_SECONDS = 1.0
+
+# The steps of a send, in order (SendTimer). "before": from the request reaching the relay to
+# the send's own code (signature check, database session, reading the body); "after": what
+# comes after the socket signal (the push is only started there, not awaited).
+SEND_STEPS = ("before", "rate_limit", "recipient_lock", "checks", "store", "socket", "after")
+
 
 class Metrics:
     def __init__(self) -> None:
@@ -35,6 +43,11 @@ class Metrics:
         self._push_seconds_sum = 0.0
         self._push_seconds_max = 0.0
         self._push_slow_count = 0
+        self._send_count = 0
+        self._send_slow_count = 0
+        self._send_step_max: dict[str, float] = dict.fromkeys(SEND_STEPS, 0.0)
+        self._send_slow_step_sum: dict[str, float] = dict.fromkeys(SEND_STEPS, 0.0)
+        self._send_slow_longest: dict[str, int] = dict.fromkeys(SEND_STEPS, 0)
 
     def record_push(self, duration: float) -> None:
         """One call to Firebase to send a push, sent or refused: how long it took."""
@@ -44,6 +57,20 @@ class Metrics:
             self._push_seconds_max = max(self._push_seconds_max, duration)
             if duration >= SLOW_PUSH_SECONDS:
                 self._push_slow_count += 1
+
+    def record_send(self, steps: dict[str, float]) -> None:
+        """One send that was answered: how long each of its steps took (SendTimer). Only totals
+        are kept, and the step times of slow sends: no ids, and no timeline of sends."""
+        steps = {step: duration for step, duration in steps.items() if step in SEND_STEPS}
+        with self._lock:
+            self._send_count += 1
+            for step, duration in steps.items():
+                self._send_step_max[step] = max(self._send_step_max[step], duration)
+            if steps and sum(steps.values()) >= SLOW_SEND_SECONDS:
+                self._send_slow_count += 1
+                for step, duration in steps.items():
+                    self._send_slow_step_sum[step] += duration
+                self._send_slow_longest[max(steps, key=steps.get)] += 1
 
     def record(self, method: str, path: str, status: int, duration: float) -> None:
         key = f'{method} {path}'
@@ -98,10 +125,52 @@ class Metrics:
             lines.append("# TYPE push_duration_seconds_max gauge")
             lines.append(f"push_duration_seconds_max {self._push_seconds_max:.6f}")
 
+            lines.append("# HELP send_requests_total Sends answered (POST /v1/messages/send), timed by step")
+            lines.append("# TYPE send_requests_total counter")
+            lines.append(f"send_requests_total {self._send_count}")
+            lines.append(f"# HELP send_slow_total Sends that took {SLOW_SEND_SECONDS:g} s or more at the relay")
+            lines.append("# TYPE send_slow_total counter")
+            lines.append(f"send_slow_total {self._send_slow_count}")
+            lines.append("# HELP send_slow_step_seconds_total Time each step took in those slow sends")
+            lines.append("# TYPE send_slow_step_seconds_total counter")
+            for step in SEND_STEPS:
+                lines.append(f'send_slow_step_seconds_total{{step="{step}"}} {self._send_slow_step_sum[step]:.6f}')
+            lines.append("# HELP send_slow_longest_step_total Slow sends whose longest step this was")
+            lines.append("# TYPE send_slow_longest_step_total counter")
+            for step in SEND_STEPS:
+                lines.append(f'send_slow_longest_step_total{{step="{step}"}} {self._send_slow_longest[step]}')
+            lines.append("# HELP send_step_seconds_max The longest each step took in any send since the relay started")
+            lines.append("# TYPE send_step_seconds_max gauge")
+            for step in SEND_STEPS:
+                lines.append(f'send_step_seconds_max{{step="{step}"}} {self._send_step_max[step]:.6f}')
+
         return "\n".join(lines) + "\n"
 
 
 metrics = Metrics()
+
+
+class SendTimer:
+    """Times the steps of one send ([SEND_STEPS]) for [Metrics.record_send].
+
+    [started]: when the request reached the relay (MetricsMiddleware, time.monotonic); the time
+    from then to this timer is the "before" step. None: no such step (no middleware)."""
+
+    def __init__(self, started: float | None = None) -> None:
+        self._last = time.monotonic()
+        self.steps: dict[str, float] = {}
+        if started is not None and started <= self._last:
+            self.steps["before"] = self._last - started
+
+    def step(self, name: str) -> None:
+        """The step [name] ends now: it took the time since the step before it ended."""
+        now = time.monotonic()
+        self.steps[name] = self.steps.get(name, 0.0) + (now - self._last)
+        self._last = now
+
+    def done(self) -> None:
+        """The send is answered: its steps go into /metrics."""
+        metrics.record_send(self.steps)
 
 
 class MetricsMiddleware(BaseHTTPMiddleware):
@@ -110,6 +179,8 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         start = time.monotonic()
+        # For a handler that times its own steps from here (SendTimer).
+        request.state.metrics_started = start
         response = await call_next(request)
         duration = time.monotonic() - start
 
