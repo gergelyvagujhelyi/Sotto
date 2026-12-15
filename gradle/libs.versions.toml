@@ -125,7 +125,7 @@ mockk = { group = "io.mockk", name = "mockk", version.ref = "mockk" }
 # Dependabot leaves it alone (it can't see Ktor's OkHttp): move it with Ktor when that changes.
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version = "5.5.1" }
 # Room migration tests run the real migrations against SQLite on the JVM (DatabaseMigrationTest).
-xerial-sqlite-jdbc = { group = "org.xerial", name = "sqlite-jdbc", version = "3.41.2.2" }
+xerial-sqlite-jdbc = { group = "org.xerial", name = "sqlite-jdbc", version = "3.55.0.0" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
 turbine = { group = "app.cash.turbine", name = "turbine", version.ref = "turbine" }
 
