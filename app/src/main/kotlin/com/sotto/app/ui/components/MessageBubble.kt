@@ -726,8 +726,12 @@ private class TextPress(val position: Offset) {
     var used = false
 }
 
-/** How late after the double-tap time a bubble's single tap may still come for a press (a busy main thread). */
-private const val LINK_TAP_SLACK_MS = 1_000L
+/**
+ * How late after the double-tap time a bubble's single tap may still come for a tap (a busy main
+ * thread: a slow phone opening a chat can be seconds late). A click later than that comes from
+ * TalkBack or a keyboard, with no tap of its own.
+ */
+private const val LINK_TAP_SLACK_MS = 5_000L
 
 /** How many links of a message TalkBack offers to open (Android has room for 32 actions on one item). */
 private const val MAX_LINK_ACTIONS = 16
@@ -763,14 +767,16 @@ private fun Modifier.notePressesOnText(links: BubbleLinks): Modifier =
 /**
  * Forgets the tap noted on the text once the bubble gets another press, on the text or not: that
  * one is the tap's second (the bubble's double tap or hold uses both), or comes after the tap's
- * single tap already ran. Placed inside the bubble's combinedClickable: it sees each press in the
- * Main pass after the text and before the bubble.
+ * single tap already ran. Not one sooner than the double-tap minimum after the tap's lift: the
+ * bubble ignores such a press and still runs the tap's single tap. Placed inside the bubble's
+ * combinedClickable: it sees each press in the Main pass after the text and before the bubble.
  */
 private fun Modifier.notePresses(links: BubbleLinks): Modifier =
     pointerInput(links) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
             if (down.isConsumed) return@awaitEachGesture
+            if (links.tap != null && down.uptimeMillis - links.tapUp < viewConfiguration.doubleTapMinTimeMillis) return@awaitEachGesture
             links.tap = null
         }
     }
