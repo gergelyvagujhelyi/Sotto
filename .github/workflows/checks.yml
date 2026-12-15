@@ -34,8 +34,21 @@ jobs:
       - name: Placeholder google-services.json
         run: .github/scripts/placeholder_google_services.sh
 
-      - name: Unit tests and lint
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug
+      # The release build shrinks the app with R8 (release.yml builds it only at a release): a
+      # library update that wants new keep rules breaks it, and its tests and lint don't notice.
+      # Signed with a throwaway key; without the owner relay's host (a release secret).
+      - name: Throwaway signing key for the release build
+        run: |
+          keytool -genkeypair -keystore "$RUNNER_TEMP/ci.jks" -storepass ci-store -keypass ci-store \
+            -alias ci -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Sotto CI" -noprompt
+
+      - name: Unit tests, lint and the release build
+        run: >
+          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+          -Pandroid.injected.signing.store.file="$RUNNER_TEMP/ci.jks"
+          -Pandroid.injected.signing.store.password=ci-store
+          -Pandroid.injected.signing.key.alias=ci
+          -Pandroid.injected.signing.key.password=ci-store
 
       - name: Upload test and lint reports
         if: failure()

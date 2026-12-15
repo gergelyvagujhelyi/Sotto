@@ -105,6 +105,7 @@ updates:
         versions: [">=2.5.0"]
       - dependency-name: "org.jetbrains.kotlin.*"
         versions: [">=2.5.0"]
-    open-pull-requests-limit: 5
+    # Six groups, kept open until a release, and room for one lone update.
+    open-pull-requests-limit: 7
     commit-message:
       prefix: "App libraries"
