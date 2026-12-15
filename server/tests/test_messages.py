@@ -275,3 +275,82 @@ async def test_a_send_is_answered_before_the_push_to_a_phone_without_a_socket(cl
     assert [m["message_id"] for m in (await client.get("/v1/messages/pending", headers=_auth(bob))).json()] == [
         resp.json()["message_id"]
     ]
+
+
+def _send_metrics(m) -> dict[str, str]:
+    return dict(line.rsplit(" ", 1) for line in m.expose().splitlines() if line.startswith("send_"))
+
+
+def test_send_metrics_keep_slow_sends_steps_and_their_longest():
+    """Which step of a send stalls (#132): totals only, and the steps of slow sends."""
+    from app.services.metrics import Metrics, SLOW_SEND_SECONDS
+
+    m = Metrics()
+    m.record_send({"before": 0.01, "rate_limit": 0.02, "store": 0.03, "socket": 0.01})
+    m.record_send({"before": 0.01, "recipient_lock": SLOW_SEND_SECONDS + 0.2, "socket": 0.3})
+    m.record_send({"socket": SLOW_SEND_SECONDS + 1.0, "not_a_step": 9.0})
+    lines = _send_metrics(m)
+    assert lines["send_requests_total"] == "3"
+    assert lines["send_slow_total"] == "2"
+    assert lines['send_slow_longest_step_total{step="recipient_lock"}'] == "1"
+    assert lines['send_slow_longest_step_total{step="socket"}'] == "1"
+    assert lines['send_slow_longest_step_total{step="store"}'] == "0"
+    # The fast send's steps aren't in the slow sends' sums.
+    assert float(lines['send_slow_step_seconds_total{step="socket"}']) == pytest.approx(SLOW_SEND_SECONDS + 1.3)
+    assert float(lines['send_slow_step_seconds_total{step="store"}']) == 0
+    # The longest of each step is kept from any send.
+    assert float(lines['send_step_seconds_max{step="store"}']) == pytest.approx(0.03)
+    # A name that isn't a step is left out (no new label from a typo).
+    assert not any("not_a_step" in key for key in lines)
+
+
+@pytest.mark.asyncio
+async def test_a_send_slowed_by_its_socket_signal_says_so_in_metrics(client: AsyncClient, monkeypatch):
+    import asyncio
+
+    import app.routers.messages as messages
+    import app.services.metrics as metrics_module
+    from app.services.metrics import Metrics
+
+    fresh = Metrics()
+    monkeypatch.setattr(metrics_module, "metrics", fresh)
+    monkeypatch.setattr(metrics_module, "SLOW_SEND_SECONDS", 0.05)
+
+    async def stalled_socket(recipient_id: str, sender_id: str) -> bool:
+        await asyncio.sleep(0.2)
+        return True
+
+    monkeypatch.setattr(messages.ws_manager, "notify_new_message", stalled_socket)
+    alice = await _bootstrap_user(client, "alice_timed")
+    bob = await _bootstrap_user(client, "bob_timed")
+    resp = await client.post(
+        "/v1/messages/send",
+        json={"recipient_id": bob["user_id"], "encrypted_body": "x", "pqc_signature": FAKE_PQC_SIGNATURE, "nonce": "n"},
+        headers=_auth(alice),
+    )
+    assert resp.status_code == 200
+
+    lines = _send_metrics(fresh)
+    assert lines["send_requests_total"] == "1"
+    assert lines["send_slow_total"] == "1"
+    assert lines['send_slow_longest_step_total{step="socket"}'] == "1"
+    assert 0.2 <= float(lines['send_slow_step_seconds_total{step="socket"}']) < 1.0
+    # Every step was timed, the time before the send's own code too (from the middleware).
+    for step in ("before", "rate_limit", "recipient_lock", "checks", "store", "after"):
+        assert float(lines[f'send_step_seconds_max{{step="{step}"}}']) > 0, step
+
+
+@pytest.mark.asyncio
+async def test_a_resend_answered_from_what_is_stored_is_timed_too(client: AsyncClient, monkeypatch):
+    import app.services.metrics as metrics_module
+    from app.services.metrics import Metrics
+
+    fresh = Metrics()
+    monkeypatch.setattr(metrics_module, "metrics", fresh)
+    alice = await _bootstrap_user(client, "alice_retimed")
+    bob = await _bootstrap_user(client, "bob_retimed")
+    body = {"recipient_id": bob["user_id"], "encrypted_body": "x", "pqc_signature": FAKE_PQC_SIGNATURE,
+            "nonce": "n", "client_message_id": "local-1"}
+    for _ in range(2):
+        assert (await client.post("/v1/messages/send", json=body, headers=_auth(alice))).status_code == 200
+    assert _send_metrics(fresh)["send_requests_total"] == "2"
