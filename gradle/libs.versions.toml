@@ -122,6 +122,7 @@ guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 mockk = { group = "io.mockk", name = "mockk", version.ref = "mockk" }
 # The OkHttp that Ktor's engine brings (5.5.1): an HTTP/2 stand-in relay for KtorApiService's tests.
+# Dependabot leaves it alone (it can't see Ktor's OkHttp): move it with Ktor when that changes.
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version = "5.5.1" }
 # Room migration tests run the real migrations against SQLite on the JVM (DatabaseMigrationTest).
 xerial-sqlite-jdbc = { group = "org.xerial", name = "sqlite-jdbc", version = "3.41.2.2" }
