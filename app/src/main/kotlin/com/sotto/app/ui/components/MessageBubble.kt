@@ -747,6 +747,9 @@ private fun Modifier.notePressesOnText(links: BubbleLinks): Modifier =
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
             if (down.isConsumed) return@awaitEachGesture
+            // The bubble ignores a press this soon after a tap's lift and still runs that tap's single
+            // tap ([notePresses]): the tap stays the one to find a link under.
+            if (links.tap != null && down.uptimeMillis - links.tapUp < viewConfiguration.doubleTapMinTimeMillis) return@awaitEachGesture
             val press = TextPress(down.position)
             links.current = press
             while (true) {
