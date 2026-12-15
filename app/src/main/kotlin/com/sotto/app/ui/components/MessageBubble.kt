@@ -694,18 +694,28 @@ private class BubbleLinks {
     var current: TextPress? = null
 
     /**
-     * The last press on the text that ended as a tap the bubble may still act on: lifted (anywhere:
-     * the bubble counts a lift off the text, on itself, too), not scrolled, not held or double-tapped
+     * The last press on the text that ended as a tap the bubble may still act on: its lift (anywhere:
+     * the bubble counts a lift off the text, on itself, too) was taken by the bubble, which takes the
+     * lifts it acts on, so not one it cancelled (slid off it, scrolled); not held or double-tapped
      * ([used]); null once a press came after it ([notePresses]), which either is that tap's second
      * one or comes after its single tap already ran. When it was lifted (pointer uptime): [tapUp].
      */
     var tap: TextPress? = null
     var tapUp = -1L
 
+    /**
+     * A lift on the text that the bubble is acting on right now (between the text's Main pass and its
+     * Final pass): a bubble without a double tap runs its single tap at once, before the text can see
+     * that the bubble took the lift.
+     */
+    var lift: TextPress? = null
+    var liftUp = -1L
+
     /** The bubble held or double-tapped: the press going on was no single tap, nor the one before it. */
     fun used() {
         current?.used = true
         tap = null
+        lift = null
     }
 
     /**
@@ -714,9 +724,10 @@ private class BubbleLinks {
      * comes from TalkBack or a keyboard, which open no link (TalkBack has an action per link).
      */
     fun tappedLink(doubleTapTimeout: Long): FoundLink? {
-        val press = tap ?: return null
+        val (press, up) = tap?.let { it to tapUp } ?: lift?.let { it to liftUp } ?: return null
         tap = null
-        if (SystemClock.uptimeMillis() - tapUp > doubleTapTimeout + LINK_TAP_SLACK_MS) return null
+        lift = null
+        if (SystemClock.uptimeMillis() - up > doubleTapTimeout + LINK_TAP_SLACK_MS) return null
         return layout?.let { linkAt(it, found, press.position) }
     }
 }
@@ -739,26 +750,30 @@ private const val MAX_LINK_ACTIONS = 16
 /**
  * Notes each press on the text in [links], taking nothing: where it went down, and once it is
  * lifted as a tap, that it is one ([BubbleLinks.tap]). The lift is noted in the Main pass, before
- * the bubble (a parent) acts on it; a press the list scrolled or a swipe took (a change consumed,
- * seen in the Final pass) is none.
+ * the bubble (a parent) acts on it ([BubbleLinks.lift]), and kept in the Final pass if the bubble
+ * took it. A press the list scrolled or a swipe took (a move consumed) is none.
  */
 private fun Modifier.notePressesOnText(links: BubbleLinks): Modifier =
     pointerInput(links) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
             if (down.isConsumed) return@awaitEachGesture
-            // The bubble ignores a press this soon after a tap's lift and still runs that tap's single
-            // tap ([notePresses]): the tap stays the one to find a link under.
-            if (links.tap != null && down.uptimeMillis - links.tapUp < viewConfiguration.doubleTapMinTimeMillis) return@awaitEachGesture
             val press = TextPress(down.position)
             links.current = press
             while (true) {
                 val change = awaitPointerEvent(PointerEventPass.Main).changes.firstOrNull { it.id == down.id }
                     ?: return@awaitEachGesture
                 if (!change.pressed) {
-                    if (!press.used) {
-                        links.tap = press
-                        links.tapUp = change.uptimeMillis
+                    if (press.used) return@awaitEachGesture
+                    links.lift = press
+                    links.liftUp = change.uptimeMillis
+                    val taken = awaitPointerEvent(PointerEventPass.Final).changes.firstOrNull { it.id == down.id }?.isConsumed == true
+                    if (links.lift === press) {
+                        links.lift = null
+                        if (taken && !press.used) {
+                            links.tap = press
+                            links.tapUp = change.uptimeMillis
+                        }
                     }
                     return@awaitEachGesture
                 }
@@ -770,16 +785,16 @@ private fun Modifier.notePressesOnText(links: BubbleLinks): Modifier =
 /**
  * Forgets the tap noted on the text once the bubble gets another press, on the text or not: that
  * one is the tap's second (the bubble's double tap or hold uses both), or comes after the tap's
- * single tap already ran. Not one sooner than the double-tap minimum after the tap's lift: the
- * bubble ignores such a press and still runs the tap's single tap. Placed inside the bubble's
- * combinedClickable: it sees each press in the Main pass after the text and before the bubble.
+ * single tap already ran. (A second finger down within the double-tap minimum after the lift, which
+ * the bubble ignores, makes the tap's single tap do the bubble's own action instead of opening the
+ * link: guessing the bubble's own state there only made the two disagree.) Placed inside the
+ * bubble's combinedClickable: it sees each press in the Main pass after the text and before the bubble.
  */
 private fun Modifier.notePresses(links: BubbleLinks): Modifier =
     pointerInput(links) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
             if (down.isConsumed) return@awaitEachGesture
-            if (links.tap != null && down.uptimeMillis - links.tapUp < viewConfiguration.doubleTapMinTimeMillis) return@awaitEachGesture
             links.tap = null
         }
     }
