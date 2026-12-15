@@ -312,8 +312,16 @@ private fun BubbleSurface(
                         onClickLabel = null,
                         onLongClickLabel = if (onLongClick != null) stringResource(R.string.chat_react) else null,
                         onLongClick = onLongClick,
-                        onDoubleClick = onDoubleClick,
+                        onDoubleClick = onDoubleClick?.let { doubleClick ->
+                            {
+                                // A tap on the bubble soon after a tap and a press on a link (which
+                                // hearted already) is a third tap, not the second the bubble takes it for.
+                                if (!taps.takeLinkPairing(doubleTapTimeout)) doubleClick()
+                            }
+                        },
                         onClick = {
+                            // The bubble's wait is over: a press on a link from now on is a first tap.
+                            taps.firstTapUp = -1L
                             // Unless a press on a link was this tap's second one (see [linkGestures]).
                             if (!taps.takeLinkPairing(doubleTapTimeout)) onClick?.invoke()
                         },
@@ -389,19 +397,24 @@ private fun BubbleSurface(
  * tap, as the link takes the press.
  */
 private class BubbleTaps {
-    /** When the bubble's last tap was lifted (pointer uptime) while a second one may still come; -1: none. */
+    /**
+     * When the bubble's last tap was lifted (pointer uptime) while a second one may still come; -1:
+     * none, or the bubble's wait for one is over (its single-tap action ran).
+     */
     var firstTapUp = -1L
 
     /**
-     * When the tap was lifted whose second tap was a press on a link (pointer uptime); -1: none. That
-     * tap's single-tap action, which comes the double-tap time after its lift, is skipped.
+     * When the tap was lifted whose second tap was a press on a link (pointer uptime); -1: none.
+     * What the bubble does next for that tap is skipped: its single-tap action, which comes the
+     * double-tap time after its lift, or, should another tap on the bubble come within that time, the
+     * double tap the bubble takes the two for (the message is hearted already).
      */
     var pairedWithLink = -1L
 
     /**
-     * Whether the single-tap action coming now is that of a tap paired with a link, which is then
-     * forgotten. One coming later isn't: the bubble dropped that tap's wait (a cancelled press), so
-     * this is another tap, or TalkBack.
+     * Whether what the bubble does now (single-tap action or double tap) is that of a tap paired with
+     * a link, which is then forgotten. One coming later isn't: the bubble dropped that tap's wait (a
+     * cancelled press), so this is another tap, or TalkBack.
      */
     fun takeLinkPairing(doubleTapTimeout: Long): Boolean {
         val paired = pairedWithLink
@@ -423,13 +436,15 @@ private fun Modifier.watchBubbleTaps(taps: BubbleTaps): Modifier =
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
             if (down.isConsumed) return@awaitEachGesture
-            // Whatever it turns out to be, it ends the wait for a second tap of the tap before.
-            taps.pairedWithLink = -1L
             val first = taps.firstTapUp
             taps.firstTapUp = -1L
             if (first >= 0 && down.uptimeMillis - first <= viewConfiguration.doubleTapTimeoutMillis) {
-                return@awaitEachGesture // the bubble's own second tap
+                // The bubble's own second tap (or a third, after a press on a link: the pairing stays
+                // for the bubble's double tap to skip).
+                return@awaitEachGesture
             }
+            // A first tap: a pairing left from a tap before isn't this one's.
+            taps.pairedWithLink = -1L
             // A tap: lifted in place before a long press. Moved away, scrolled or held, it isn't.
             val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                 waitForUpOrCancellation(PointerEventPass.Main)
@@ -750,11 +765,12 @@ private fun Modifier.linkGestures(
                 if (!down.isConsumed) return@awaitEachGesture
                 // Soon after a tap on the bubble, this press is that tap's second one, as it would be
                 // anywhere else on the bubble. The link has its down, so the bubble doesn't see it.
+                // Once only: a second press on a link after that is a first tap on it.
                 val bubbleTap = bubbleTaps?.firstTapUp ?: -1L
-                if (doubleTap && bubbleTaps != null && bubbleTap >= 0 &&
+                if (doubleTap && bubbleTaps != null && bubbleTap >= 0 && bubbleTaps.pairedWithLink != bubbleTap &&
                     down.uptimeMillis - bubbleTap <= viewConfiguration.doubleTapTimeoutMillis
                 ) {
-                    bubbleTaps.firstTapUp = -1L
+                    // firstTapUp stays: a tap on the bubble within that time is the third (watchBubbleTaps).
                     bubbleTaps.pairedWithLink = bubbleTap
                     secondPress(down, hold, gestures)
                     return@awaitEachGesture
