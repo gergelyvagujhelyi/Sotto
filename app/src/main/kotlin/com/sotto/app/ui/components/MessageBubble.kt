@@ -314,6 +314,9 @@ private fun BubbleSurface(
                         onLongClick = onLongClick,
                         onDoubleClick = onDoubleClick?.let { doubleClick ->
                             {
+                                // The bubble's double tap ends its wait, whatever watchBubbleTaps made of
+                                // its taps (a busy main thread can make them disagree): no link press pairs.
+                                taps.firstTapUp = -1L
                                 // A tap on the bubble soon after a tap and a press on a link (which
                                 // hearted already) is a third tap, not the second the bubble takes it for.
                                 if (!taps.takeLinkPairing(doubleTapTimeout)) doubleClick()
