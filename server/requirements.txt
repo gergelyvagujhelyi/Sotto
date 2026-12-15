@@ -3,7 +3,7 @@
 # deploy. Taken from the production relay's `pip freeze` on 2026-12-13.
 
 # What the relay uses itself.
-fastapi==0.167.0
+fastapi==0.168.0
 uvicorn[standard]==0.56.0
 sqlalchemy[asyncio]==2.1.10
 alembic==1.20.1
