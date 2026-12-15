@@ -33,10 +33,28 @@ class ChatSummaryTest {
     @Test
     fun `a notification posted a moment ago puts off the summary's cancel, though Android may not list it yet`() {
         // Android takes the notifications under a summary with it: one being posted went too.
-        assertEquals(true, postedJustNow(mapOf(summary.id to 9_000L, 7 to 9_000L), summary.id, now = 10_000))
-        assertEquals(false, postedJustNow(mapOf(summary.id to 9_000L, 7 to 9_000L - JUST_POSTED_MS), summary.id, now = 10_000))
+        assertEquals(true, postedJustNow(mapOf(summary.id to 9_000L, 7 to 9_000L), summary.id, now = 10_000, emptyList(), wallNow = WALL))
+        assertEquals(false, postedJustNow(mapOf(summary.id to 9_000L, 7 to 9_000L - JUST_POSTED_MS), summary.id, now = 10_000, emptyList(), wallNow = WALL))
         // The summary itself never does.
-        assertEquals(false, postedJustNow(mapOf(summary.id to 10_000L), summary.id, now = 10_000))
+        assertEquals(false, postedJustNow(mapOf(summary.id to 10_000L), summary.id, now = 10_000, emptyList(), wallNow = WALL))
+    }
+
+    @Test
+    fun `one Android lists already doesn't put it off`() {
+        // A missed call posted a second ago and listed: before, it kept a summary over nothing for
+        // the rest of its moment. Posted at 9_000 elapsed = WALL - 1_000 by the wall clock.
+        val listed = listOf(summary, chat(7, postedAt = WALL - 1_000 + 3))
+        assertEquals(false, postedJustNow(mapOf(7 to 9_000L), summary.id, now = 10_000, listed, wallNow = WALL))
+        // Listed as posted before that post (an earlier one under its id): this one isn't listed yet.
+        val earlier = listOf(summary, chat(7, postedAt = WALL - 5_000))
+        assertEquals(true, postedJustNow(mapOf(7 to 9_000L), summary.id, now = 10_000, earlier, wallNow = WALL))
+        // Another one listed doesn't count for it.
+        assertEquals(true, postedJustNow(mapOf(7 to 9_000L), summary.id, now = 10_000, listOf(summary, chat(8, postedAt = WALL)), wallNow = WALL))
+    }
+
+    private companion object {
+        /** The wall clock (System.currentTimeMillis) at now = 10_000 elapsed. */
+        const val WALL = 1_765_000_000_000L
     }
 
     @Test
