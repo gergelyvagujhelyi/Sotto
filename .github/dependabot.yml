@@ -100,7 +100,10 @@ updates:
       # Kotlin 2.5: Hilt (2.61, the newest on 2026-12-14) reads Kotlin's output only up to 2.4,
       # so the build-tools pull request would fail every week. Remove this once a Hilt release
       # supports 2.5. Until then a library built for Kotlin 2.5 (a newer kotlinx-serialization,
-      # say) fails the build-tools pull request too: see above.
+      # say) fails the build-tools pull request too: see above. So does an Android Gradle Plugin
+      # that brings a Kotlin 2.5 Gradle plugin of its own: the plugin compiles Kotlin itself, and
+      # Gradle takes the newest Kotlin plugin it's given (AGP 9.5.3 brings 2.2.10, so the
+      # catalog's 2.4.21 wins). Hold that AGP version back here too until Hilt can follow.
       - dependency-name: "org.jetbrains.kotlin:*"
         versions: [">=2.5.0"]
       - dependency-name: "org.jetbrains.kotlin.*"
