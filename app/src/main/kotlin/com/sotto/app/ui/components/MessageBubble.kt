@@ -71,7 +71,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -315,13 +314,13 @@ private fun BubbleSurface(
                         // A hold or a double tap uses its press: none is left for a single tap's link.
                         onLongClick = onLongClick?.let { hold ->
                             {
-                                links.press = null
+                                links.used()
                                 hold()
                             }
                         },
                         onDoubleClick = onDoubleClick?.let { doubleTap ->
                             {
-                                links.press = null
+                                links.used()
                                 doubleTap()
                             }
                         },
@@ -573,7 +572,10 @@ private fun TextWithTrailingMeta(
     val found = remember(text, links) { if (links) findLinks(text) else emptyList() }
     val shown = if (bubbleLinks != null) rememberUnderlined(text, found) else rememberLinked(text, found, color, openLink)
     // TalkBack can't tap a link whose taps the bubble takes: each is an action on the text ("Open x.se").
-    val openLabels = found.map { stringResource(R.string.chat_open_link, text.substring(it.range)) }
+    // Android has room for 32 actions on one item, and Compose throws past that: a message that is a
+    // list of addresses offers its first few.
+    val actionLinks = found.take(MAX_LINK_ACTIONS)
+    val openLabels = actionLinks.map { stringResource(R.string.chat_open_link, text.substring(it.range)) }
     if (bubbleLinks != null) SideEffect { bubbleLinks.found = found }
     Layout(
         content = {
@@ -591,7 +593,7 @@ private fun TextWithTrailingMeta(
                     Modifier
                         .notePressesOnText(bubbleLinks)
                         .semantics {
-                            customActions = found.mapIndexed { i, link ->
+                            customActions = actionLinks.mapIndexed { i, link ->
                                 CustomAccessibilityAction(openLabels[i]) {
                                     openLink(link.url)
                                     true
@@ -688,45 +690,80 @@ private class BubbleLinks {
     /** The links in the text. */
     var found: List<FoundLink> = emptyList()
 
-    /** The bubble's last press, if it was on the text ([notePressesOnText], [notePresses]). */
-    var press: TextPress? = null
+    /** The press on the text going on now, or the last one ([notePressesOnText]). */
+    var current: TextPress? = null
 
     /**
-     * The link the bubble's single tap, coming now, landed on, if any; the press is forgotten. A press
-     * lifted longer ago than the double-tap time and a moment ([LINK_TAP_SLACK_MS]) isn't the tap:
-     * that comes from TalkBack or a keyboard, which open no link (TalkBack has an action per link).
+     * The last press on the text that ended as a tap the bubble may still act on: lifted (anywhere:
+     * the bubble counts a lift off the text, on itself, too), not scrolled, not held or double-tapped
+     * ([used]); null once a press came after it ([notePresses]), which either is that tap's second
+     * one or comes after its single tap already ran. When it was lifted (pointer uptime): [tapUp].
+     */
+    var tap: TextPress? = null
+    var tapUp = -1L
+
+    /** The bubble held or double-tapped: the press going on was no single tap, nor the one before it. */
+    fun used() {
+        current?.used = true
+        tap = null
+    }
+
+    /**
+     * The link the bubble's single tap, coming now, landed on, if any; the tap is forgotten. One lifted
+     * longer ago than the double-tap time and a moment ([LINK_TAP_SLACK_MS]) isn't this tap: that
+     * comes from TalkBack or a keyboard, which open no link (TalkBack has an action per link).
      */
     fun tappedLink(doubleTapTimeout: Long): FoundLink? {
-        val tap = press ?: return null
-        press = null
-        if (tap.up < 0 || SystemClock.uptimeMillis() - tap.up > doubleTapTimeout + LINK_TAP_SLACK_MS) return null
-        return layout?.let { linkAt(it, found, tap.position) }
+        val press = tap ?: return null
+        tap = null
+        if (SystemClock.uptimeMillis() - tapUp > doubleTapTimeout + LINK_TAP_SLACK_MS) return null
+        return layout?.let { linkAt(it, found, press.position) }
     }
 }
 
-/** A press on a bubble's text: when it went down and was lifted (pointer uptime; -1: not yet), and where (the text's coordinates). */
-private class TextPress(val down: Long, val position: Offset) {
-    var up = -1L
+/** A press on a bubble's text: where it went down (the text's coordinates), and whether the bubble held or double-tapped with it. */
+private class TextPress(val position: Offset) {
+    var used = false
 }
 
 /** How late after the double-tap time a bubble's single tap may still come for a press (a busy main thread). */
 private const val LINK_TAP_SLACK_MS = 1_000L
 
-/** Notes each press on the text in [links] (Main pass, taking nothing), for the bubble's tap. */
+/** How many links of a message TalkBack offers to open (Android has room for 32 actions on one item). */
+private const val MAX_LINK_ACTIONS = 16
+
+/**
+ * Notes each press on the text in [links], taking nothing: where it went down, and once it is
+ * lifted as a tap, that it is one ([BubbleLinks.tap]). The lift is noted in the Main pass, before
+ * the bubble (a parent) acts on it; a press the list scrolled or a swipe took (a change consumed,
+ * seen in the Final pass) is none.
+ */
 private fun Modifier.notePressesOnText(links: BubbleLinks): Modifier =
     pointerInput(links) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
             if (down.isConsumed) return@awaitEachGesture
-            val press = TextPress(down.uptimeMillis, down.position)
-            links.press = press
-            waitForUpOrCancellation(PointerEventPass.Main)?.let { press.up = it.uptimeMillis }
+            val press = TextPress(down.position)
+            links.current = press
+            while (true) {
+                val change = awaitPointerEvent(PointerEventPass.Main).changes.firstOrNull { it.id == down.id }
+                    ?: return@awaitEachGesture
+                if (!change.pressed) {
+                    if (!press.used) {
+                        links.tap = press
+                        links.tapUp = change.uptimeMillis
+                    }
+                    return@awaitEachGesture
+                }
+                if (awaitPointerEvent(PointerEventPass.Final).changes.any { it.isConsumed }) return@awaitEachGesture
+            }
         }
     }
 
 /**
- * Forgets the press noted on the text once the bubble gets one that isn't on it (its time, the
- * space around the text). Placed inside the bubble's combinedClickable: it sees each press in the
+ * Forgets the tap noted on the text once the bubble gets another press, on the text or not: that
+ * one is the tap's second (the bubble's double tap or hold uses both), or comes after the tap's
+ * single tap already ran. Placed inside the bubble's combinedClickable: it sees each press in the
  * Main pass after the text and before the bubble.
  */
 private fun Modifier.notePresses(links: BubbleLinks): Modifier =
@@ -734,7 +771,7 @@ private fun Modifier.notePresses(links: BubbleLinks): Modifier =
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
             if (down.isConsumed) return@awaitEachGesture
-            if (links.press?.down != down.uptimeMillis) links.press = null
+            links.tap = null
         }
     }
 
