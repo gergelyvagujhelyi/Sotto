@@ -1,6 +1,8 @@
 package com.sotto.app.ui.components
 
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalViewConfiguration
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -32,12 +34,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,9 +50,10 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -68,11 +71,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.runtime.State
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import com.sotto.app.R
 import com.sotto.app.domain.model.MessageState
@@ -290,6 +290,11 @@ private fun BubbleSurface(
         else -> colors.onSurfaceVariant
     }
     val maxWidth = min((LocalConfiguration.current.screenWidthDp * 0.78f).dp, 420.dp)
+    // A bubble that holds or double-taps takes the taps on its text's links too (BubbleLinks).
+    val takesLinkTaps = onLongClick != null || onDoubleClick != null
+    val links = remember { BubbleLinks() }
+    val openLink = rememberLinkOpener()
+    val doubleTapTimeout = LocalViewConfiguration.current.doubleTapTimeoutMillis
     val surface = when {
         failed -> Modifier.background(colors.errorContainer, shape)
         isOutgoing -> Modifier.background(sotto.bubbleOutgoing, shape)
@@ -303,13 +308,28 @@ private fun BubbleSurface(
             .clip(shape)
             .then(
                 when {
-                    onLongClick != null || onDoubleClick != null -> Modifier.combinedClickable(
+                    takesLinkTaps -> Modifier.combinedClickable(
                         onClickLabel = null,
                         onLongClickLabel = if (onLongClick != null) stringResource(R.string.chat_react) else null,
-                        onLongClick = onLongClick,
-                        onDoubleClick = onDoubleClick,
-                        onClick = onClick ?: {},
-                    )
+                        // A hold or a double tap uses its press: none is left for a single tap's link.
+                        onLongClick = onLongClick?.let { hold ->
+                            {
+                                links.used()
+                                hold()
+                            }
+                        },
+                        onDoubleClick = onDoubleClick?.let { doubleTap ->
+                            {
+                                links.used()
+                                doubleTap()
+                            }
+                        },
+                        onClick = {
+                            // A tap on a link in the text opens it; anywhere else it does the bubble's own.
+                            val link = links.tappedLink(doubleTapTimeout)
+                            if (link != null) openLink(link.url) else onClick?.invoke()
+                        },
+                    ).then(Modifier.notePresses(links))
                     onClick != null -> Modifier.clickable(onClick = onClick)
                     else -> Modifier
                 },
@@ -353,8 +373,8 @@ private fun BubbleSurface(
                 },
                 color = bubbleTextColor,
                 links = !unreadable,
-                onLongClick = onLongClick,
-                onDoubleClick = onDoubleClick,
+                bubbleLinks = if (takesLinkTaps) links else null,
+                openLink = openLink,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -536,32 +556,51 @@ private fun TextWithTrailingMeta(
     color: Color,
     /** Web links in the text are underlined and open on tap. */
     links: Boolean = false,
-    /** Holding the bubble; holding a link in the text does this too, not open the link. */
-    onLongClick: (() -> Unit)? = null,
-    /** Double-tapping the bubble; double-tapping a link in the text does this too, not open the link. */
-    onDoubleClick: (() -> Unit)? = null,
+    /**
+     * The bubble takes the taps on the links ([BubbleLinks]): holding and double-tapping work the same
+     * anywhere on it, and its tap opens the link it landed on. Null: each link takes its own taps and
+     * opens at once.
+     */
+    bubbleLinks: BubbleLinks? = null,
+    /** Opens a link's address ([rememberLinkOpener]). */
+    openLink: (String) -> Unit = {},
     meta: @Composable () -> Unit,
 ) {
     // Written during the text's own measure pass and read right after it in the
     // same pass, so this must not be snapshot state.
     val textLayout = remember { arrayOfNulls<TextLayoutResult>(1) }
-    val linked = rememberLinked(text, color, links)
-    // The latest of each, read when the gesture comes: the chat makes new actions each time it
-    // recomposes, which mustn't restart a press being watched.
-    val gestures = rememberUpdatedState(LinkGestures(onLongClick, onDoubleClick, linked, LocalUriHandler.current))
+    val found = remember(text, links) { if (links) findLinks(text) else emptyList() }
+    val shown = if (bubbleLinks != null) rememberUnderlined(text, found) else rememberLinked(text, found, color, openLink)
+    // TalkBack can't tap a link whose taps the bubble takes: each is an action on the text ("Open x.se").
+    // Android has room for 32 actions on one item, and Compose throws past that: a message that is a
+    // list of addresses offers its first few.
+    val actionLinks = found.take(MAX_LINK_ACTIONS)
+    val openLabels = actionLinks.map { stringResource(R.string.chat_open_link, text.substring(it.range)) }
+    if (bubbleLinks != null) SideEffect { bubbleLinks.found = found }
     Layout(
         content = {
             Text(
-                text = linked,
+                text = shown,
                 style = style,
                 color = color,
-                onTextLayout = { textLayout[0] = it },
-                modifier = Modifier.linkGestures(
-                    hold = onLongClick != null,
-                    doubleTap = onDoubleClick != null,
-                    gestures = gestures,
-                    layout = { textLayout[0] },
-                ),
+                onTextLayout = {
+                    textLayout[0] = it
+                    bubbleLinks?.layout = it
+                },
+                modifier = if (bubbleLinks == null || found.isEmpty()) {
+                    Modifier
+                } else {
+                    Modifier
+                        .notePressesOnText(bubbleLinks)
+                        .semantics {
+                            customActions = actionLinks.mapIndexed { i, link ->
+                                CustomAccessibilityAction(openLabels[i]) {
+                                    openLink(link.url)
+                                    true
+                                }
+                            }
+                        }
+                },
             )
             meta()
         },
@@ -639,147 +678,180 @@ private val StateIconSize = 15.dp
 
 
 /**
- * What a link in a bubble's text passes on to the bubble, the text that has the links, and what
- * opens a link that has no action of its own.
+ * A bubble's taps on the links in its text. A bubble that holds or double-taps takes every press on
+ * its text, a link's too (the links have no taps of their own then: [rememberUnderlined]), so
+ * holding and double-tapping work the same anywhere on it, and so does its tap's wait for a second
+ * one. Its single tap opens the link it landed on ([tappedLink]), or else does the bubble's own.
  */
-private class LinkGestures(
-    val onLongClick: (() -> Unit)?,
-    val onDoubleClick: (() -> Unit)?,
-    val text: AnnotatedString,
-    val uriHandler: UriHandler,
-)
+private class BubbleLinks {
+    /** The text's layout, from its last measure. */
+    var layout: TextLayoutResult? = null
+
+    /** The links in the text. */
+    var found: List<FoundLink> = emptyList()
+
+    /** The press on the text going on now, or the last one ([notePressesOnText]). */
+    var current: TextPress? = null
+
+    /**
+     * The last press on the text that ended as a tap the bubble may still act on: its lift (anywhere:
+     * the bubble counts a lift off the text, on itself, too) was taken by the bubble, which takes the
+     * lifts it acts on, so not one it cancelled (slid off it, scrolled); not held or double-tapped
+     * ([used]); null once a press came after it ([notePresses]), which either is that tap's second
+     * one or comes after its single tap already ran. When it was lifted (pointer uptime): [tapUp].
+     */
+    var tap: TextPress? = null
+    var tapUp = -1L
+
+    /**
+     * A lift on the text that the bubble is acting on right now (between the text's Main pass and its
+     * Final pass): a bubble without a double tap runs its single tap at once, before the text can see
+     * that the bubble took the lift.
+     */
+    var lift: TextPress? = null
+    var liftUp = -1L
+
+    /** The bubble held or double-tapped: the press going on was no single tap, nor the one before it. */
+    fun used() {
+        current?.used = true
+        tap = null
+        lift = null
+    }
+
+    /**
+     * The link the bubble's single tap, coming now, landed on, if any; the tap is forgotten. One lifted
+     * longer ago than the double-tap time and a moment ([LINK_TAP_SLACK_MS]) isn't this tap: that
+     * comes from TalkBack or a keyboard, which open no link (TalkBack has an action per link).
+     */
+    fun tappedLink(doubleTapTimeout: Long): FoundLink? {
+        val (press, up) = tap?.let { it to tapUp } ?: lift?.let { it to liftUp } ?: return null
+        tap = null
+        lift = null
+        if (SystemClock.uptimeMillis() - up > doubleTapTimeout + LINK_TAP_SLACK_MS) return null
+        return layout?.let { linkAt(it, found, press.position) }
+    }
+}
+
+/** A press on a bubble's text: where it went down (the text's coordinates), and whether the bubble held or double-tapped with it. */
+private class TextPress(val position: Offset) {
+    var used = false
+}
 
 /**
- * Holding a link, or double-tapping it, does what doing so to the bubble does ([LinkGestures]: react
- * and copy; heart) instead of opening it. A link takes the press for its own tap, so the bubble never
- * sees it: this watches presses the link took.
- *  - Held as long as a long press ([hold]): the hold action runs, and the rest of the press is taken,
- *    so the link doesn't open when the finger lifts.
- *  - Lifted ([doubleTap]): the lift is taken from the link, and a second tap on the text within the
- *    double-tap time hearts the message (a second press held does what holding does). With none, the
- *    link opens then: a tap on a link waits that long, as a tap on the bubble does. A second tap
- *    elsewhere on the bubble (its time, a quote) isn't seen here: the link opens, and the bubble
- *    takes that tap as a first one. Without [doubleTap], the link opens as the finger lifts.
- * A press on the text outside a link is left to the bubble. Scrolling (moving past the touch slop)
- * or a second finger ends the watch.
+ * How late after the double-tap time a bubble's single tap may still come for a tap (a busy main
+ * thread: a slow phone opening a chat can be seconds late). A click later than that comes from
+ * TalkBack or a keyboard, with no tap of its own.
  */
-private fun Modifier.linkGestures(
-    hold: Boolean,
-    doubleTap: Boolean,
-    gestures: State<LinkGestures>,
-    layout: () -> TextLayoutResult?,
-): Modifier =
-    if (!hold && !doubleTap) {
-        this
-    } else {
-        pointerInput(hold, doubleTap) {
-            awaitEachGesture {
-                // Main pass: the link (a child of the text) has had it; the bubble (a parent) not yet.
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
-                if (!down.isConsumed) return@awaitEachGesture
-                // The first press. Null: still down after a long press. Otherwise it ended: lifted
-                // ([lift]), or moved or got a second finger first (no lift).
-                var lift: PointerInputChange? = null
-                val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (event.changes.count { it.pressed } > 1) break
-                        if (!change.pressed) {
-                            lift = change
-                            break
-                        }
-                        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
-                    }
-                }
-                if (ended == null) {
-                    if (!hold) return@awaitEachGesture
-                    gestures.value.onLongClick?.invoke()
-                    takeRestOfPress()
-                    return@awaitEachGesture
-                }
-                val tap = lift ?: return@awaitEachGesture
-                if (!doubleTap) return@awaitEachGesture
-                // Initial pass: the link never sees the lift, so it doesn't open yet.
-                tap.consume()
-                val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                }
-                if (second == null) {
-                    // Only one tap: the link opens, as its own tap would have (its action; a web
-                    // link without one opens as Compose would open it).
-                    layout()?.let { linkAt(it, gestures.value.text, down.position) }?.let { link ->
-                        link.linkInteractionListener?.onClick(link) ?: (link as? LinkAnnotation.Url)?.let {
-                            try {
-                                gestures.value.uriHandler.openUri(it.url)
-                            } catch (_: IllegalArgumentException) {
-                                // Nothing on the phone opens it.
-                            }
+private const val LINK_TAP_SLACK_MS = 5_000L
+
+/** How many links of a message TalkBack offers to open (Android has room for 32 actions on one item). */
+private const val MAX_LINK_ACTIONS = 16
+
+/**
+ * Notes each press on the text in [links], taking nothing: where it went down, and once it is
+ * lifted as a tap, that it is one ([BubbleLinks.tap]). The lift is noted in the Main pass, before
+ * the bubble (a parent) acts on it ([BubbleLinks.lift]), and kept in the Final pass if the bubble
+ * took it. A press the list scrolled or a swipe took (a move consumed) is none.
+ */
+private fun Modifier.notePressesOnText(links: BubbleLinks): Modifier =
+    pointerInput(links) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+            if (down.isConsumed) return@awaitEachGesture
+            val press = TextPress(down.position)
+            links.current = press
+            while (true) {
+                val change = awaitPointerEvent(PointerEventPass.Main).changes.firstOrNull { it.id == down.id }
+                    ?: return@awaitEachGesture
+                if (!change.pressed) {
+                    if (press.used) return@awaitEachGesture
+                    links.lift = press
+                    links.liftUp = change.uptimeMillis
+                    val taken = awaitPointerEvent(PointerEventPass.Final).changes.firstOrNull { it.id == down.id }?.isConsumed == true
+                    if (links.lift === press) {
+                        links.lift = null
+                        if (taken && !press.used) {
+                            links.tap = press
+                            links.tapUp = change.uptimeMillis
                         }
                     }
                     return@awaitEachGesture
                 }
-                // The second press is ours, not the link's or the bubble's (its down is taken). Lifted
-                // in place, it hearts the message; held as long as a long press, it does what holding
-                // does; once it moves past the touch slop, it's a scroll, left to the list (its moves
-                // are never taken), and nothing opens.
-                second.consume()
-                val lifted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == second.id } ?: return@withTimeoutOrNull false
-                        if ((change.position - second.position).getDistance() > viewConfiguration.touchSlop) return@withTimeoutOrNull false
-                        if (!change.pressed) {
-                            change.consume()
-                            return@withTimeoutOrNull true
-                        }
-                    }
-                    @Suppress("UNREACHABLE_CODE")
-                    false
-                }
-                when (lifted) {
-                    true -> gestures.value.onDoubleClick?.invoke()
-                    false -> Unit
-                    null -> if (hold) {
-                        gestures.value.onLongClick?.invoke()
-                        takeRestOfPress()
-                    }
-                }
+                if (awaitPointerEvent(PointerEventPass.Final).changes.any { it.isConsumed }) return@awaitEachGesture
             }
         }
     }
 
-/** Takes every change until all fingers are up (Initial pass), so nothing under the text sees them. */
-private suspend fun AwaitPointerEventScope.takeRestOfPress() {
-    while (currentEvent.changes.any { it.pressed }) {
-        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+/**
+ * Forgets the tap noted on the text once the bubble gets another press, on the text or not: that
+ * one is the tap's second (the bubble's double tap or hold uses both), or comes after the tap's
+ * single tap already ran. One case is left as it falls: a second finger down within the double-tap
+ * minimum (40 ms) after the lift, which the bubble ignores but still takes the lift of. That press
+ * takes the tap's place, so the tap's single tap opens the link under the second finger, if any, or
+ * does the bubble's own action; lifted after that single tap, it stays the tap until the next press,
+ * for a keyboard or TalkBack click within the time [BubbleLinks.tappedLink] allows. Guessing the
+ * bubble's own state there only made the two disagree. Placed inside the bubble's combinedClickable:
+ * it sees each press in the Main pass after the text and before the bubble.
+ */
+private fun Modifier.notePresses(links: BubbleLinks): Modifier =
+    pointerInput(links) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+            if (down.isConsumed) return@awaitEachGesture
+            links.tap = null
+        }
     }
-}
 
-/** The link in [text] at [position] (the text's own coordinates), if any. */
-private fun linkAt(layout: TextLayoutResult, text: AnnotatedString, position: Offset): LinkAnnotation? {
+/** The link in [links] whose characters [position] (the text's own coordinates) is on, if any. */
+private fun linkAt(layout: TextLayoutResult, links: List<FoundLink>, position: Offset): FoundLink? {
     val offset = layout.getOffsetForPosition(position)
-    val links = text.getLinkAnnotations(0, text.length)
+    val length = layout.layoutInput.text.length
     // The character under the finger: the one after the caret position or the one before it.
     for (o in listOf(offset, offset - 1)) {
-        if (o !in text.indices || !layout.getBoundingBox(o).contains(position)) continue
-        links.firstOrNull { o >= it.start && o < it.end }?.let { return it.item }
+        if (o !in 0 until length || !layout.getBoundingBox(o).contains(position)) continue
+        links.firstOrNull { o in it.range }?.let { return it }
     }
-    return links.firstOrNull { offset >= it.start && offset <= it.end }?.item
+    return null
 }
 
-/**
- * [text] with its web links ([findLinks]) underlined and opening on tap. A link's
- * tap goes to the link, not to the bubble. With nothing to open it, a toast says so
- * instead of the app crashing.
- */
+/** Opens a link's address; with nothing to open it, a toast says so instead of the app crashing. */
 @Composable
-private fun rememberLinked(text: String, color: Color, enabled: Boolean): AnnotatedString {
+private fun rememberLinkOpener(): (String) -> Unit {
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
     val res = LocalResources.current
-    return remember(text, color, enabled, uriHandler) {
-        val found = if (enabled) findLinks(text) else emptyList()
+    return remember(uriHandler, context, res) {
+        { url ->
+            try {
+                uriHandler.openUri(url)
+            } catch (_: IllegalArgumentException) {
+                // No browser (or other app) for it.
+                Toast.makeText(context, res.getString(R.string.chat_no_app_for_link), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+}
+
+/** [text] with its links [found] underlined, and nothing else: the bubble takes their taps ([BubbleLinks]). */
+@Composable
+private fun rememberUnderlined(text: String, found: List<FoundLink>): AnnotatedString =
+    remember(text, found) {
+        if (found.isEmpty()) return@remember AnnotatedString(text)
+        buildAnnotatedString {
+            append(text)
+            for (link in found) {
+                addStyle(SpanStyle(textDecoration = TextDecoration.Underline), link.range.first, link.range.last + 1)
+            }
+        }
+    }
+
+/**
+ * [text] with its links [found] underlined and opening on tap ([openLink]), for a bubble that
+ * neither holds nor double-taps: a link's tap goes to the link, not to the bubble, at once.
+ */
+@Composable
+private fun rememberLinked(text: String, found: List<FoundLink>, color: Color, openLink: (String) -> Unit): AnnotatedString =
+    remember(text, found, color, openLink) {
         if (found.isEmpty()) return@remember AnnotatedString(text)
         val styles = TextLinkStyles(
             style = SpanStyle(textDecoration = TextDecoration.Underline),
@@ -788,19 +860,7 @@ private fun rememberLinked(text: String, color: Color, enabled: Boolean): Annota
         buildAnnotatedString {
             append(text)
             for (link in found) {
-                addLink(
-                    LinkAnnotation.Url(link.url, styles) {
-                        try {
-                            uriHandler.openUri(link.url)
-                        } catch (_: IllegalArgumentException) {
-                            // No browser (or other app) for it.
-                            Toast.makeText(context, res.getString(R.string.chat_no_app_for_link), Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    link.range.first,
-                    link.range.last + 1,
-                )
+                addLink(LinkAnnotation.Url(link.url, styles) { openLink(link.url) }, link.range.first, link.range.last + 1)
             }
         }
     }
-}

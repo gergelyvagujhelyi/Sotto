@@ -86,6 +86,7 @@
     <string name="connection_no_internet">Nincs internetkapcsolat</string>
     <string name="chat_unknown_payload">Ehhez az üzenethez újabb Sotto kell. Frissítsd a Sottót, hogy lásd.</string>
     <string name="chat_no_app_for_link">Egy alkalmazás sem tudja megnyitni ezt a linket</string>
+    <string name="chat_open_link">%1$s megnyitása</string>
     <string name="chat_you">Te</string>
     <string name="chat_them">Ő</string>
     <string name="chat_reply">Válasz</string>
