@@ -82,6 +82,9 @@ class ChatNotificationManager @Inject constructor(
 
     init {
         createNotificationChannels()
+        // A summary whose put-off look was lost with the process before (it died within that
+        // moment) stayed with nothing under it until the next post or cancel.
+        checkSummaryLater()
     }
 
     /** Makes the channels, or renames them into the current language (MainActivity, after a language switch). */
@@ -790,12 +793,13 @@ class ChatNotificationManager @Inject constructor(
         // With what was cancelled while it was put off: Android may still list that too.
         val allGone = deferredGone + gone
         deferredGone.clear()
-        if (postedJustNow(postedAt, GROUP_SUMMARY_ID, android.os.SystemClock.elapsedRealtime())) {
+        val shown = shown()
+        if (postedJustNow(postedAt, GROUP_SUMMARY_ID, android.os.SystemClock.elapsedRealtime(), shown.orEmpty(), System.currentTimeMillis())) {
             deferredGone += allGone
             checkSummaryLater()
             return
         }
-        val shown = shown() ?: return
+        shown ?: return
         if (summaryStandsAlone(shown, allGone, GROUP_SUMMARY_ID, GROUP_CHATS)) {
             NotificationManagerCompat.from(context).cancel(GROUP_SUMMARY_ID)
         }
@@ -903,13 +907,27 @@ internal data class KeptReaction(val at: Long, val target: String, val reactor: 
 }
 
 /**
- * Whether a notification other than the summary [summaryId] was posted a moment ago, going by
- * [postedAt] (when each was posted, by id; see [justPosted]), at [now]. Android lists one a
- * little after the call that posts it, and takes the notifications under a summary it is told
- * to cancel with it: a summary cancelled then took a message's notification just posted.
+ * Whether a notification other than the summary [summaryId] was posted a moment ago and Android
+ * doesn't list it yet, going by [postedAt] (when each was posted, by id; see [justPosted]), at
+ * [now], and by what Android lists as [shown] at [wallNow] (System.currentTimeMillis, as their
+ * [ShownNotification.postedAt]). Android lists one a little after the call that posts it, and
+ * takes the notifications under a summary it is told to cancel with it: a summary cancelled then
+ * took a message's notification just posted. One Android lists already is seen in [shown], and
+ * puts nothing off: any post of the last moment did, and the summary then stood alone that long.
  */
-internal fun postedJustNow(postedAt: Map<Int, Long>, summaryId: Int, now: Long): Boolean =
-    postedAt.any { (id, at) -> id != summaryId && justPosted(at, now) }
+internal fun postedJustNow(postedAt: Map<Int, Long>, summaryId: Int, now: Long, shown: List<ShownNotification>, wallNow: Long): Boolean =
+    postedAt.any { (id, at) -> id != summaryId && justPosted(at, now) && !listedSince(shown, id, wallNow - (now - at)) }
+
+/**
+ * Whether [shown] lists the notification [id] as posted at [postedWall] (System.currentTimeMillis)
+ * or later: that post, not one before it under the same id. Android notes the time as it takes the
+ * post, just after Sotto's call; [LISTED_SLACK_MS] allows for reading the two clocks a moment apart.
+ */
+private fun listedSince(shown: List<ShownNotification>, id: Int, postedWall: Long): Boolean =
+    shown.any { it.id == id && it.postedAt >= postedWall - LISTED_SLACK_MS }
+
+/** See [listedSince]. */
+private const val LISTED_SLACK_MS = 5L
 
 /**
  * Whether the summary [summaryId] of [group] has nothing left under it, going by what Android

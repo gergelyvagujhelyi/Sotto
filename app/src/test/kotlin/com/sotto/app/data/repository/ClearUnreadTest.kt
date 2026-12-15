@@ -153,6 +153,19 @@ class ClearUnreadTest {
     }
 
     @Test
+    fun `a cancellation within settling the notification doesn't stop the caller, which sends the name next`() = runTest {
+        requestWaits()
+        // A timeout within a step, not the caller's own cancellation.
+        coEvery { messageDao.unreadToNotify("conv-1") } throws kotlinx.coroutines.CancellationException("a nested timeout")
+
+        // Before, this threw, and Accept's caller stopped without sending the user's name.
+        repository.approveConversation("conv-1")
+
+        coVerify { conversationDao.approve("conv-1") }
+        coVerify { conversationDao.capUnreadToUnseen("conv-1") }
+    }
+
+    @Test
     fun `an Accept left while it waits for a message's turn is settled all the same`() = runTest {
         requestWaits()
         val stored = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -231,13 +244,20 @@ class ClearUnreadTest {
     @Test
     fun `an Accept that is stopped while its notification is settled stops there`() = runTest {
         requestWaits()
-        every { notifications.showsOrJustPosted("conv-1") } throws kotlinx.coroutines.CancellationException("the screen went")
+        // Settling waits on the database while the screen that tapped Accept goes.
+        val counted = kotlinx.coroutines.CompletableDeferred<Int>()
+        coEvery { messageDao.unreadToNotify("conv-1") } coAnswers { counted.await() }
+        val screen = kotlinx.coroutines.Job()
+        val accepting = launch(screen) { repository.approveConversation("conv-1") }
+        runCurrent()
+        screen.cancel()
+        counted.complete(0)
+        accepting.join()
 
-        val result = runCatching { repository.approveConversation("conv-1") }
-
-        // Accepted all the same, but the stopped caller isn't carried on as if nothing happened.
+        // Settled all the same, but the stopped caller isn't carried on as if nothing happened.
         coVerify { conversationDao.approve("conv-1") }
-        assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        verify { notifications.cancelNotification("conv-1", null) }
+        assertTrue(accepting.isCancelled)
     }
 
     @Test
