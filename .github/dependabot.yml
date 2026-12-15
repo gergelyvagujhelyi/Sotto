@@ -39,8 +39,10 @@ updates:
   # Dependabot can't raise the app's compileSdk or move what the ignores below hold back. So a
   # group's pull request fails its checks when one library in it needs a newer compileSdk
   # (SQLCipher 4.21 needed 36, Compose 1.13 needed 37.1) or a Kotlin newer than the one the build
-  # may take. Fix it on the pull request's branch: raise compileSdk in app/build.gradle.kts, or
-  # leave that one library out of the group until the Kotlin it needs can come.
+  # may take. Dependabot regroups from develop every week, so the fix goes on develop, not on its
+  # branch: raise compileSdk in app/build.gradle.kts in a small pull request of its own (then
+  # Dependabot rebases its pull request), or hold that library back with an ignore entry below
+  # (or "@dependabot ignore this minor version" on the pull request) until its Kotlin can come.
   - package-ecosystem: gradle
     directory: /
     schedule:
@@ -61,8 +63,7 @@ updates:
       # Kotlin, KSP, the Android Gradle Plugin and Gradle move together, with what is tied to
       # the Kotlin version: libraries built with a newer Kotlin can't be read by an older one
       # (seen with Ktor 3.5 on Kotlin 2.1), and Hilt's and Room's KSP processors read the
-      # compiler's output. OkHttp goes with Ktor, whose engine brings it (MockWebServer must
-      # match it). Apart, each would fail its checks.
+      # compiler's output. Apart, each would fail its checks.
       build-tools:
         patterns:
           - "org.jetbrains.kotlin:*"
@@ -73,7 +74,6 @@ updates:
           - "com.android.tools.build:*"
           - "gradle-wrapper"
           - "io.ktor:*"
-          - "com.squareup.okhttp3:*"
           - "com.google.dagger*"
           - "androidx.hilt:*"
           - "androidx.room:*"
@@ -93,6 +93,10 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "gradle-wrapper"
         update-types: ["version-update:semver-major"]
+      # OkHttp comes with Ktor's engine, which Dependabot can't see; the catalog names only
+      # MockWebServer, which must stay on that same OkHttp (KtorApiService's tests stand in for
+      # the relay with it). Moved by hand, with Ktor, when Ktor brings another OkHttp.
+      - dependency-name: "com.squareup.okhttp3:*"
       # Kotlin 2.5: Hilt (2.61, the newest on 2026-12-14) reads Kotlin's output only up to 2.4,
       # so the build-tools pull request would fail every week. Remove this once a Hilt release
       # supports 2.5. Until then a library built for Kotlin 2.5 (a newer kotlinx-serialization,
