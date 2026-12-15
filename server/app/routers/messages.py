@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,6 +33,7 @@ from app.models.schemas import (
     SendMessageRequest,
     SendMessageResponse,
 )
+from app.services.metrics import SendTimer
 from app.services.push import send_push_notification
 from app.services.rate_limiter import check_rate_limit
 from app.services.websocket_manager import ws_manager
@@ -51,6 +52,7 @@ _MAX_PENDING_RESPONSE_BYTES = 8 * 1024 * 1024
 @router.post("/send", response_model=SendMessageResponse)
 async def send_message(
     request: SendMessageRequest,
+    http_request: Request,
     x_user_id: str = Depends(verify_auth_token),
     db: AsyncSession = Depends(get_db),
 ) -> SendMessageResponse:
@@ -63,7 +65,12 @@ async def send_message(
     4. Falls back to FCM push if the recipient is offline.
 
     The server never inspects or logs the encrypted body.
+
+    Each step's time goes into /metrics (SendTimer), for a send that is answered.
     """
+    # Some sends took seconds at the relay with nothing in its log to say which step (#132).
+    timer = SendTimer(getattr(http_request.state, "metrics_started", None))
+
     # Prevent self-send
     if request.recipient_id == x_user_id:
         raise HTTPException(status_code=400, detail="Cannot send to self")
@@ -75,6 +82,7 @@ async def send_message(
     # queue) raise without committing, which rolled the increment back and left
     # floods of failing sends unthrottled.
     await db.commit()
+    timer.step("rate_limit")
 
     # Lock the recipient's Identity row to serialize concurrent inserts.
     # This prevents the TOCTOU race where two requests both pass the count
@@ -87,6 +95,7 @@ async def send_message(
         .with_for_update()
     )
     recipient = recipient_result.scalar_one_or_none()
+    timer.step("recipient_lock")
     if recipient is None:
         raise HTTPException(status_code=404, detail="Recipient not found")
 
@@ -99,6 +108,8 @@ async def send_message(
         ).hexdigest()[:32]
         existing = await _find_pending(db, message_id, x_user_id)
         if existing is not None:
+            timer.step("checks")
+            timer.done()
             return SendMessageResponse(message_id=message_id, timestamp=existing.timestamp_ms or 0)
     else:
         message_id = uuid.uuid4().hex
@@ -161,6 +172,8 @@ async def send_message(
                 detail="Too many undelivered messages to this recipient",
             )
 
+    timer.step("checks")
+
     now_utc = datetime.now(timezone.utc)
     timestamp_ms = int(now_utc.timestamp() * 1000)
     now = now_utc.replace(tzinfo=None)
@@ -186,13 +199,17 @@ async def send_message(
         existing = await _find_pending(db, message_id, x_user_id)
         if existing is None:
             raise HTTPException(status_code=409, detail="Duplicate message id")
+        timer.step("store")
+        timer.done()
         return SendMessageResponse(message_id=message_id, timestamp=existing.timestamp_ms or 0)
+    timer.step("store")
 
     # Real-time delivery attempt via WebSocket
     ws_delivered = await ws_manager.notify_new_message(
         recipient_id=request.recipient_id,
         sender_id=x_user_id,
     )
+    timer.step("socket")
 
     # FCM push if recipient is not connected via WebSocket, or later if the app
     # behind its socket doesn't fetch the message (paused in the background).
@@ -214,6 +231,8 @@ async def send_message(
                 recipient.fcm_token, recipient.fcm_fid,
             ))
 
+    timer.step("after")
+    timer.done()
     return SendMessageResponse(message_id=message_id, timestamp=timestamp_ms)
 
 

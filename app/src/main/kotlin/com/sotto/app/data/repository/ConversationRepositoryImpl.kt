@@ -93,11 +93,12 @@ class ConversationRepositoryImpl @Inject constructor(
             // too; every sweep lowers that, and this puts it right for one accepted before a sweep ran.
             conversationDao.capUnreadToUnseen(conversationId)
             // Whatever becomes of the notification, the request is accepted: no failure here is
-            // passed on to the caller, which has the user's name still to send.
+            // passed on to the caller, which has the user's name still to send. A cancellation
+            // too: nothing cancels this turn (NonCancellable), so one can only be a step's own
+            // (a timeout within it). Passed on, it stopped a caller that wasn't stopped, and the
+            // name wasn't sent. A caller that was stopped is stopped below.
             try {
                 settleRequestNotification(chat)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
             } catch (_: Exception) {
             }
         } }
