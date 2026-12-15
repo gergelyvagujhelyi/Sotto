@@ -33,8 +33,14 @@ updates:
 
   # The Android app's libraries (gradle/libs.versions.toml, the Gradle wrapper). An app update
   # reaches phones only with a release, so these wait for one. A few get pull requests of their
-  # own, as each needs its own test before a release; the rest come together. Groups are tried
+  # own, as each needs its own test before a release; the rest come in groups. Groups are tried
   # in this order: a library goes to the first that matches.
+  #
+  # Dependabot can't raise the app's compileSdk or move what the ignores below hold back. So a
+  # group's pull request fails its checks when one library in it needs a newer compileSdk
+  # (SQLCipher 4.21 needed 36, Compose 1.13 needed 37.1) or a Kotlin newer than the one the build
+  # may take. Fix it on the pull request's branch: raise compileSdk in app/build.gradle.kts, or
+  # leave that one library out of the group until the Kotlin it needs can come.
   - package-ecosystem: gradle
     directory: /
     schedule:
@@ -71,6 +77,11 @@ updates:
           - "com.google.dagger*"
           - "androidx.hilt:*"
           - "androidx.room:*"
+      # AndroidX and Compose: the libraries that most often want a newer compileSdk, in a pull
+      # request of their own so that the rest (Firebase, CameraX's ZXing, test libraries) isn't
+      # held up when they do.
+      androidx:
+        patterns: ["androidx.*"]
       app-libraries:
         patterns: ["*"]
     ignore:
@@ -84,7 +95,8 @@ updates:
         update-types: ["version-update:semver-major"]
       # Kotlin 2.5: Hilt (2.61, the newest on 2026-12-14) reads Kotlin's output only up to 2.4,
       # so the build-tools pull request would fail every week. Remove this once a Hilt release
-      # supports 2.5.
+      # supports 2.5. Until then a library built for Kotlin 2.5 (a newer kotlinx-serialization,
+      # say) fails the build-tools pull request too: see above.
       - dependency-name: "org.jetbrains.kotlin:*"
         versions: [">=2.5.0"]
       - dependency-name: "org.jetbrains.kotlin.*"
