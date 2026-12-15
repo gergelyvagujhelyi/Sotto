@@ -785,10 +785,13 @@ private fun Modifier.notePressesOnText(links: BubbleLinks): Modifier =
 /**
  * Forgets the tap noted on the text once the bubble gets another press, on the text or not: that
  * one is the tap's second (the bubble's double tap or hold uses both), or comes after the tap's
- * single tap already ran. (A second finger down within the double-tap minimum after the lift, which
- * the bubble ignores, makes the tap's single tap do the bubble's own action instead of opening the
- * link: guessing the bubble's own state there only made the two disagree.) Placed inside the
- * bubble's combinedClickable: it sees each press in the Main pass after the text and before the bubble.
+ * single tap already ran. One case is left as it falls: a second finger down within the double-tap
+ * minimum (40 ms) after the lift, which the bubble ignores but still takes the lift of. That press
+ * takes the tap's place, so the tap's single tap opens the link under the second finger, if any, or
+ * does the bubble's own action; lifted after that single tap, it stays the tap until the next press,
+ * for a keyboard or TalkBack click within the time [BubbleLinks.tappedLink] allows. Guessing the
+ * bubble's own state there only made the two disagree. Placed inside the bubble's combinedClickable:
+ * it sees each press in the Main pass after the text and before the bubble.
  */
 private fun Modifier.notePresses(links: BubbleLinks): Modifier =
     pointerInput(links) {
