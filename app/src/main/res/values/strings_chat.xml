@@ -90,6 +90,7 @@
     <string name="connection_no_internet">No internet connection</string>
     <string name="chat_unknown_payload">This message needs a newer Sotto. Update Sotto to see it.</string>
     <string name="chat_no_app_for_link">No app can open this link</string>
+    <string name="chat_open_link">Open %1$s</string>
     <string name="chat_you">You</string>
     <string name="chat_them">Them</string>
     <string name="chat_reply">Reply</string>
