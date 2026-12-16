@@ -76,6 +76,9 @@ class GroupChatViewModel @Inject constructor(
         get() = composer.text.toString()
         set(value) = composer.replaceText(value)
 
+    /** The pictures in the photo preview. */
+    val picked = PickedPictures(appContext, savedStateHandle, viewModelScope)
+
     private val replyingToId: StateFlow<String?> = savedStateHandle.getStateFlow(KEY_REPLY_TO, null)
     val replyingTo: StateFlow<Message?> =
         combine(messages, replyingToId) { list, id ->
@@ -216,15 +219,20 @@ class GroupChatViewModel @Inject constructor(
             _error.value = UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH)
             return
         }
-        val picked = uris.take(MediaPayload.MAX_ALBUM)
-        val album = if (picked.size > 1) MediaPayload.newAlbumId() else null
+        val photos = uris.take(MediaPayload.MAX_ALBUM)
+        val album = if (photos.size > 1) MediaPayload.newAlbumId() else null
+        // The composer's text goes as the caption (the preview started with it): taken now, so the
+        // next picture's preview doesn't start with it too, and put back if no photo took it along.
+        val taken = typed.isNotEmpty() && caption.contains(typed)
+        var captionSent = false
+        if (taken) draft = ""
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
         viewModelScope.launch(NonCancellable) {
             var held = emptyList<android.net.Uri>()
             try {
                 var index = 0
-                held = com.sotto.app.media.PhotoShrinker.holdPicked(appContext, picked)
+                held = com.sotto.app.media.PhotoShrinker.holdPicked(appContext, photos)
                 for (uri in held) {
                     val photo = com.sotto.app.media.PhotoShrinker.prepare(appContext, uri, hd)
                     if (photo == null) {
@@ -247,12 +255,13 @@ class GroupChatViewModel @Inject constructor(
                     // A failed photo that was stored stays as failed (and goes again), caption and
                     // all; one that wasn't leaves its place, and the caption, to the next.
                     if (sent || album == null || isStored(album, index)) index++
-                    if (first && sent && typed.isNotEmpty() && draft.trim() == typed && caption.contains(typed)) draft = ""
+                    if (first && sent) captionSent = true
                     // Left the group meanwhile, say: the rest wouldn't go either. Read from the
                     // repository: the screen's flow stops a few seconds after the user leaves it.
                     if (groups.observeGroup(groupId).first()?.status?.canSend != true) break
                 }
             } finally {
+                if (taken && !captionSent && draft.isBlank()) draft = typed
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }

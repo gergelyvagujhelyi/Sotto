@@ -1,0 +1,110 @@
+package com.sotto.app.ui.chat
+
+import android.content.Context
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
+import com.sotto.app.R
+import com.sotto.app.domain.model.MediaPayload
+import com.sotto.app.media.PhotoShrinker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * The pictures waiting in a chat's photo preview, at most [MediaPayload.MAX_ALBUM]. They belong to
+ * the chat, not its screen: one being copied isn't lost when the phone is turned. [scope] is the
+ * chat's; what still waits when it ends is deleted.
+ */
+class PickedPictures(
+    private val context: Context,
+    private val saved: SavedStateHandle,
+    private val scope: CoroutineScope,
+) {
+    var uris by mutableStateOf(
+        // A copy from before Android ended the app is gone: nothing is left of it to send.
+        saved.get<ArrayList<String>>(KEY).orEmpty().map(Uri::parse).filter(PhotoShrinker::isStillHere),
+    )
+        private set
+
+    /** They came through a text field, so the keyboard is open and the next words are the caption. */
+    var fromKeyboard by mutableStateOf(false)
+        private set
+
+    /** What has to live until its pictures are copied. */
+    private val borrowed = mutableSetOf<Any>()
+
+    init {
+        scope.coroutineContext.job.invokeOnCompletion { PhotoShrinker.releasePicked(uris) }
+    }
+
+    /** The photo picker's choice, in place of any before. */
+    fun choose(picked: List<Uri>) {
+        // A picker may name a photo twice; it goes once.
+        val distinct = picked.distinct()
+        if (distinct.isEmpty()) return
+        // Older phones' pickers don't enforce the limit: the first ones are kept, and the user hears it.
+        if (distinct.size > MediaPayload.MAX_ALBUM) sayLimit()
+        val before = uris
+        show(distinct.take(MediaPayload.MAX_ALBUM))
+        fromKeyboard = false
+        PhotoShrinker.releasePicked(before - uris.toSet())
+    }
+
+    /**
+     * Pictures from the keyboard, the clipboard or another app, beside those waiting already. They
+     * are lent only while [lender] is held, so they are copied at once.
+     */
+    fun receive(received: List<Uri>, lender: Any) {
+        borrowed += lender
+        scope.launch {
+            // Copied even if the chat closes meanwhile, to know what to delete then.
+            withContext(NonCancellable) {
+                val copies = PhotoShrinker.copyPicked(context, received.take(MediaPayload.MAX_ALBUM))
+                borrowed -= lender
+                val here = copies.filterNotNull()
+                if (!scope.coroutineContext.job.isActive) {
+                    PhotoShrinker.releasePicked(here)
+                    return@withContext
+                }
+                if (here.size < copies.size) say(context.getString(R.string.chat_error_photo_unreadable))
+                if (here.isEmpty()) return@withContext
+                if (uris.isEmpty()) fromKeyboard = true
+                val all = uris + here
+                show(all.take(MediaPayload.MAX_ALBUM))
+                PhotoShrinker.releasePicked(all.drop(MediaPayload.MAX_ALBUM))
+                if (received.size > MediaPayload.MAX_ALBUM || all.size > MediaPayload.MAX_ALBUM) sayLimit()
+            }
+        }
+    }
+
+    fun remove(uri: Uri) {
+        show(uris - uri)
+        PhotoShrinker.releasePicked(listOf(uri))
+    }
+
+    fun clear() = PhotoShrinker.releasePicked(take())
+
+    /** All of them, to send: whoever takes them deletes the copies. */
+    fun take(): List<Uri> = uris.also { show(emptyList()) }
+
+    private fun show(list: List<Uri>) {
+        uris = list
+        saved[KEY] = ArrayList(list.map { it.toString() })
+    }
+
+    private fun sayLimit() =
+        say(context.resources.getQuantityString(R.plurals.chat_photos_limit, MediaPayload.MAX_ALBUM, MediaPayload.MAX_ALBUM))
+
+    /** A toast: the preview covers the chat's own messages. */
+    private fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+
+    private companion object {
+        const val KEY = "picked_pictures"
+    }
+}

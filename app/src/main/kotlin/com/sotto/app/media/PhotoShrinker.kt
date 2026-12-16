@@ -55,6 +55,10 @@ object PhotoShrinker {
      * [releasePicked] deletes the copies, and [clearPicked] any left behind when the process ended.
      */
     suspend fun holdPicked(context: Context, uris: List<Uri>): List<Uri> =
+        uris.zip(copyPicked(context, uris)) { uri, copy -> copy ?: uri }
+
+    /** As [holdPicked], with null for a photo that can't be copied. */
+    suspend fun copyPicked(context: Context, uris: List<Uri>): List<Uri?> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val dir = pickedDir(context).apply { mkdirs() }
             uris.map { uri ->
@@ -71,7 +75,7 @@ object PhotoShrinker {
                         throw e
                     }
                     Uri.fromFile(file)
-                }.getOrDefault(uri)
+                }.getOrNull()
             }
         }
 

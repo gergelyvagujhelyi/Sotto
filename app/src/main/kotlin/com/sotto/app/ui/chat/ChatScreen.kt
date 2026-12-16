@@ -371,6 +371,7 @@ fun ChatScreen(
         messages = history.orEmpty(),
         historyLoaded = history != null,
         composer = viewModel.composer,
+        picked = viewModel.picked,
         needsSessionReset = conversation?.needsSessionReset == true,
         peerDeleted = conversation?.peerDeleted == true,
         isReEstablishing = isReEstablishing,
@@ -549,6 +550,8 @@ fun ChatContent(
     historyLoaded: Boolean = true,
     /** What is being typed. */
     composer: TextFieldState,
+    /** The pictures in the photo preview. */
+    picked: PickedPictures,
     needsSessionReset: Boolean,
     peerDeleted: Boolean,
     isReEstablishing: Boolean,
@@ -706,29 +709,14 @@ fun ChatContent(
             voicePlayer.stop()
         }
     }
-    // Picked photos (up to MAX_ALBUM) wait in a preview with their caption and the HD switch;
-    // the switch remembers its last setting.
-    var pickedPhotos by rememberSaveable(stateSaver = UriListSaver) { mutableStateOf(emptyList<android.net.Uri>()) }
+    // Picked photos wait in a preview with their caption and the HD switch; the switch remembers
+    // its last setting.
     var lastHd by rememberSaveable { mutableStateOf(false) }
-    val photosLimitToast = {
-        Toast.makeText(
-            context,
-            context.resources.getQuantityString(
-                R.plurals.chat_photos_limit,
-                com.sotto.app.domain.model.MediaPayload.MAX_ALBUM,
-                com.sotto.app.domain.model.MediaPayload.MAX_ALBUM,
-            ),
-            Toast.LENGTH_LONG,
-        ).show()
-    }
     val photoPicker = rememberLauncherForActivityResult(
         PickPhotosInOrder(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM),
-    ) { uris ->
-        // Older phones' pickers don't enforce the limit: the first ones are kept, and the user hears it.
-        if (uris.distinct().size > com.sotto.app.domain.model.MediaPayload.MAX_ALBUM) photosLimitToast()
-        // A picker may name a photo twice; it goes once.
-        if (uris.isNotEmpty()) pickedPhotos = uris.distinct().take(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM)
-    }
+    ) { uris -> picked.choose(uris) }
+    val composerFocus = remember { FocusRequester() }
+    val onImages = { uris: List<android.net.Uri>, lender: Any -> if (checkMediaAllowed()) picked.receive(uris, lender) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onSendFile(uri)
     }
@@ -1039,7 +1027,6 @@ fun ChatContent(
                     group?.notice?.invoke()
 
                     // Asking to reply opens the keyboard, as it would to write anything.
-                    val composerFocus = remember { FocusRequester() }
                     val keyboard = LocalSoftwareKeyboardController.current
                     LaunchedEffect(replyingTo?.id) {
                         if (replyingTo != null) {
@@ -1060,18 +1047,7 @@ fun ChatContent(
                     Composer(
                         modifier = Modifier.focusRequester(composerFocus),
                         state = composer,
-                        onImages = { uris ->
-                            if (checkMediaAllowed()) {
-                                val most = com.sotto.app.domain.model.MediaPayload.MAX_ALBUM
-                                // Copied at once: the keyboard or the other app lends them only for a moment.
-                                val copies = com.sotto.app.media.PhotoShrinker.holdPicked(context, uris.take(most))
-                                // Beside any that came just before (two stickers tapped quickly).
-                                val all = pickedPhotos + copies
-                                pickedPhotos = all.take(most)
-                                com.sotto.app.media.PhotoShrinker.releasePicked(all.drop(most))
-                                if (uris.size > most || all.size > most) photosLimitToast()
-                            }
-                        },
+                        onImages = onImages,
                         onSend = onSend,
                         enabled = !needsSessionReset && !isBlocked && group?.canSend != false,
                         canSend = hasText && !needsSessionReset && !isBlocked && group?.canSend != false,
@@ -1115,24 +1091,24 @@ fun ChatContent(
             }
         }
         // Over everything, the chat's top bar included.
-        if (pickedPhotos.isNotEmpty()) {
+        if (picked.uris.isNotEmpty()) {
+            // Back to the message field, if that's where the pictures came from.
+            val backToComposer = { if (picked.fromKeyboard) runCatching { composerFocus.requestFocus() } }
             PhotoSendScreen(
-                uris = pickedPhotos,
+                uris = picked.uris,
                 initialCaption = composer.text.toString().trim(),
                 initialHd = lastHd,
-                onRemove = { uri ->
-                    pickedPhotos = pickedPhotos - uri
-                    com.sotto.app.media.PhotoShrinker.releasePicked(listOf(uri))
-                },
+                focusCaption = picked.fromKeyboard,
+                onImages = onImages,
+                onRemove = picked::remove,
                 onSend = { caption, hd ->
-                    val uris = pickedPhotos
-                    pickedPhotos = emptyList()
+                    backToComposer()
                     lastHd = hd
-                    onSendPhotos(uris, hd, caption)
+                    onSendPhotos(picked.take(), hd, caption)
                 },
                 onDismiss = {
-                    com.sotto.app.media.PhotoShrinker.releasePicked(pickedPhotos)
-                    pickedPhotos = emptyList()
+                    backToComposer()
+                    picked.clear()
                 },
             )
         }
@@ -1553,13 +1529,6 @@ private fun behindmost(photos: List<Message>, group: GroupChatUi?): Message = ph
     }.thenByDescending { group?.progress?.get(it.id)?.delivered ?: 0 },
 )
 
-/** Saves the picked photos over a rotation or a restart (as their addresses). */
-private val UriListSaver = androidx.compose.runtime.saveable.listSaver<List<android.net.Uri>, String>(
-    save = { list -> list.map { it.toString() } },
-    // A copy of a pasted picture goes when the app ends: nothing is left of it to send.
-    restore = { list -> list.map(android.net.Uri::parse).filter(com.sotto.app.media.PhotoShrinker::isStillHere) },
-)
-
 @Composable
 private fun ChatRowItem(
     row: ChatRow,
@@ -1928,7 +1897,7 @@ private fun Composer(
     modifier: Modifier = Modifier,
     state: TextFieldState,
     /** Pictures from the keyboard (GIFs, stickers), the clipboard, or dropped on the field. */
-    onImages: suspend (List<android.net.Uri>) -> Unit,
+    onImages: (List<android.net.Uri>, lender: Any) -> Unit,
     onSend: () -> Unit,
     enabled: Boolean,
     canSend: Boolean,

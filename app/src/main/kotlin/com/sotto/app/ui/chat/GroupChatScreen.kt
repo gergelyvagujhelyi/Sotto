@@ -136,6 +136,7 @@ fun GroupChatScreen(
         messages = messages.orEmpty(),
         historyLoaded = messages != null,
         composer = viewModel.composer,
+        picked = viewModel.picked,
         needsSessionReset = false,
         peerDeleted = false,
         isReEstablishing = false,

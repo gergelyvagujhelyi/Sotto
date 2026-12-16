@@ -58,6 +58,9 @@ class ChatViewModel @Inject constructor(
         get() = composer.text.toString()
         set(value) = composer.replaceText(value)
 
+    /** The pictures in the photo preview. */
+    val picked = PickedPictures(appContext, savedStateHandle, viewModelScope)
+
     /**
      * The message the composer replies to, by id (saved like the draft); null when none.
      * It goes away by itself if that message does (deleted, or disappeared).
@@ -408,8 +411,13 @@ class ChatViewModel @Inject constructor(
             _sendError.value = UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH)
             return
         }
-        val picked = uris.take(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM)
-        val album = if (picked.size > 1) com.sotto.app.domain.model.MediaPayload.newAlbumId() else null
+        val photos = uris.take(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM)
+        val album = if (photos.size > 1) com.sotto.app.domain.model.MediaPayload.newAlbumId() else null
+        // The composer's text goes as the caption (the preview started with it): taken now, so the
+        // next picture's preview doesn't start with it too, and put back if no photo took it along.
+        val taken = typed.isNotEmpty() && caption.contains(typed)
+        var captionSent = false
+        if (taken) draft = ""
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
         viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
@@ -421,7 +429,7 @@ class ChatViewModel @Inject constructor(
                 var index = 0
                 // Said once all are handed over: each send clears the last error.
                 var problem: UiText? = null
-                held = com.sotto.app.media.PhotoShrinker.holdPicked(appContext, picked)
+                held = com.sotto.app.media.PhotoShrinker.holdPicked(appContext, photos)
                 for (uri in held) {
                     // One at a time: a photo is read, shrunk and handed over before the next is read.
                     val photo = com.sotto.app.media.PhotoShrinker.prepare(appContext, uri, hd)
@@ -451,11 +459,11 @@ class ChatViewModel @Inject constructor(
                         if (whyNotSendable() != null) break
                         continue
                     }
-                    // The composer's text went with it as the caption (the preview started with it).
-                    if (first && typed.isNotEmpty() && draft.trim() == typed && caption.contains(typed)) draft = ""
+                    if (first) captionSent = true
                 }
                 if (problem != null && _sendError.value == null) _sendError.value = problem
             } finally {
+                if (taken && !captionSent && draft.isBlank()) draft = typed
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }

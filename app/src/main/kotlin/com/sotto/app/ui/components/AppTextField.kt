@@ -1,17 +1,9 @@
 package com.sotto.app.ui.components
 
-import android.content.ContentResolver
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.content.MediaType
-import androidx.compose.foundation.content.ReceiveContentListener
-import androidx.compose.foundation.content.TransferableContent
-import androidx.compose.foundation.content.consume
-import androidx.compose.foundation.content.contentReceiver
-import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
@@ -33,14 +25,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
@@ -49,7 +38,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sotto.app.ui.theme.SottoTheme
-import kotlinx.coroutines.launch
 
 /**
  * The app's text field: a filled capsule whose outline takes the accent colour while
@@ -100,17 +88,12 @@ fun AppTextField(
     }
 }
 
-/**
- * The same field for writing a message: it takes pictures too. [onImages] gets those the keyboard
- * sends (GIFs, stickers), pasted ones, and ones dropped on it from another app. They can be read
- * only until it returns. Text goes into the field as ever.
- */
-@OptIn(ExperimentalFoundationApi::class)
+/** The same field for writing a message: it takes pictures too ([receiveImages]). */
 @Composable
 fun AppTextField(
     state: TextFieldState,
     placeholder: String,
-    onImages: suspend (List<Uri>) -> Unit,
+    onImages: (List<Uri>, lender: Any) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     maxLines: Int = Int.MAX_VALUE,
@@ -118,43 +101,13 @@ fun AppTextField(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val resolver = LocalContext.current.contentResolver
-    val scope = rememberCoroutineScope()
-    val latestOnImages by rememberUpdatedState(onImages)
-    // Held while its pictures are read: the keyboard's permission to read them ends once nothing
-    // holds what it sent.
-    val reading = remember { mutableSetOf<TransferableContent>() }
-    val receiver = remember(resolver, scope) {
-        ReceiveContentListener { content ->
-            val images = mutableListOf<Uri>()
-            val rest = content.consume { item ->
-                // Only what another app offers to share, never a path.
-                val uri = item.uri?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT } ?: return@consume false
-                val type = runCatching { resolver.getType(uri) }.getOrNull()
-                val image = type?.startsWith("image/") ?: content.hasMediaType(MediaType.Image)
-                if (image) images += uri
-                image
-            }
-            if (images.isNotEmpty()) {
-                reading += content
-                scope.launch {
-                    try {
-                        latestOnImages(images)
-                    } finally {
-                        reading -= content
-                    }
-                }
-            }
-            rest
-        }
-    }
     FieldFrame(modifier, focused = focused && enabled, error = false, shape = FieldShape) {
         BasicTextField(
             state = state,
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = FieldMinHeight)
-                .then(if (enabled) Modifier.contentReceiver(receiver) else Modifier),
+                .then(if (enabled) Modifier.receiveImages(onImages) else Modifier),
             enabled = enabled,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),

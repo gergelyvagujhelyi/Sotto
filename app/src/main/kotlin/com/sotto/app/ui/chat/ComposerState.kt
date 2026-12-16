@@ -18,7 +18,7 @@ internal fun SavedStateHandle.composerState(key: String): TextFieldState =
  * The text and the cursor. Compose's own saver also keeps what was typed and deleted, for undo: a
  * few long pastes of it can be more than Android lets an app save, and the app would crash.
  */
-private val DraftSaver = listSaver<TextFieldState, Any>(
+internal val DraftSaver = listSaver<TextFieldState, Any>(
     save = { listOf(it.text.toString(), it.selection.start, it.selection.end) },
     restore = { (text, start, end) -> TextFieldState(text as String, TextRange(start as Int, end as Int)) },
 )

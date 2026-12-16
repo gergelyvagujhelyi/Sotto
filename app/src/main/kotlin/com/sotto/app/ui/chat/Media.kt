@@ -89,6 +89,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -114,6 +115,7 @@ import com.sotto.app.domain.model.MediaKind
 import com.sotto.app.domain.model.Message
 import com.sotto.app.media.VoicePlayer
 import com.sotto.app.ui.components.LocalBubbleGestures
+import com.sotto.app.ui.components.receiveImages
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -1068,13 +1070,21 @@ fun PhotoSendScreen(
     uris: List<android.net.Uri>,
     initialCaption: String,
     initialHd: Boolean,
+    /** The keyboard is open already: what is typed next is the caption. */
+    focusCaption: Boolean,
+    /** More pictures, sent by the keyboard or pasted into the caption. */
+    onImages: (List<android.net.Uri>, lender: Any) -> Unit,
     onRemove: (android.net.Uri) -> Unit,
     onSend: (caption: String, hd: Boolean) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var caption by remember { mutableStateOf(initialCaption) }
+    val caption = androidx.compose.runtime.saveable.rememberSaveable(saver = DraftSaver) {
+        androidx.compose.foundation.text.input.TextFieldState(initialCaption)
+    }
+    val captionFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { if (focusCaption) runCatching { captionFocus.requestFocus() } }
     var hd by remember { mutableStateOf(initialHd) }
     var shownUri by remember { mutableStateOf(uris.first()) }
     // The shown one was taken out: the one now in its place (or the last).
@@ -1184,16 +1194,15 @@ fun PhotoSendScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             androidx.compose.material3.TextField(
-                value = caption,
-                onValueChange = { caption = it },
+                state = caption,
                 placeholder = { Text(stringResource(R.string.chat_photo_caption_hint)) },
-                maxLines = 4,
+                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
                 shape = RoundedCornerShape(24.dp),
                 colors = androidx.compose.material3.TextFieldDefaults.colors(
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
                 ),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).focusRequester(captionFocus).receiveImages(onImages),
             )
             Spacer(Modifier.width(10.dp))
             val sendLabel = pluralStringResource(R.plurals.chat_photos_send, uris.size, uris.size)
@@ -1202,7 +1211,7 @@ fun PhotoSendScreen(
                     .size(52.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primary)
-                    .clickable(role = Role.Button, onClickLabel = sendLabel) { onSend(caption.trim(), hd) },
+                    .clickable(role = Role.Button, onClickLabel = sendLabel) { onSend(caption.text.toString().trim(), hd) },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Rounded.ArrowUpward, contentDescription = sendLabel, tint = MaterialTheme.colorScheme.onPrimary)
