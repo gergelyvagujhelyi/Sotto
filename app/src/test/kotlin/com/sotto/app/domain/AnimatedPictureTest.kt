@@ -81,11 +81,39 @@ class AnimatedPictureTest {
     }
 
     @Test
-    fun `a picture cut off anywhere is refused, never a crash`() {
+    fun `a picture cut off is taken up to there, if two frames are left`() {
         for (name in listOf("moving.gif", "moving.webp")) {
             val clean = AnimatedPicture.read(file(name))!!.bytes
-            for (length in clean.indices) assertNull("$name cut at $length", AnimatedPicture.read(clean.copyOf(length)))
+            assertNull(AnimatedPicture.read(clean.copyOf(40)))
+            for (length in clean.indices) {
+                val cut = clean.copyOf(length)
+                assertFalse("$name cut at $length", AnimatedPicture.isPlayable(cut))
+                AnimatedPicture.read(cut)?.let { assertTrue("$name cut at $length", AnimatedPicture.isPlayable(it.bytes)) }
+            }
         }
+        // Only the byte that ends a GIF is missing, as some encoders leave it out.
+        val gif = AnimatedPicture.read(file("moving.gif"))!!.bytes
+        assertArrayEquals(gif, AnimatedPicture.read(gif.copyOf(gif.size - 1))!!.bytes)
+    }
+
+    @Test
+    fun `what is hidden inside its blocks goes too`() {
+        fun le32(n: Int) = ByteArray(4) { (n ushr (8 * it)).toByte() }
+        fun ByteArray.insert(at: Int, more: ByteArray) = copyOf(at) + more + copyOfRange(at, size)
+
+        val webp = AnimatedPicture.read(file("moving.webp"))!!.bytes
+        val hidden = "JUNK".toByteArray() + le32(6) + "SECRET".toByteArray()
+        val frame = webp.text().indexOf("ANMF")
+        val size = (0..3).sumOf { (webp[frame + 4 + it].toInt() and 0xff) shl (8 * it) }
+        val dirtyWebp = webp.insert(frame + 8 + size, hidden)
+        le32(size + hidden.size).copyInto(dirtyWebp, frame + 4)
+        le32(dirtyWebp.size - 8).copyInto(dirtyWebp, 4)
+        assertArrayEquals(webp, AnimatedPicture.read(dirtyWebp)!!.bytes)
+
+        val gif = AnimatedPicture.read(file("moving.gif"))!!.bytes
+        // After the loop count, before the 0 that ends its extension.
+        val loop = gif.text().indexOf("NETSCAPE2.0") + 11 + 4
+        assertArrayEquals(gif, AnimatedPicture.read(gif.insert(loop, byteArrayOf(6) + "SECRET".toByteArray()))!!.bytes)
     }
 
     @Test
@@ -96,7 +124,11 @@ class AnimatedPictureTest {
             repeat(5_000) {
                 val damaged = original.copyOf()
                 repeat(3) { damaged[random.nextInt(damaged.size)] = random.nextInt().toByte() }
-                AnimatedPicture.read(damaged)?.let { assertTrue(it.width.toLong() * it.height <= AnimatedPicture.MAX_PIXELS) }
+                AnimatedPicture.isPlayable(damaged)
+                AnimatedPicture.read(damaged)?.let {
+                    assertTrue(it.width.toLong() * it.height <= AnimatedPicture.MAX_PIXELS)
+                    assertTrue(AnimatedPicture.isPlayable(it.bytes))
+                }
             }
         }
     }
@@ -108,6 +140,7 @@ class AnimatedPictureTest {
         val webp = file("moving.webp").with(24 to 0xff, 25 to 0xff, 27 to 0xff, 28 to 0xff)
         for (picture in listOf(gif, webp)) {
             assertNull(AnimatedPicture.read(picture))
+            assertFalse(AnimatedPicture.isPlayable(picture))
             // Still known for a moving one, so its sender hears why it goes as a still.
             assertNotNull(AnimatedPicture.read(picture, maxPixels = Long.MAX_VALUE))
         }

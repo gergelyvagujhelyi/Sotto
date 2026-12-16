@@ -1,7 +1,5 @@
 package com.sotto.app.media
 
-import java.io.ByteArrayOutputStream
-
 /**
  * A moving picture, an animated GIF or WebP, as it is sent: its own [bytes] rather than a JPEG of
  * its first frame, but without what else such a file can carry (comments, EXIF, XMP), so it gives
@@ -29,16 +27,61 @@ class AnimatedPicture private constructor(
 
         /**
          * The moving picture in [file]. Null when it isn't one (another format, or a single
-         * frame), is damaged or cut off, or is larger than [maxPixels].
+         * frame), or is larger than [maxPixels]. A file that is cut off or damaged part of the
+         * way through is taken up to there, as browsers do, if at least two frames came before.
          */
-        fun read(file: ByteArray, maxPixels: Long = MAX_PIXELS): AnimatedPicture? = try {
+        fun read(file: ByteArray, maxPixels: Long = MAX_PIXELS): AnimatedPicture? {
+            val out = Output(file.size)
+            val info = parse(file, maxPixels, out) ?: return null
+            return AnimatedPicture(out.bytes(), info.mime, info.width, info.height, info.durationMs.coerceAtLeast(1))
+        }
+
+        /**
+         * Whether [file], from another phone, can be given to Android to play: a moving picture,
+         * whole from its first byte to its last, as [read] makes them, and not too large.
+         */
+        fun isPlayable(file: ByteArray): Boolean = parse(file, MAX_PIXELS, null) != null
+
+        private class Info(val mime: String, val width: Int, val height: Int, val durationMs: Long)
+
+        /** Collects the cleaned file, mostly no longer than [size]; one exactly that long isn't copied again. */
+        private class Output(size: Int) {
+            private var array = ByteArray(size)
+            var length = 0
+                private set
+
+            fun write(from: ByteArray, start: Int, end: Int) {
+                room(end - start)
+                from.copyInto(array, length, start, end)
+                length += end - start
+            }
+
+            fun write(vararg values: Int) {
+                room(values.size)
+                values.forEach { array[length++] = it.toByte() }
+            }
+
+            /** Puts [value] at [at], lowest byte first, in the four bytes written there before. */
+            fun patch32(at: Int, value: Int) {
+                for (i in 0..3) array[at + i] = (value ushr (8 * i)).toByte()
+            }
+
+            fun bytes(): ByteArray = if (length == array.size) array else array.copyOf(length)
+
+            private fun room(more: Int) {
+                if (length + more > array.size) array = array.copyOf(length + more + 1024)
+            }
+        }
+
+        /** With [out] null nothing is written, and the file must be whole: what Android reads is what was checked. */
+        private fun parse(b: ByteArray, maxPixels: Long, out: Output?): Info? = try {
             when {
-                isGif(file) -> readGif(file, maxPixels)
-                isWebp(file) -> readWebp(file, maxPixels)
+                isGif(b) -> parseGif(b, maxPixels, out)
+                isWebp(b) -> parseWebp(b, maxPixels, out)
                 else -> null
             }?.takeIf { it.width > 0 && it.height > 0 }
         } catch (_: IndexOutOfBoundsException) {
-            null // ends in the middle of something
+            null // not even a whole header
         }
 
         private fun isGif(b: ByteArray) = b.startsWith("GIF87a", 0) || b.startsWith("GIF89a", 0)
@@ -57,7 +100,7 @@ class AnimatedPicture private constructor(
         /** The application extensions that say how often it repeats; any other is dropped. */
         private val LOOPS = setOf("NETSCAPE2.0", "ANIMEXTS1.0")
 
-        private fun readGif(b: ByteArray, maxPixels: Long): AnimatedPicture? {
+        private fun parseGif(b: ByteArray, maxPixels: Long, out: Output?): Info? {
             fun colours(packed: Int) = if (packed and 0x80 != 0) 3 * (2 shl (packed and 7)) else 0
 
             /** Where the sub-blocks starting at [from] end, their closing 0 included. */
@@ -67,61 +110,74 @@ class AnimatedPicture private constructor(
                 return at + 1
             }
 
-            val out = ByteArrayOutputStream(b.size)
-            fun keep(from: Int, to: Int) {
-                if (to > b.size) throw IndexOutOfBoundsException()
-                out.write(b, from, to - from)
-            }
-
             val width = b.u16(6)
             val height = b.u16(8)
             // A frame may reach past the size the file gives; a decoder may then make room for it.
             var right = width
             var bottom = height
             var at = 13 + colours(b.u8(10))
-            keep(0, at)
+            if (at > b.size) return null
+            out?.write(b, 0, at)
             var frames = 0
             var durationMs = 0L
-            // The timing and transparency of the next frame, kept only together with it.
-            var control: IntRange? = null
-            var delayMs = 0L
-            while (b.u8(at) != 0x3B) {
-                val start = at
-                when (b.u8(at)) {
-                    0x21 -> {
-                        val label = b.u8(at + 1)
-                        at = afterSubBlocks(at + 2)
-                        when (label) {
-                            0xF9 -> {
-                                control = start until at
-                                delayMs = b.u16(start + 4) * 10L
-                            }
-                            0xFF -> {
-                                val name = if (b.u8(start + 2) == 11) String(b, start + 3, 11, Charsets.ISO_8859_1) else ""
-                                if (name in LOOPS) keep(start, at)
-                            }
-                            // Text drawn over the picture, which no decoder draws: its timing goes with it.
-                            0x01 -> control = null
+            // Where the timing and transparency of the next frame are, kept only together with it.
+            var control = -1
+            var whole = false
+            try {
+                while (true) {
+                    val start = at
+                    when (b.u8(at)) {
+                        0x3B -> {
+                            whole = at == b.size - 1
+                            break
                         }
+                        0x21 -> {
+                            val label = b.u8(at + 1)
+                            at = afterSubBlocks(at + 2)
+                            when (label) {
+                                0xF9 -> control = if (b.u8(start + 2) == 4) start else -1
+                                0xFF -> if (b.u8(start + 2) == 11 && String(b, start + 3, 11, Charsets.ISO_8859_1) in LOOPS) {
+                                    // How often it repeats, and nothing else that stands there.
+                                    if (b.u8(start + 14) == 3 && b.u8(start + 15) == 1) {
+                                        out?.write(b, start, start + 18)
+                                        out?.write(0)
+                                    }
+                                }
+                                // Text drawn over the picture, which no decoder draws: its timing goes with it.
+                                0x01 -> control = -1
+                            }
+                        }
+                        0x2C -> {
+                            // The frame's place and colours, a byte of the compression's, then its pixels.
+                            at = afterSubBlocks(at + 10 + colours(b.u8(at + 9)) + 1)
+                            right = maxOf(right, b.u16(start + 1) + b.u16(start + 5))
+                            bottom = maxOf(bottom, b.u16(start + 3) + b.u16(start + 7))
+                            val delayMs = if (control >= 0) b.u16(control + 4) * 10L else 0L
+                            if (control >= 0) {
+                                out?.write(b, control, control + 7)
+                                out?.write(0)
+                            }
+                            out?.write(b, start, at)
+                            frames++
+                            // No time given: shown for a tenth of a second, as browsers do.
+                            durationMs += if (delayMs == 0L) 100 else delayMs
+                            control = -1
+                        }
+                        // Some encoders leave a stray 0 between blocks.
+                        0 -> {
+                            if (out == null) return null
+                            at++
+                        }
+                        else -> break
                     }
-                    0x2C -> {
-                        right = maxOf(right, b.u16(at + 1) + b.u16(at + 5))
-                        bottom = maxOf(bottom, b.u16(at + 3) + b.u16(at + 7))
-                        // The frame's place and colours, a byte of the compression's, then its pixels.
-                        at = afterSubBlocks(at + 10 + colours(b.u8(at + 9)) + 1)
-                        control?.let { keep(it.first, it.last + 1) }
-                        keep(start, at)
-                        frames++
-                        // No time given: shown for a tenth of a second, as browsers do.
-                        durationMs += if (control == null || delayMs == 0L) 100 else delayMs
-                        control = null
-                    }
-                    else -> return null
                 }
+            } catch (_: IndexOutOfBoundsException) {
+                // Cut off: the frames before that are whole.
             }
-            out.write(0x3B)
+            if (out == null && !whole) return null
+            out?.write(0x3B)
             if (frames < 2 || right.toLong() * bottom > maxPixels) return null
-            return AnimatedPicture(out.toByteArray(), "image/gif", width, height, durationMs)
+            return Info("image/gif", width, height, durationMs)
         }
 
         // ── WebP ─────────────────────────────────────────────────────────
@@ -130,45 +186,60 @@ class AnimatedPicture private constructor(
         private const val WEBP_XMP = 0x04
         private const val WEBP_EXIF = 0x08
 
-        private fun readWebp(b: ByteArray, maxPixels: Long): AnimatedPicture? {
+        private fun parseWebp(b: ByteArray, maxPixels: Long, out: Output?): Info? {
             // Only the extended format moves; its header comes first.
-            if (!b.startsWith("VP8X", 12)) return null
+            if (!b.startsWith("VP8X", 12) || b.u32(16) != 10L) return null
             val flags = b.u8(20)
             if (flags and WEBP_ANIMATED == 0) return null
             val width = b.u24(24) + 1
             val height = b.u24(27) + 1
             if (width.toLong() * height > maxPixels) return null
-            val end = 8 + b.u32(4)
-            if (end > b.size) return null
+            val whole = 8 + b.u32(4) == b.size.toLong()
+            val end = minOf(8 + b.u32(4), b.size.toLong()).toInt()
 
-            val out = ByteArrayOutputStream(b.size)
-            out.write(b, 0, 12)
-            var at = 12
+            /**
+             * Calls [each] with the name, start and end (its padding not included) of every chunk
+             * between [from] and [to]; false when the last one is cut off.
+             */
+            fun chunks(from: Int, to: Int, each: (String, Int, Int) -> Unit): Boolean {
+                var at = from
+                while (at + 8 <= to) {
+                    val stop = at + 8 + b.u32(at + 4)
+                    if (stop > to) return false
+                    each(String(b, at, 4, Charsets.ISO_8859_1), at, stop.toInt())
+                    // Each takes an even number of bytes; the last one's padding may be missing.
+                    at = minOf(stop + (stop and 1), to.toLong()).toInt()
+                }
+                return at == to
+            }
+            fun copy(start: Int, stop: Int) {
+                out?.write(b, start, stop)
+                if ((stop - start) % 2 != 0) out?.write(0)
+            }
+
+            out?.write(b, 0, 12)
             var frames = 0
             var durationMs = 0L
-            while (at + 8 <= end) {
-                val size = b.u32(at + 4)
-                // Each chunk takes an even number of bytes.
-                val next = at + 8 + size + (size and 1)
-                if (next > end) return null
-                val name = String(b, at, 4, Charsets.ISO_8859_1)
-                if (name == "ANMF") {
-                    if (size < 16) return null
-                    frames++
-                    durationMs += b.u24(at + 8 + 12)
+            val complete = chunks(12, end) { name, start, stop ->
+                when (name) {
+                    // The header, the colour profile and the loop. Not EXIF, XMP or anything unknown.
+                    "VP8X", "ICCP", "ANIM" -> copy(start, stop)
+                    "ANMF" -> if (stop - start >= 24) {
+                        frames++
+                        durationMs += b.u24(start + 8 + 12)
+                        // Its place and timing, then its transparency and pixels, nothing else in there.
+                        val begin = out?.length ?: 0
+                        out?.write(b, start, start + 24)
+                        chunks(start + 24, stop) { part, from, to -> if (part == "ALPH" || part == "VP8 " || part == "VP8L") copy(from, to) }
+                        out?.patch32(begin + 4, out.length - begin - 8)
+                    }
                 }
-                // The header, the colour profile, the loop and the frames. Not EXIF, XMP or anything unknown.
-                if (name == "VP8X" || name == "ICCP" || name == "ANIM" || name == "ANMF") {
-                    out.write(b, at, (next - at).toInt())
-                }
-                at = next.toInt()
             }
+            if (out == null && !(whole && complete)) return null
             if (frames < 2) return null
-            val clean = out.toByteArray()
-            val riffSize = clean.size - 8
-            for (i in 0..3) clean[4 + i] = (riffSize ushr (8 * i)).toByte()
-            clean[20] = (flags and (WEBP_XMP or WEBP_EXIF).inv()).toByte()
-            return AnimatedPicture(clean, "image/webp", width, height, durationMs.coerceAtLeast(1))
+            out?.patch32(4, out.length - 8)
+            out?.patch32(20, flags and (WEBP_XMP or WEBP_EXIF).inv())
+            return Info("image/webp", width, height, durationMs)
         }
     }
 }

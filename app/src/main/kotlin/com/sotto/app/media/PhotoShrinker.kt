@@ -104,7 +104,7 @@ object PhotoShrinker {
      */
     suspend fun prepare(context: Context, uri: Uri, hd: Boolean): PreparedPhoto? =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            val moving = runCatching { readMoving(context, uri) }.getOrNull()
+            val moving = movingAt(context, uri)
             if (moving is Moving.Yes) {
                 val picture = moving.picture
                 val whole = ShrunkPhoto(picture.bytes, picture.width, picture.height, picture.mime)
@@ -132,6 +132,14 @@ object PhotoShrinker {
         data object TooBig : Moving
     }
 
+    private fun movingAt(context: Context, uri: Uri): Moving? = try {
+        readMoving(context, uri)
+    } catch (_: Exception) {
+        null // unreadable: the still says so
+    } catch (_: OutOfMemoryError) {
+        Moving.TooBig
+    }
+
     /** The moving picture at [uri], cleaned, or that it's too large to move; null when it isn't one. Reads all of it only if it's a GIF or WebP. */
     private fun readMoving(context: Context, uri: Uri): Moving? {
         val input = context.contentResolver.openInputStream(uri) ?: return null
@@ -156,7 +164,7 @@ object PhotoShrinker {
     /** The moving picture at [uri], for a preview of it; null when it isn't one, or is too large to move. */
     suspend fun movingPicture(context: Context, uri: Uri): AnimatedPicture? =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            (runCatching { readMoving(context, uri) }.getOrNull() as? Moving.Yes)?.picture
+            (movingAt(context, uri) as? Moving.Yes)?.picture
         }
 
     /** Null when the file isn't a picture this phone can decode. */

@@ -1063,12 +1063,13 @@ fun ChatContent(
                         onImages = { uris ->
                             if (checkMediaAllowed()) {
                                 val most = com.sotto.app.domain.model.MediaPayload.MAX_ALBUM
-                                if (uris.size > most) photosLimitToast()
                                 // Copied at once: the keyboard or the other app lends them only for a moment.
                                 val copies = com.sotto.app.media.PhotoShrinker.holdPicked(context, uris.take(most))
-                                val before = pickedPhotos
-                                pickedPhotos = copies
-                                com.sotto.app.media.PhotoShrinker.releasePicked(before - copies.toSet())
+                                // Beside any that came just before (two stickers tapped quickly).
+                                val all = pickedPhotos + copies
+                                pickedPhotos = all.take(most)
+                                com.sotto.app.media.PhotoShrinker.releasePicked(all.drop(most))
+                                if (uris.size > most || all.size > most) photosLimitToast()
                             }
                         },
                         onSend = onSend,

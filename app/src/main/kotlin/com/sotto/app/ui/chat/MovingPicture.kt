@@ -7,6 +7,7 @@ import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -25,7 +26,6 @@ import com.sotto.app.media.AnimatedPicture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
-import kotlin.math.roundToInt
 
 /**
  * The GIF or animated WebP that [load] gives, playing while it's on the screen, as often as the
@@ -49,11 +49,16 @@ internal fun rememberMovingPainter(key: Any, wanted: Boolean, load: suspend () -
     return painter
 }
 
+/** Whether this phone can play one at all: not Android 8. */
+@ChecksSdkIntAtLeast(api = Build.VERSION_CODES.P)
+internal val playsMovingPictures = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+
 /** Checked first ([AnimatedPicture]): a small file can claim a size that would fill the memory. */
 @RequiresApi(Build.VERSION_CODES.P)
 private fun decodeMoving(bytes: ByteArray): Drawable? {
-    val picture = AnimatedPicture.read(bytes) ?: return null
-    return runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(picture.bytes))) }
+    if (!AnimatedPicture.isPlayable(bytes)) return null
+    // Any failure, running out of memory too, leaves the still.
+    return runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) }
         .getOrNull() as? AnimatedImageDrawable
 }
 
@@ -77,8 +82,12 @@ private class MovingPainter(private val drawable: Drawable) : Painter(), Drawabl
     override fun DrawScope.onDraw() {
         frame // read here, so a new frame draws this again
         drawIntoCanvas { canvas ->
-            drawable.setBounds(0, 0, size.width.roundToInt(), size.height.roundToInt())
+            // Scaled here: before Android 12 the drawable ignores its bounds and draws at its own size.
+            canvas.save()
+            canvas.scale(size.width / intrinsicSize.width, size.height / intrinsicSize.height)
+            drawable.setBounds(0, 0, drawable.intrinsicWidth, drawable.intrinsicHeight)
             drawable.draw(canvas.nativeCanvas)
+            canvas.restore()
         }
     }
 

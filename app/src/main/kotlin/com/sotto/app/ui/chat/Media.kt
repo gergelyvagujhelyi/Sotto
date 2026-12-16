@@ -512,7 +512,7 @@ private fun rememberMoving(message: Message?, wanted: Boolean = true): androidx.
     val host = LocalChatMedia.current
     val media = message?.media
     val moving = host != null && media?.moving == true && wanted
-    if (moving && media.hd) {
+    if (moving && media.hd && playsMovingPictures) {
         LaunchedEffect(message.id, media.fileState) {
             if (!message.isOutgoing && media.fileState == com.sotto.app.domain.model.FileState.REMOTE &&
                 media.size <= MOVING_AUTO_BYTES && movingAsked.add(message.id)
@@ -801,7 +801,8 @@ private fun ViewerPage(messageId: String, message: Message?) {
         } else {
             CircularProgressIndicator(color = Color.White)
         }
-        if (message != null && media?.hd == true && !hdHere) {
+        // A phone that can't play a GIF has nothing to gain from the moving one.
+        if (message != null && media?.hd == true && !hdHere && (!media.moving || playsMovingPictures)) {
             val progress = host?.fileProgress?.value?.get(messageId + "-hd")
             val gone = media.fileState == com.sotto.app.domain.model.FileState.GONE
             val queued = media.fileState == com.sotto.app.domain.model.FileState.DOWNLOADING
