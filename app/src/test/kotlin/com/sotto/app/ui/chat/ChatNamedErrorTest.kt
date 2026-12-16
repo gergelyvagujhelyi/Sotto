@@ -71,7 +71,7 @@ class ChatNamedErrorTest {
     }
 
     private fun ChatViewModel.trySend(): UiText? {
-        updateComposer("Hej")
+        composer.replaceText("Hej")
         send()
         return sendError.value
     }

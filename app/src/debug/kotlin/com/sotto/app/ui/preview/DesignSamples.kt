@@ -4,6 +4,8 @@ import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,7 +41,7 @@ import com.sotto.app.ui.theme.SottoTheme
 @Composable
 internal fun DesignSample(name: String) {
     val snackbar = remember { SnackbarHostState() }
-    var draft by remember { mutableStateOf("") }
+    val composer = rememberTextFieldState()
     when (name) {
         "conversations", "conversations-empty" -> ConversationsContent(
             conversations = if (name == "conversations") SampleData.conversations else emptyList(),
@@ -61,7 +63,7 @@ internal fun DesignSample(name: String) {
                 else -> SampleData.messages
             },
             replyingTo = if (name == "chat-reply") SampleData.replyMessages.first() else null,
-            composerText = draft,
+            composer = composer,
             needsSessionReset = name == "chat-reset",
             peerDeleted = false,
             isReEstablishing = false,
@@ -70,8 +72,7 @@ internal fun DesignSample(name: String) {
             snackbarHostState = snackbar,
             onBack = {},
             onCall = {},
-            onComposerChange = { draft = it },
-            onSend = { draft = "" },
+            onSend = { composer.clearText() },
             onRetry = {},
             onReEstablishSession = {},
             onAcceptRequest = {},

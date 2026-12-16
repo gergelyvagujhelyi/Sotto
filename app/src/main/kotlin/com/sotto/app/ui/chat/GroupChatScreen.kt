@@ -48,7 +48,6 @@ fun GroupChatScreen(
     val reactions by viewModel.reactions.collectAsState()
     val progress by viewModel.progress.collectAsState()
     val readUpTo by viewModel.readUpTo.collectAsState()
-    val composerText by viewModel.composerText.collectAsState()
     val replyingTo by viewModel.replyingTo.collectAsState()
     val error by viewModel.error.collectAsState()
     val fileProgress by viewModel.fileProgress.collectAsState()
@@ -136,7 +135,7 @@ fun GroupChatScreen(
         isEncrypted = true,
         messages = messages.orEmpty(),
         historyLoaded = messages != null,
-        composerText = composerText,
+        composer = viewModel.composer,
         needsSessionReset = false,
         peerDeleted = false,
         isReEstablishing = false,
@@ -145,7 +144,6 @@ fun GroupChatScreen(
         snackbarHostState = snackbarHostState,
         onBack = { if (lifecycleOwner.lifecycle.currentState == Lifecycle.State.RESUMED) onBack() },
         onCall = {},
-        onComposerChange = viewModel::updateComposer,
         onSend = viewModel::send,
         onRetry = viewModel::retry,
         onReEstablishSession = {},

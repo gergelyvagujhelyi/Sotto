@@ -5,8 +5,8 @@ import android.provider.Settings
 import androidx.compose.runtime.staticCompositionLocalOf
 
 /**
- * True while Android's "Remove animations" is on. The call screen's pulsing rings hold still; motion that tells
- * something, like the reconnecting spinner, stays.
+ * True while Android's "Remove animations" is on. The call screen's pulsing rings hold still, and GIFs in a chat
+ * play only once opened; motion that tells something, like the reconnecting spinner, stays.
  */
 val LocalReduceMotion = staticCompositionLocalOf { false }
 

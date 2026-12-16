@@ -1,6 +1,7 @@
 package com.sotto.app.ui.chat
 
 import android.util.Log
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -51,11 +52,11 @@ class ChatViewModel @Inject constructor(
         conversationRepository.getConversation(conversationId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    // In SavedStateHandle so an unsent draft survives process death.
-    val composerText: StateFlow<String> = savedStateHandle.getStateFlow(KEY_DRAFT, "")
+    /** What the composer holds. In SavedStateHandle so an unsent draft survives process death. */
+    val composer: TextFieldState = savedStateHandle.composerState(KEY_DRAFT)
     private var draft: String
-        get() = composerText.value
-        set(value) { savedStateHandle[KEY_DRAFT] = value }
+        get() = composer.text.toString()
+        set(value) = composer.replaceText(value)
 
     /**
      * The message the composer replies to, by id (saved like the draft); null when none.
@@ -396,12 +397,14 @@ class ChatViewModel @Inject constructor(
     fun sendPhotos(uris: List<android.net.Uri>, hd: Boolean = false, caption: String = "") {
         if (uris.isEmpty()) return
         mediaRefusal()?.let {
+            com.sotto.app.media.PhotoShrinker.releasePicked(uris)
             _sendError.value = it
             return
         }
         val replyTo = replyingTo.value
-        val composer = draft.trim()
+        val typed = draft.trim()
         if (caption.length > SendMessageUseCase.MAX_MESSAGE_LENGTH) {
+            com.sotto.app.media.PhotoShrinker.releasePicked(uris)
             _sendError.value = UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH)
             return
         }
@@ -429,10 +432,11 @@ class ChatViewModel @Inject constructor(
                     // The user asked for HD, so they hear it didn't happen.
                     // Not over a photo that was dropped or not sent: that matters more.
                     if (photo.hdFailed && problem == null) problem = UiText.res(R.string.chat_error_hd_failed)
+                    if (photo.tooBigToMove && problem == null) problem = UiText.res(R.string.chat_error_gif_too_big)
                     val first = index == 0
                     val sent = sendMediaNow(
                         com.sotto.app.domain.model.MessageMedia(
-                            com.sotto.app.domain.model.MediaKind.PHOTO, "image/jpeg",
+                            com.sotto.app.domain.model.MediaKind.PHOTO, photo.normal.mime, durationMs = photo.durationMs,
                             width = photo.normal.width, height = photo.normal.height, album = album, albumIndex = index,
                         ),
                         photo.normal.bytes,
@@ -448,11 +452,11 @@ class ChatViewModel @Inject constructor(
                         continue
                     }
                     // The composer's text went with it as the caption (the preview started with it).
-                    if (first && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
+                    if (first && typed.isNotEmpty() && draft.trim() == typed && caption.contains(typed)) draft = ""
                 }
                 if (problem != null && _sendError.value == null) _sendError.value = problem
             } finally {
-                com.sotto.app.media.PhotoShrinker.releasePicked(appContext, held)
+                com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }
         }
@@ -513,10 +517,6 @@ class ChatViewModel @Inject constructor(
             )
             false
         }
-    }
-
-    fun updateComposer(text: String) {
-        draft = text
     }
 
     fun send() {
@@ -638,7 +638,7 @@ class ChatViewModel @Inject constructor(
     }
 
     private companion object {
-        const val KEY_DRAFT = "composer_draft"
+        const val KEY_DRAFT = "composer"
         const val KEY_REPLY_TO = "composer_reply_to"
     }
 }

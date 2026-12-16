@@ -42,6 +42,24 @@ class MediaPayloadTest {
     }
 
     @Test
+    fun `a moving picture is known by its length, also with the moving one in the store`() {
+        val small = MessageMedia(MediaKind.PHOTO, "image/gif", durationMs = 1_500, width = 220, height = 160)
+        val inline = MediaPayload.decode(MediaPayload.encode(small, Random.nextBytes(9_000), ""))!!
+        assertEquals(small, inline.media)
+        assertTrue(inline.media.moving)
+
+        val large = MessageMedia(MediaKind.PHOTO, "image/jpeg", durationMs = 1_500, width = 498, height = 280)
+        val hd = MediaPayload.Hd("0123456789abcdef0123456789abcdef", ByteArray(32) { 1 }, 2_000_000)
+        val stored = MediaPayload.decode(MediaPayload.encode(large, Random.nextBytes(9_000), "", hd = hd))!!
+        assertTrue(stored.media.moving)
+        assertTrue(stored.media.hd)
+        assertEquals(hd, stored.hd)
+
+        assertFalse(photo.moving)
+        assertFalse(voice.moving)
+    }
+
+    @Test
     fun `the largest media still fits in one relay message`() {
         // The relay takes 262,144 base64 characters of ciphertext; AES-GCM adds 16 bytes.
         val payload = MediaPayload.encode(

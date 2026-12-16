@@ -1,6 +1,7 @@
 package com.sotto.app.ui.chat
 
 import android.util.Log
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -70,10 +71,10 @@ class GroupChatViewModel @Inject constructor(
     val readUpTo: StateFlow<Map<String, List<String>>> = groups.observeReadUpTo(groupId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    val composerText: StateFlow<String> = savedStateHandle.getStateFlow(KEY_DRAFT, "")
+    val composer: TextFieldState = savedStateHandle.composerState(KEY_DRAFT)
     private var draft: String
-        get() = composerText.value
-        set(value) { savedStateHandle[KEY_DRAFT] = value }
+        get() = composer.text.toString()
+        set(value) = composer.replaceText(value)
 
     private val replyingToId: StateFlow<String?> = savedStateHandle.getStateFlow(KEY_REPLY_TO, null)
     val replyingTo: StateFlow<Message?> =
@@ -99,10 +100,6 @@ class GroupChatViewModel @Inject constructor(
 
     private val _openFile = MutableSharedFlow<ChatViewModel.OpenedFile>(extraBufferCapacity = 1)
     val openFile: SharedFlow<ChatViewModel.OpenedFile> = _openFile
-
-    fun updateComposer(text: String) {
-        draft = text
-    }
 
     fun startReply(message: Message) {
         savedStateHandle[KEY_REPLY_TO] = message.id
@@ -207,10 +204,15 @@ class GroupChatViewModel @Inject constructor(
 
     /** Sends the photos at [uris] as one album; see ChatViewModel.sendPhotos. */
     fun sendPhotos(uris: List<android.net.Uri>, hd: Boolean = false, caption: String = "") {
-        if (uris.isEmpty() || !canSend()) return
+        if (uris.isEmpty()) return
+        if (!canSend()) {
+            com.sotto.app.media.PhotoShrinker.releasePicked(uris)
+            return
+        }
         val replyTo = replyingTo.value
-        val composer = draft.trim()
+        val typed = draft.trim()
         if (caption.length > SendMessageUseCase.MAX_MESSAGE_LENGTH) {
+            com.sotto.app.media.PhotoShrinker.releasePicked(uris)
             _error.value = UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH)
             return
         }
@@ -230,9 +232,13 @@ class GroupChatViewModel @Inject constructor(
                         continue
                     }
                     if (photo.hdFailed) _error.value = UiText.res(R.string.chat_error_hd_failed)
+                    if (photo.tooBigToMove) _error.value = UiText.res(R.string.chat_error_gif_too_big)
                     val first = index == 0
                     val sent = sendMediaNow(
-                        MessageMedia(MediaKind.PHOTO, "image/jpeg", width = photo.normal.width, height = photo.normal.height, album = album, albumIndex = index),
+                        MessageMedia(
+                            MediaKind.PHOTO, photo.normal.mime, durationMs = photo.durationMs,
+                            width = photo.normal.width, height = photo.normal.height, album = album, albumIndex = index,
+                        ),
                         photo.normal.bytes,
                         if (first) caption else "",
                         if (first) replyTo else null,
@@ -241,13 +247,13 @@ class GroupChatViewModel @Inject constructor(
                     // A failed photo that was stored stays as failed (and goes again), caption and
                     // all; one that wasn't leaves its place, and the caption, to the next.
                     if (sent || album == null || isStored(album, index)) index++
-                    if (first && sent && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
+                    if (first && sent && typed.isNotEmpty() && draft.trim() == typed && caption.contains(typed)) draft = ""
                     // Left the group meanwhile, say: the rest wouldn't go either. Read from the
                     // repository: the screen's flow stops a few seconds after the user leaves it.
                     if (groups.observeGroup(groupId).first()?.status?.canSend != true) break
                 }
             } finally {
-                com.sotto.app.media.PhotoShrinker.releasePicked(appContext, held)
+                com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }
         }
@@ -419,7 +425,7 @@ class GroupChatViewModel @Inject constructor(
 
     private companion object {
         const val TAG = "GroupChatVM"
-        const val KEY_DRAFT = "group_composer_draft"
+        const val KEY_DRAFT = "group_composer"
         const val KEY_REPLY_TO = "group_composer_reply_to"
     }
 }
