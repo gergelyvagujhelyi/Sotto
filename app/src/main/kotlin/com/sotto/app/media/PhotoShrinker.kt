@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import androidx.exifinterface.media.ExifInterface
 import android.net.Uri
@@ -100,6 +101,12 @@ object PhotoShrinker {
         pickedDir(context).listFiles()?.filter { it.path !in held }?.forEach { it.delete() }
     }
 
+    /** Every copy, those still waiting too, for wiping the app. */
+    fun deletePicked(context: Context) {
+        pickedDir(context).deleteRecursively()
+        held.clear()
+    }
+
     private fun pickedDir(context: Context) = java.io.File(context.cacheDir, "picked")
 
     /**
@@ -180,8 +187,26 @@ object PhotoShrinker {
         qualities: IntArray = QUALITIES,
     ): ShrunkPhoto? {
         val bitmap = decodeUpright(context, uri, maxSide) ?: return null
-        val seeThrough = isSeeThrough(bitmap)
-        val format = if (seeThrough) webp() else Bitmap.CompressFormat.JPEG
+        if (isSeeThrough(bitmap)) {
+            fit(bitmap, webp(), "image/webp", maxBytes, maxSide, qualities)?.let {
+                bitmap.recycle()
+                return it
+            }
+            // Quality only shrinks the colours of a WebP: very grainy transparency never fits. On
+            // white then, as a JPEG.
+            val flat = createBitmap(bitmap.width, bitmap.height)
+            android.graphics.Canvas(flat).apply {
+                drawColor(android.graphics.Color.WHITE)
+                drawBitmap(bitmap, 0f, 0f, null)
+            }
+            bitmap.recycle()
+            return fit(flat, Bitmap.CompressFormat.JPEG, "image/jpeg", maxBytes, maxSide, qualities).also { flat.recycle() }
+        }
+        return fit(bitmap, Bitmap.CompressFormat.JPEG, "image/jpeg", maxBytes, maxSide, qualities).also { bitmap.recycle() }
+    }
+
+    /** [bitmap] as [format] in at most [maxBytes], at the best size and quality that fits; null when none does. */
+    private fun fit(bitmap: Bitmap, format: Bitmap.CompressFormat, mime: String, maxBytes: Int, maxSide: Int, qualities: IntArray): ShrunkPhoto? {
         var side = maxSide
         while (side >= MIN_SIDE) {
             val scaled = scaleDown(bitmap, side)
@@ -191,16 +216,14 @@ object PhotoShrinker {
                     out.toByteArray()
                 }
                 if (bytes.size <= maxBytes) {
-                    val photo = ShrunkPhoto(bytes, scaled.width, scaled.height, if (seeThrough) "image/webp" else "image/jpeg")
+                    val photo = ShrunkPhoto(bytes, scaled.width, scaled.height, mime)
                     if (scaled !== bitmap) scaled.recycle()
-                    bitmap.recycle()
                     return photo
                 }
             }
             if (scaled !== bitmap) scaled.recycle()
             side = (side * 0.8f).roundToInt()
         }
-        bitmap.recycle()
         return null
     }
 

@@ -143,6 +143,8 @@ class SettingsRepositoryImpl @Inject constructor(
         // Decrypted copies made for opening files, and records of unfinished uploads.
         java.io.File(context.cacheDir, com.sotto.app.data.media.FileDrop.OPEN_DIR).deleteRecursively()
         java.io.File(context.filesDir, "transfers").deleteRecursively()
+        // Copies of pictures waiting to be sent.
+        com.sotto.app.media.PhotoShrinker.deletePicked(context)
         conversationDao.deleteAll()
         contactDao.deleteAll()
         database.close()

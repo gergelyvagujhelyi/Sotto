@@ -397,9 +397,8 @@ fun ChatScreen(
         onUnsend = viewModel::unsend,
         onUnsendAlbum = viewModel::unsendAll,
         onSendVoice = { recording -> gated(onCancel = { recording.file.delete() }) { viewModel.sendVoice(recording) } },
-        onSendPhotos = { uris, hd, caption ->
-            gated(onCancel = { com.sotto.app.media.PhotoShrinker.releasePicked(uris) }) { viewModel.sendPhotos(uris, hd, caption) }
-        },
+        // They stay in the preview until they really go: after a "no" to the warning, too.
+        onSendPhotos = { hd, caption -> gated { viewModel.sendPhotos(hd, caption) } },
         loadHd = viewModel::loadHd,
         onSendFile = { uri -> gated { viewModel.sendFile(uri) } },
         checkMediaAllowed = viewModel::checkMediaAllowed,
@@ -582,7 +581,7 @@ fun ChatContent(
     onUnsendAlbum: ((List<Message>) -> Unit)? = null,
     /** Send a recorded voice message, or the photo picked. */
     onSendVoice: (com.sotto.app.media.VoiceRecording) -> Unit = {},
-    onSendPhotos: (List<android.net.Uri>, Boolean, String) -> Unit = { _, _, _ -> },
+    onSendPhotos: (hd: Boolean, caption: String) -> Unit = { _, _ -> },
     loadHd: suspend (String) -> ByteArray? = { null },
     onSendFile: (android.net.Uri) -> Unit = {},
     /** Voice, photos and files only once the contact accepted; false (with a note shown) before. */
@@ -615,10 +614,12 @@ fun ChatContent(
     var viewingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
     val progressState = rememberUpdatedState(fileProgress)
     val fileTap = rememberUpdatedState(onFileTap)
+    // Nothing of a blocked contact's comes down without a tap.
+    val fetchGifs = rememberUpdatedState(!isBlocked)
     val chatMedia = remember(loadMedia) {
         ChatMedia(
             loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = { fileTap.value(it) },
-            fileProgress = progressState, loadHd = loadHd,
+            fileProgress = progressState, loadHd = loadHd, fetchGifs = fetchGifs,
         )
     }
     viewingPhoto?.let { id ->
@@ -716,6 +717,13 @@ fun ChatContent(
         PickPhotosInOrder(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM),
     ) { uris -> picked.choose(uris) }
     val composerFocus = remember { FocusRequester() }
+    // Once the preview is gone, back to the message field if that's where the pictures came from.
+    LaunchedEffect(picked.uris.isEmpty()) {
+        if (picked.uris.isEmpty() && picked.fromKeyboard) {
+            picked.keyboardTaken()
+            runCatching { composerFocus.requestFocus() }
+        }
+    }
     val onImages = { uris: List<android.net.Uri>, lender: Any -> if (checkMediaAllowed()) picked.receive(uris, lender) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onSendFile(uri)
@@ -1092,8 +1100,6 @@ fun ChatContent(
         }
         // Over everything, the chat's top bar included.
         if (picked.uris.isNotEmpty()) {
-            // Back to the message field, if that's where the pictures came from.
-            val backToComposer = { if (picked.fromKeyboard) runCatching { composerFocus.requestFocus() } }
             PhotoSendScreen(
                 uris = picked.uris,
                 initialCaption = composer.text.toString().trim(),
@@ -1102,14 +1108,10 @@ fun ChatContent(
                 onImages = onImages,
                 onRemove = picked::remove,
                 onSend = { caption, hd ->
-                    backToComposer()
                     lastHd = hd
-                    onSendPhotos(picked.take(), hd, caption)
+                    onSendPhotos(hd, caption)
                 },
-                onDismiss = {
-                    backToComposer()
-                    picked.clear()
-                },
+                onDismiss = picked::clear,
             )
         }
     }

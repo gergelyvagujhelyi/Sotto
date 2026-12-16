@@ -205,8 +205,9 @@ class GroupChatViewModel @Inject constructor(
         }
     }
 
-    /** Sends the photos at [uris] as one album; see ChatViewModel.sendPhotos. */
-    fun sendPhotos(uris: List<android.net.Uri>, hd: Boolean = false, caption: String = "") {
+    /** Sends the photos in the preview ([picked]) as one album; see ChatViewModel.sendPhotos. */
+    fun sendPhotos(hd: Boolean = false, caption: String = "") {
+        val uris = picked.take()
         if (uris.isEmpty()) return
         if (!canSend()) {
             com.sotto.app.media.PhotoShrinker.releasePicked(uris)
@@ -225,6 +226,7 @@ class GroupChatViewModel @Inject constructor(
         // next picture's preview doesn't start with it too, and put back if no photo took it along.
         val taken = typed.isNotEmpty() && caption.contains(typed)
         var captionSent = false
+        val started = System.currentTimeMillis()
         if (taken) draft = ""
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
@@ -254,19 +256,26 @@ class GroupChatViewModel @Inject constructor(
                     )
                     // A failed photo that was stored stays as failed (and goes again), caption and
                     // all; one that wasn't leaves its place, and the caption, to the next.
-                    if (sent || album == null || isStored(album, index)) index++
-                    if (first && sent) captionSent = true
+                    val stored = sent || if (album == null) isStoredAlone(caption, started) else isStored(album, index)
+                    if (first && stored) captionSent = true
+                    if (stored || album == null) index++
                     // Left the group meanwhile, say: the rest wouldn't go either. Read from the
                     // repository: the screen's flow stops a few seconds after the user leaves it.
                     if (groups.observeGroup(groupId).first()?.status?.canSend != true) break
                 }
             } finally {
-                if (taken && !captionSent && draft.isBlank()) draft = typed
+                if (taken && !captionSent) composer.putBack(typed)
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }
         }
     }
+
+    /** Whether our photo sent on its own with [caption] since [started] is in the chat, even if its send failed. */
+    private suspend fun isStoredAlone(caption: String, started: Long): Boolean =
+        groups.observeMessages(groupId).first().any {
+            it.isOutgoing && it.media?.kind == MediaKind.PHOTO && it.plaintext == caption && it.timestamp.toEpochMilliseconds() >= started
+        }
 
     /** Whether our photo [index] of [album] is in the chat (stored, even if its send failed). */
     private suspend fun isStored(album: String, index: Int): Boolean =

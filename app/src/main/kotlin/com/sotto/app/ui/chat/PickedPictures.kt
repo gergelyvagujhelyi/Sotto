@@ -83,6 +83,11 @@ class PickedPictures(
         }
     }
 
+    /** The preview is gone and the keyboard is the message field's again. */
+    fun keyboardTaken() {
+        fromKeyboard = false
+    }
+
     fun remove(uri: Uri) {
         show(uris - uri)
         PhotoShrinker.releasePicked(listOf(uri))

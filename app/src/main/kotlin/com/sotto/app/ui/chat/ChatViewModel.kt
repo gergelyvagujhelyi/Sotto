@@ -392,12 +392,13 @@ class ChatViewModel @Inject constructor(
     }
 
     /**
-     * Shrinks the photos at [uris] and sends them, in order, each as its own photo message;
+     * Shrinks the photos in the preview ([picked]) and sends them, in order, each as its own photo message;
      * two or more share an album id, so the chat shows them as one album. [caption] (from the
      * photo preview, which starts out with the composer's text) goes with the first; [hd]
      * also sends each one's full-size copy.
      */
-    fun sendPhotos(uris: List<android.net.Uri>, hd: Boolean = false, caption: String = "") {
+    fun sendPhotos(hd: Boolean = false, caption: String = "") {
+        val uris = picked.take()
         if (uris.isEmpty()) return
         mediaRefusal()?.let {
             com.sotto.app.media.PhotoShrinker.releasePicked(uris)
@@ -417,6 +418,7 @@ class ChatViewModel @Inject constructor(
         // next picture's preview doesn't start with it too, and put back if no photo took it along.
         val taken = typed.isNotEmpty() && caption.contains(typed)
         var captionSent = false
+        val started = System.currentTimeMillis()
         if (taken) draft = ""
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
@@ -452,18 +454,20 @@ class ChatViewModel @Inject constructor(
                         replyTo = if (first) replyTo else null,
                         hdBytes = photo.full?.bytes,
                     )
-                    if (sent || album == null || isStored(album, index)) index++
+                    // Stored, it keeps its caption, and goes again by itself if it failed.
+                    val stored = sent || if (album == null) isStoredAlone(caption, started) else isStored(album, index)
+                    if (first && stored) captionSent = true
+                    if (stored || album == null) index++
                     if (!sent) {
                         problem = _sendError.value ?: problem
                         // Blocked, keys changed...: the rest wouldn't go either (sendMediaNow said why).
                         if (whyNotSendable() != null) break
                         continue
                     }
-                    if (first) captionSent = true
                 }
                 if (problem != null && _sendError.value == null) _sendError.value = problem
             } finally {
-                if (taken && !captionSent && draft.isBlank()) draft = typed
+                if (taken && !captionSent) composer.putBack(typed)
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }
@@ -493,6 +497,12 @@ class ChatViewModel @Inject constructor(
             }
         }
     }
+
+    /** Whether our photo sent on its own with [caption] since [started] is in the chat, even if its send failed. */
+    private suspend fun isStoredAlone(caption: String, started: Long): Boolean =
+        messageRepository.getMessages(conversationId).first().any {
+            it.isOutgoing && it.media?.kind == com.sotto.app.domain.model.MediaKind.PHOTO && it.plaintext == caption && it.timestamp.toEpochMilliseconds() >= started
+        }
 
     /** Whether our photo [index] of [album] is in the chat (stored, even if its send failed). */
     private suspend fun isStored(album: String, index: Int): Boolean =

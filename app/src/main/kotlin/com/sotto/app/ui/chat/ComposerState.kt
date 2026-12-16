@@ -23,6 +23,12 @@ internal val DraftSaver = listSaver<TextFieldState, Any>(
     restore = { (text, start, end) -> TextFieldState(text as String, TextRange(start as Int, end as Int)) },
 )
 
+/** Puts [text], taken out before, back: in front of what was typed meanwhile. */
+internal fun TextFieldState.putBack(text: String) {
+    val since = this.text.toString()
+    replaceText(if (since.isBlank()) text else "$text\n$since")
+}
+
 /** Puts [text] in place of what was typed. No undo brings back a message that was sent. */
 @OptIn(ExperimentalFoundationApi::class)
 internal fun TextFieldState.replaceText(text: String) {

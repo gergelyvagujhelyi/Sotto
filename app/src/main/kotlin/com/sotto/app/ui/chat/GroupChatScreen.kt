@@ -162,7 +162,7 @@ fun GroupChatScreen(
         onUnsend = viewModel::unsend,
         onUnsendAlbum = viewModel::unsendAll,
         onSendVoice = viewModel::sendVoice,
-        onSendPhotos = { uris, hd, caption -> viewModel.sendPhotos(uris, hd, caption) },
+        onSendPhotos = viewModel::sendPhotos,
         loadHd = viewModel::loadHd,
         onSendFile = viewModel::sendFile,
         checkMediaAllowed = { status == GroupStatus.ACTIVE },
