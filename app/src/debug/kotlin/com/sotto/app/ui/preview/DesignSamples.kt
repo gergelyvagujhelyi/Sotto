@@ -48,7 +48,7 @@ internal fun DesignSample(name: String) {
     val composer = rememberTextFieldState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val picked = remember { PickedPictures(context.applicationContext, SavedStateHandle(), scope) }
+    val picked = remember { PickedPictures(context.applicationContext, SavedStateHandle(), scope, composer) }
     when (name) {
         "conversations", "conversations-empty" -> ConversationsContent(
             conversations = if (name == "conversations") SampleData.conversations else emptyList(),

@@ -177,6 +177,7 @@ fun ChatScreen(
     val sendError by viewModel.sendError.collectAsState()
     val isReEstablishing by viewModel.isReEstablishing.collectAsState()
     val isBlocked by viewModel.isBlocked.collectAsState()
+    val mayFetchGifs by viewModel.mayFetchGifs.collectAsState()
     val contact by viewModel.contact.collectAsState()
     val replyingTo by viewModel.replyingTo.collectAsState()
     val fileProgress by viewModel.fileProgress.collectAsState()
@@ -400,6 +401,7 @@ fun ChatScreen(
         // They stay in the preview until they really go: after a "no" to the warning, too.
         onSendPhotos = { hd, caption -> gated { viewModel.sendPhotos(hd, caption) } },
         loadHd = viewModel::loadHd,
+        mayFetchGifs = mayFetchGifs,
         onSendFile = { uri -> gated { viewModel.sendFile(uri) } },
         checkMediaAllowed = viewModel::checkMediaAllowed,
         onFileTap = viewModel::onFileTap,
@@ -583,6 +585,8 @@ fun ChatContent(
     onSendVoice: (com.sotto.app.media.VoiceRecording) -> Unit = {},
     onSendPhotos: (hd: Boolean, caption: String) -> Unit = { _, _ -> },
     loadHd: suspend (String) -> ByteArray? = { null },
+    /** Small GIFs come down by themselves: not a blocked contact's, nor while that isn't known yet. */
+    mayFetchGifs: Boolean = !isBlocked,
     onSendFile: (android.net.Uri) -> Unit = {},
     /** Voice, photos and files only once the contact accepted; false (with a note shown) before. */
     checkMediaAllowed: () -> Boolean = { true },
@@ -615,7 +619,7 @@ fun ChatContent(
     val progressState = rememberUpdatedState(fileProgress)
     val fileTap = rememberUpdatedState(onFileTap)
     // Nothing of a blocked contact's comes down without a tap.
-    val fetchGifs = rememberUpdatedState(!isBlocked)
+    val fetchGifs = rememberUpdatedState(mayFetchGifs)
     val chatMedia = remember(loadMedia) {
         ChatMedia(
             loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = { fileTap.value(it) },
@@ -1102,7 +1106,7 @@ fun ChatContent(
         if (picked.uris.isNotEmpty()) {
             PhotoSendScreen(
                 uris = picked.uris,
-                initialCaption = composer.text.toString().trim(),
+                caption = picked.caption,
                 initialHd = lastHd,
                 focusCaption = picked.fromKeyboard,
                 onImages = onImages,

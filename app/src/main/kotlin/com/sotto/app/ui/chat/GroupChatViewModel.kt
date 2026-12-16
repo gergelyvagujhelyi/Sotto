@@ -77,7 +77,7 @@ class GroupChatViewModel @Inject constructor(
         set(value) = composer.replaceText(value)
 
     /** The pictures in the photo preview. */
-    val picked = PickedPictures(appContext, savedStateHandle, viewModelScope)
+    val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
     private val replyingToId: StateFlow<String?> = savedStateHandle.getStateFlow(KEY_REPLY_TO, null)
     val replyingTo: StateFlow<Message?> =

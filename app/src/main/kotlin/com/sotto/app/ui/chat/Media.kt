@@ -1071,7 +1071,7 @@ internal fun RecordingBar(
 @Composable
 fun PhotoSendScreen(
     uris: List<android.net.Uri>,
-    initialCaption: String,
+    caption: androidx.compose.foundation.text.input.TextFieldState,
     initialHd: Boolean,
     /** The keyboard is open already: what is typed next is the caption. */
     focusCaption: Boolean,
@@ -1083,9 +1083,6 @@ fun PhotoSendScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val caption = androidx.compose.runtime.saveable.rememberSaveable(saver = DraftSaver) {
-        androidx.compose.foundation.text.input.TextFieldState(initialCaption)
-    }
     val captionFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { if (focusCaption) runCatching { captionFocus.requestFocus() } }
     var hd by remember { mutableStateOf(initialHd) }

@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -59,7 +60,7 @@ class ChatViewModel @Inject constructor(
         set(value) = composer.replaceText(value)
 
     /** The pictures in the photo preview. */
-    val picked = PickedPictures(appContext, savedStateHandle, viewModelScope)
+    val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
     /**
      * The message the composer replies to, by id (saved like the draft); null when none.
@@ -84,6 +85,11 @@ class ChatViewModel @Inject constructor(
 
     val isBlocked: StateFlow<Boolean> =
         conversationRepository.observeBlocked(contactId)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    /** Whether small GIFs come down by themselves: once it's known that the contact isn't blocked. */
+    val mayFetchGifs: StateFlow<Boolean> =
+        conversationRepository.observeBlocked(contactId).map { !it }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     /** The contact behind this chat, for the names the rename dialog shows. */

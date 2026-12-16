@@ -3,6 +3,7 @@ package com.sotto.app.ui.chat
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,7 +26,11 @@ class PickedPictures(
     private val context: Context,
     private val saved: SavedStateHandle,
     private val scope: CoroutineScope,
+    private val composer: TextFieldState,
 ) {
+    /** What goes with them. It starts out as the message field's text each time a preview opens. */
+    val caption = TextFieldState()
+
     var uris by mutableStateOf(
         // A copy from before Android ended the app is gone: nothing is left of it to send.
         saved.get<ArrayList<String>>(KEY).orEmpty().map(Uri::parse).filter(PhotoShrinker::isStillHere),
@@ -40,6 +45,7 @@ class PickedPictures(
     private val borrowed = mutableSetOf<Any>()
 
     init {
+        if (uris.isNotEmpty()) startCaption()
         scope.coroutineContext.job.invokeOnCompletion { PhotoShrinker.releasePicked(uris) }
     }
 
@@ -98,7 +104,10 @@ class PickedPictures(
     /** All of them, to send: whoever takes them deletes the copies. */
     fun take(): List<Uri> = uris.also { show(emptyList()) }
 
+    private fun startCaption() = caption.replaceText(composer.text.toString().trim())
+
     private fun show(list: List<Uri>) {
+        if (uris.isEmpty() && list.isNotEmpty()) startCaption()
         uris = list
         saved[KEY] = ArrayList(list.map { it.toString() })
     }
