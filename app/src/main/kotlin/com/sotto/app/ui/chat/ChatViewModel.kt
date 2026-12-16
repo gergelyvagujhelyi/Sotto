@@ -15,6 +15,7 @@ import com.sotto.app.domain.repository.MessageRepository
 import com.sotto.app.domain.usecase.SendMessageUseCase
 import com.sotto.app.domain.usecase.SendMyNameUseCase
 import com.sotto.app.ui.text.UiText
+import com.sotto.app.ui.text.resolve
 import com.sotto.app.ui.text.namedText
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,7 +24,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -59,6 +59,8 @@ class ChatViewModel @Inject constructor(
         get() = composer.text.toString()
         set(value) = composer.replaceText(value)
 
+    private val inFlight = TextInFlight(savedStateHandle, "${KEY_DRAFT}_in_flight", composer)
+
     /** The pictures in the photo preview. */
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
@@ -87,10 +89,9 @@ class ChatViewModel @Inject constructor(
         conversationRepository.observeBlocked(contactId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    /** Whether small GIFs come down by themselves: once it's known that the contact isn't blocked. */
-    val mayFetchGifs: StateFlow<Boolean> =
-        conversationRepository.observeBlocked(contactId).map { !it }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    /** Everyone blocked; null until the database has answered. Their GIFs don't come down by themselves. */
+    val blockedIds: StateFlow<Set<String>?> = conversationRepository.blockedIds()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     /** The contact behind this chat, for the names the rename dialog shows. */
     val contact: StateFlow<Contact?> =
@@ -404,28 +405,26 @@ class ChatViewModel @Inject constructor(
      * also sends each one's full-size copy.
      */
     fun sendPhotos(hd: Boolean = false, caption: String = "") {
-        val uris = picked.take()
-        if (uris.isEmpty()) return
+        if (picked.uris.isEmpty()) return
+        // Refused, they stay in the preview, caption and all.
         mediaRefusal()?.let {
-            com.sotto.app.media.PhotoShrinker.releasePicked(uris)
-            _sendError.value = it
+            picked.say(it.resolve(appContext))
             return
         }
         val replyTo = replyingTo.value
         val typed = draft.trim()
         if (caption.length > SendMessageUseCase.MAX_MESSAGE_LENGTH) {
-            com.sotto.app.media.PhotoShrinker.releasePicked(uris)
-            _sendError.value = UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH)
+            picked.say(UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH).resolve(appContext))
             return
         }
-        val photos = uris.take(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM)
+        val photos = picked.take()
         val album = if (photos.size > 1) com.sotto.app.domain.model.MediaPayload.newAlbumId() else null
         // The composer's text goes as the caption (the preview started with it): taken now, so the
         // next picture's preview doesn't start with it too, and put back if no photo took it along.
         val taken = typed.isNotEmpty() && caption.contains(typed)
         var captionSent = false
         val started = System.currentTimeMillis()
-        if (taken) draft = ""
+        if (taken) inFlight.take(typed)
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
         viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
@@ -462,7 +461,10 @@ class ChatViewModel @Inject constructor(
                     )
                     // Stored, it keeps its caption, and goes again by itself if it failed.
                     val stored = sent || if (album == null) isStoredAlone(caption, started) else isStored(album, index)
-                    if (first && stored) captionSent = true
+                    if (first && stored) {
+                        captionSent = true
+                        if (taken) inFlight.arrived(typed)
+                    }
                     if (stored || album == null) index++
                     if (!sent) {
                         problem = _sendError.value ?: problem
@@ -473,7 +475,7 @@ class ChatViewModel @Inject constructor(
                 }
                 if (problem != null && _sendError.value == null) _sendError.value = problem
             } finally {
-                if (taken && !captionSent) composer.putBack(typed)
+                if (taken && !captionSent) inFlight.failed(typed)
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }

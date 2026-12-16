@@ -19,6 +19,7 @@ import com.sotto.app.domain.repository.GroupRepository
 import com.sotto.app.domain.repository.MessageRepository
 import com.sotto.app.domain.usecase.SendMessageUseCase
 import com.sotto.app.ui.text.UiText
+import com.sotto.app.ui.text.resolve
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -44,6 +45,7 @@ class GroupChatViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
     private val groups: GroupRepository,
     private val messageRepository: MessageRepository,
+    conversationRepository: com.sotto.app.domain.repository.ConversationRepository,
     @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
     private val webSocketClient: com.sotto.app.data.remote.WebSocketClient,
 ) : ViewModel() {
@@ -51,6 +53,10 @@ class GroupChatViewModel @Inject constructor(
     val groupId: String = savedStateHandle["groupId"] ?: ""
 
     val group: StateFlow<Group?> = groups.observeGroup(groupId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** See ChatViewModel.blockedIds: a blocked member's messages from before stay in the group. */
+    val blockedIds: StateFlow<Set<String>?> = conversationRepository.blockedIds()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     /** Null until the database has answered. */
@@ -75,6 +81,8 @@ class GroupChatViewModel @Inject constructor(
     private var draft: String
         get() = composer.text.toString()
         set(value) = composer.replaceText(value)
+
+    private val inFlight = TextInFlight(savedStateHandle, "${KEY_DRAFT}_in_flight", composer)
 
     /** The pictures in the photo preview. */
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
@@ -207,27 +215,26 @@ class GroupChatViewModel @Inject constructor(
 
     /** Sends the photos in the preview ([picked]) as one album; see ChatViewModel.sendPhotos. */
     fun sendPhotos(hd: Boolean = false, caption: String = "") {
-        val uris = picked.take()
-        if (uris.isEmpty()) return
-        if (!canSend()) {
-            com.sotto.app.media.PhotoShrinker.releasePicked(uris)
+        if (picked.uris.isEmpty()) return
+        // Refused, they stay in the preview, caption and all.
+        if (group.value?.status?.canSend != true) {
+            picked.say(appContext.getString(R.string.group_composer_cant_send))
             return
         }
         val replyTo = replyingTo.value
         val typed = draft.trim()
         if (caption.length > SendMessageUseCase.MAX_MESSAGE_LENGTH) {
-            com.sotto.app.media.PhotoShrinker.releasePicked(uris)
-            _error.value = UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH)
+            picked.say(UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH).resolve(appContext))
             return
         }
-        val photos = uris.take(MediaPayload.MAX_ALBUM)
+        val photos = picked.take()
         val album = if (photos.size > 1) MediaPayload.newAlbumId() else null
         // The composer's text goes as the caption (the preview started with it): taken now, so the
         // next picture's preview doesn't start with it too, and put back if no photo took it along.
         val taken = typed.isNotEmpty() && caption.contains(typed)
         var captionSent = false
         val started = System.currentTimeMillis()
-        if (taken) draft = ""
+        if (taken) inFlight.take(typed)
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
         viewModelScope.launch(NonCancellable) {
@@ -257,14 +264,17 @@ class GroupChatViewModel @Inject constructor(
                     // A failed photo that was stored stays as failed (and goes again), caption and
                     // all; one that wasn't leaves its place, and the caption, to the next.
                     val stored = sent || if (album == null) isStoredAlone(caption, started) else isStored(album, index)
-                    if (first && stored) captionSent = true
+                    if (first && stored) {
+                        captionSent = true
+                        if (taken) inFlight.arrived(typed)
+                    }
                     if (stored || album == null) index++
                     // Left the group meanwhile, say: the rest wouldn't go either. Read from the
                     // repository: the screen's flow stops a few seconds after the user leaves it.
                     if (groups.observeGroup(groupId).first()?.status?.canSend != true) break
                 }
             } finally {
-                if (taken && !captionSent) composer.putBack(typed)
+                if (taken && !captionSent) inFlight.failed(typed)
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }

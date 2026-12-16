@@ -44,6 +44,7 @@ fun GroupChatScreen(
 ) {
     val group by viewModel.group.collectAsState()
     val messages by viewModel.messages.collectAsState()
+    val blockedIds by viewModel.blockedIds.collectAsState()
     val members by viewModel.members.collectAsState()
     val reactions by viewModel.reactions.collectAsState()
     val progress by viewModel.progress.collectAsState()
@@ -164,6 +165,7 @@ fun GroupChatScreen(
         onSendVoice = viewModel::sendVoice,
         onSendPhotos = viewModel::sendPhotos,
         loadHd = viewModel::loadHd,
+        blockedIds = blockedIds,
         onSendFile = viewModel::sendFile,
         checkMediaAllowed = { status == GroupStatus.ACTIVE },
         onFileTap = viewModel::onFileTap,

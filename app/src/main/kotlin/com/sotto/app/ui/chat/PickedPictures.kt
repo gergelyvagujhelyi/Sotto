@@ -116,7 +116,7 @@ class PickedPictures(
         say(context.resources.getQuantityString(R.plurals.chat_photos_limit, MediaPayload.MAX_ALBUM, MediaPayload.MAX_ALBUM))
 
     /** A toast: the preview covers the chat's own messages. */
-    private fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+    fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
 
     private companion object {
         const val KEY = "picked_pictures"

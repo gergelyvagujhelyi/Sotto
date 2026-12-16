@@ -177,7 +177,7 @@ fun ChatScreen(
     val sendError by viewModel.sendError.collectAsState()
     val isReEstablishing by viewModel.isReEstablishing.collectAsState()
     val isBlocked by viewModel.isBlocked.collectAsState()
-    val mayFetchGifs by viewModel.mayFetchGifs.collectAsState()
+    val blockedIds by viewModel.blockedIds.collectAsState()
     val contact by viewModel.contact.collectAsState()
     val replyingTo by viewModel.replyingTo.collectAsState()
     val fileProgress by viewModel.fileProgress.collectAsState()
@@ -401,7 +401,7 @@ fun ChatScreen(
         // They stay in the preview until they really go: after a "no" to the warning, too.
         onSendPhotos = { hd, caption -> gated { viewModel.sendPhotos(hd, caption) } },
         loadHd = viewModel::loadHd,
-        mayFetchGifs = mayFetchGifs,
+        blockedIds = blockedIds,
         onSendFile = { uri -> gated { viewModel.sendFile(uri) } },
         checkMediaAllowed = viewModel::checkMediaAllowed,
         onFileTap = viewModel::onFileTap,
@@ -585,8 +585,8 @@ fun ChatContent(
     onSendVoice: (com.sotto.app.media.VoiceRecording) -> Unit = {},
     onSendPhotos: (hd: Boolean, caption: String) -> Unit = { _, _ -> },
     loadHd: suspend (String) -> ByteArray? = { null },
-    /** Small GIFs come down by themselves: not a blocked contact's, nor while that isn't known yet. */
-    mayFetchGifs: Boolean = !isBlocked,
+    /** Everyone blocked, null while that isn't known yet: whose GIFs don't come down by themselves. */
+    blockedIds: Set<String>? = emptySet(),
     onSendFile: (android.net.Uri) -> Unit = {},
     /** Voice, photos and files only once the contact accepted; false (with a note shown) before. */
     checkMediaAllowed: () -> Boolean = { true },
@@ -618,12 +618,11 @@ fun ChatContent(
     var viewingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
     val progressState = rememberUpdatedState(fileProgress)
     val fileTap = rememberUpdatedState(onFileTap)
-    // Nothing of a blocked contact's comes down without a tap.
-    val fetchGifs = rememberUpdatedState(mayFetchGifs)
+    val blocked = rememberUpdatedState(blockedIds)
     val chatMedia = remember(loadMedia) {
         ChatMedia(
             loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = { fileTap.value(it) },
-            fileProgress = progressState, loadHd = loadHd, fetchGifs = fetchGifs,
+            fileProgress = progressState, loadHd = loadHd, blockedIds = blocked,
         )
     }
     viewingPhoto?.let { id ->

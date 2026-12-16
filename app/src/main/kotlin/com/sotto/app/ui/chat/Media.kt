@@ -135,8 +135,8 @@ class ChatMedia(
     val fileProgress: State<Map<String, Float>> = androidx.compose.runtime.mutableStateOf(emptyMap()),
     /** An HD photo's full-size copy, once it's on this phone. */
     val loadHd: suspend (messageId: String) -> ByteArray? = { null },
-    /** Whether the chat fetches small GIFs by itself. */
-    val fetchGifs: State<Boolean> = androidx.compose.runtime.mutableStateOf(true),
+    /** Whose GIFs don't come down by themselves; null while that isn't known ([fetchesGifsOf]). */
+    val blockedIds: State<Set<String>?> = androidx.compose.runtime.mutableStateOf(null),
 )
 
 val LocalChatMedia = staticCompositionLocalOf<ChatMedia?> { null }
@@ -517,7 +517,7 @@ private fun rememberMoving(message: Message?, wanted: Boolean = true): androidx.
     val media = message?.media
     val moving = host != null && media?.moving == true && wanted
     if (moving && media.hd && playsMovingPictures) {
-        val fetch = host.fetchGifs.value
+        val fetch = fetchesGifsOf(message.senderId, host.blockedIds.value)
         LaunchedEffect(message.id, media.fileState, fetch) {
             if (fetch && !message.isOutgoing && media.fileState == com.sotto.app.domain.model.FileState.REMOTE &&
                 media.size <= MOVING_AUTO_BYTES && movingAsked.add(message.id)
