@@ -689,13 +689,21 @@ private fun ViewerPage(messageId: String, message: Message?) {
                 // Two fingers zoom; one finger moves a zoomed photo. A one-finger drag of a photo
                 // that isn't zoomed is left to the pager, which turns to the next photo.
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    // A finger never holds quite still: one that has hardly moved is still a tap.
+                    // Taken as a drag, it stopped the double tap that zooms a zoomed photo out.
+                    var dragging = false
                     do {
                         val event = awaitPointerEvent()
                         val fingers = event.changes.count { it.pressed }
+                        if (!dragging) {
+                            dragging = fingers > 1 || event.changes.any {
+                                it.id == down.id && (it.position - down.position).getDistance() > viewConfiguration.touchSlop
+                            }
+                        }
                         // Only a finger that moved: the double tap's own lift comes through here
                         // too, after its zoom has started, and mustn't stop it.
-                        if ((fingers > 1 || scale > 1f) && event.changes.any { it.positionChanged() }) {
+                        if (dragging && (fingers > 1 || scale > 1f) && event.changes.any { it.positionChanged() }) {
                             zoomAnimation?.cancel()
                             scale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
                             if (scale == 1f) {
