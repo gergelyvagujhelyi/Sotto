@@ -89,6 +89,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -114,6 +115,7 @@ import com.sotto.app.domain.model.MediaKind
 import com.sotto.app.domain.model.Message
 import com.sotto.app.media.VoicePlayer
 import com.sotto.app.ui.components.LocalBubbleGestures
+import com.sotto.app.ui.components.receiveImages
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -133,6 +135,8 @@ class ChatMedia(
     val fileProgress: State<Map<String, Float>> = androidx.compose.runtime.mutableStateOf(emptyMap()),
     /** An HD photo's full-size copy, once it's on this phone. */
     val loadHd: suspend (messageId: String) -> ByteArray? = { null },
+    /** Whose GIFs don't come down by themselves; null while that isn't known ([fetchesGifsOf]). */
+    val blockedIds: State<Set<String>?> = androidx.compose.runtime.mutableStateOf(null),
 )
 
 val LocalChatMedia = staticCompositionLocalOf<ChatMedia?> { null }
@@ -496,6 +500,54 @@ private fun rememberPhoto(messageId: String, maxSide: Int, hd: Boolean = false):
 
 private val failedPhotos = java.util.Collections.synchronizedSet(HashSet<String>())
 
+/** Moving pictures up to this size come down by themselves and play in the chat; a larger one waits for a tap. */
+private const val MOVING_AUTO_BYTES = 5L * 1024 * 1024
+
+/** Those asked for by themselves since the app started: one that failed waits for a tap. */
+private val movingAsked = java.util.Collections.synchronizedSet(HashSet<String>())
+
+/** Whether the photo's full-size copy is on this phone (ours is from the start). */
+private val Message.hdHere: Boolean
+    get() = media?.hd == true && (isOutgoing || media.fileState == com.sotto.app.domain.model.FileState.READY)
+
+/** [message]'s moving picture, playing; null when it isn't one, or it isn't here yet. Fetches a small one. */
+@Composable
+private fun rememberMoving(message: Message?, wanted: Boolean = true): androidx.compose.ui.graphics.painter.Painter? {
+    val host = LocalChatMedia.current
+    val media = message?.media
+    val moving = host != null && media?.moving == true && wanted
+    if (moving && media.hd && playsMovingPictures) {
+        val fetch = fetchesGifsOf(message.senderId, host.blockedIds.value)
+        LaunchedEffect(message.id, media.fileState, fetch) {
+            if (fetch && !message.isOutgoing && media.fileState == com.sotto.app.domain.model.FileState.REMOTE &&
+                media.size <= MOVING_AUTO_BYTES && movingAsked.add(message.id)
+            ) {
+                host.onFile(message)
+            }
+        }
+    }
+    return rememberMovingPainter(message?.id.orEmpty(), wanted = moving && (!media.hd || message.hdHere)) {
+        if (media?.hd == true) host?.loadHd(message.id) else message?.let { host?.load(it.id) }
+    }
+}
+
+/** In a photo's corner: "HD", or "GIF" on a moving picture that isn't moving here. */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.PhotoBadge(text: String, description: String, margin: androidx.compose.ui.unit.Dp) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelSmall,
+        color = Color.White,
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(margin)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.Black.copy(alpha = 0.55f))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .semantics { contentDescription = description },
+    )
+}
+
 @Composable
 private fun PhotoThumb(message: Message) {
     val host = LocalChatMedia.current ?: return
@@ -506,20 +558,24 @@ private fun PhotoThumb(message: Message) {
         4f / 3f
     }
     val photo by rememberPhoto(message.id, maxSide = 720)
-    val photoLabel = stringResource(R.string.chat_photo)
-    val hdLabel = stringResource(R.string.chat_photo_hd_description)
+    // With Android's "Remove animations" on, it plays only once opened.
+    val playHere = media.size <= MOVING_AUTO_BYTES && !com.sotto.app.ui.theme.LocalReduceMotion.current
+    val moving = rememberMoving(message, wanted = playHere)
+    val photoLabel = stringResource(if (media.moving) R.string.chat_gif else R.string.chat_photo)
     Box(
         Modifier
             .widthIn(min = 180.dp, max = 280.dp)
             .aspectRatio(ratio)
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-            .mediaClickable(onClickLabel = stringResource(R.string.chat_photo_open)) { host.openPhoto(message.id) }
+            .mediaClickable(onClickLabel = stringResource(if (media.moving) R.string.chat_gif_open else R.string.chat_photo_open)) { host.openPhoto(message.id) }
             .semantics { contentDescription = photoLabel },
         contentAlignment = Alignment.Center,
     ) {
         val p = photo
-        if (p != null) {
+        if (moving != null) {
+            Image(moving, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else if (p != null) {
             Image(p, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         } else {
             Icon(
@@ -529,19 +585,10 @@ private fun PhotoThumb(message: Message) {
                 modifier = Modifier.size(32.dp),
             )
         }
-        if (media.hd) {
-            Text(
-                "HD",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                    .semantics { contentDescription = hdLabel },
-            )
+        if (media.moving) {
+            if (!playHere || (media.hd && !message.hdHere)) PhotoBadge("GIF", photoLabel, 8.dp)
+        } else if (media.hd) {
+            PhotoBadge("HD", stringResource(R.string.chat_photo_hd_description), 8.dp)
         }
     }
 }
@@ -599,18 +646,11 @@ private fun AlbumTile(message: Message, modifier: Modifier) {
                 modifier = Modifier.size(28.dp),
             )
         }
-        if (message.media?.hd == true) {
-            Text(
-                "HD",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 5.dp, vertical = 1.dp),
-            )
+        // Several at once in one bubble would be restless: an album's GIFs play once opened.
+        if (message.media?.moving == true) {
+            PhotoBadge("GIF", stringResource(R.string.chat_gif), 6.dp)
+        } else if (message.media?.hd == true) {
+            PhotoBadge("HD", stringResource(R.string.chat_photo_hd_description), 6.dp)
         }
     }
 }
@@ -672,9 +712,11 @@ private fun ViewerPage(messageId: String, message: Message?) {
     val host = LocalChatMedia.current
     val media = message?.media
     // An HD photo's full-size copy is shown once it's on this phone; until then the normal one.
-    val hdHere = media?.hd == true && (message.isOutgoing || media.fileState == com.sotto.app.domain.model.FileState.READY)
+    val hdHere = message?.hdHere == true
     val normal by rememberPhoto(messageId, maxSide = 2048)
-    val full by rememberPhoto(messageId, maxSide = 4096, hd = hdHere)
+    // A moving picture's full-size copy is the moving one; until it plays, its still is shown.
+    val moving = rememberMoving(message)
+    val full by rememberPhoto(messageId, maxSide = 4096, hd = hdHere && media?.moving != true)
     val photo = if (hdHere) full ?: normal else normal
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
@@ -689,13 +731,21 @@ private fun ViewerPage(messageId: String, message: Message?) {
                 // Two fingers zoom; one finger moves a zoomed photo. A one-finger drag of a photo
                 // that isn't zoomed is left to the pager, which turns to the next photo.
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    // A finger never holds quite still: one that has hardly moved is still a tap.
+                    // Taken as a drag, it stopped the double tap that zooms a zoomed photo out.
+                    var dragging = false
                     do {
                         val event = awaitPointerEvent()
                         val fingers = event.changes.count { it.pressed }
+                        if (!dragging) {
+                            dragging = fingers > 1 || event.changes.any {
+                                it.id == down.id && (it.position - down.position).getDistance() > viewConfiguration.touchSlop
+                            }
+                        }
                         // Only a finger that moved: the double tap's own lift comes through here
                         // too, after its zoom has started, and mustn't stop it.
-                        if ((fingers > 1 || scale > 1f) && event.changes.any { it.positionChanged() }) {
+                        if (dragging && (fingers > 1 || scale > 1f) && event.changes.any { it.positionChanged() }) {
                             zoomAnimation?.cancel()
                             scale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
                             if (scale == 1f) {
@@ -736,33 +786,39 @@ private fun ViewerPage(messageId: String, message: Message?) {
         contentAlignment = Alignment.Center,
     ) {
         val p = photo
-        if (p != null) {
+        val zoomed = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offsetX
+                translationY = offsetY
+            }
+        if (moving != null) {
+            Image(moving, contentDescription = stringResource(R.string.chat_gif), contentScale = ContentScale.Fit, modifier = zoomed)
+        } else if (p != null) {
             Image(
                 p,
-                contentDescription = stringResource(R.string.chat_photo),
+                contentDescription = stringResource(if (media?.moving == true) R.string.chat_gif else R.string.chat_photo),
                 contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offsetX
-                        translationY = offsetY
-                    },
+                modifier = zoomed,
             )
         } else {
             CircularProgressIndicator(color = Color.White)
         }
-        if (message != null && media?.hd == true && !hdHere) {
+        // A phone that can't play a GIF has nothing to gain from the moving one.
+        if (message != null && media?.hd == true && !hdHere && (!media.moving || playsMovingPictures)) {
             val progress = host?.fileProgress?.value?.get(messageId + "-hd")
             val gone = media.fileState == com.sotto.app.domain.model.FileState.GONE
             val queued = media.fileState == com.sotto.app.domain.model.FileState.DOWNLOADING
             Text(
                 text = when {
-                    progress != null -> stringResource(R.string.chat_hd_downloading_percent, (progress * 100).toInt())
-                    queued -> stringResource(R.string.chat_hd_downloading)
-                    gone -> stringResource(R.string.chat_hd_gone)
-                    else -> stringResource(R.string.chat_hd_download, byteSize(media.size))
+                    progress != null -> stringResource(
+                        if (media.moving) R.string.chat_gif_downloading_percent else R.string.chat_hd_downloading_percent, (progress * 100).toInt(),
+                    )
+                    queued -> stringResource(if (media.moving) R.string.chat_gif_downloading else R.string.chat_hd_downloading)
+                    gone -> stringResource(if (media.moving) R.string.chat_gif_gone else R.string.chat_hd_gone)
+                    else -> stringResource(if (media.moving) R.string.chat_gif_download else R.string.chat_hd_download, byteSize(media.size))
                 },
                 style = MaterialTheme.typography.labelLarge,
                 color = Color.White,
@@ -1015,15 +1071,20 @@ internal fun RecordingBar(
 @Composable
 fun PhotoSendScreen(
     uris: List<android.net.Uri>,
-    initialCaption: String,
+    caption: androidx.compose.foundation.text.input.TextFieldState,
     initialHd: Boolean,
+    /** The keyboard is open already: what is typed next is the caption. */
+    focusCaption: Boolean,
+    /** More pictures, sent by the keyboard or pasted into the caption. */
+    onImages: (List<android.net.Uri>, lender: Any) -> Unit,
     onRemove: (android.net.Uri) -> Unit,
     onSend: (caption: String, hd: Boolean) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var caption by remember { mutableStateOf(initialCaption) }
+    val captionFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { if (focusCaption) runCatching { captionFocus.requestFocus() } }
     var hd by remember { mutableStateOf(initialHd) }
     var shownUri by remember { mutableStateOf(uris.first()) }
     // The shown one was taken out: the one now in its place (or the last).
@@ -1036,6 +1097,7 @@ fun PhotoSendScreen(
             runCatching { com.sotto.app.media.PhotoShrinker.decodeUpright(context, shown, 2048)?.asImageBitmap() }.getOrNull()
         }
     }
+    val moving = rememberMovingPainter(shown, wanted = true) { com.sotto.app.media.PhotoShrinker.movingPicture(context, shown)?.bytes }
     androidx.activity.compose.BackHandler(onBack = onDismiss)
     Column(
         modifier
@@ -1068,19 +1130,21 @@ fun PhotoSendScreen(
                 }
                 Spacer(Modifier.width(8.dp))
             }
-            // The quality switch: HD sends the full-size copy too.
-            val hdColors = if (hd) Color.White to Color.Black else Color.White.copy(alpha = 0.16f) to Color.White
-            val hdState = stringResource(if (hd) R.string.chat_photo_hd_on else R.string.chat_photo_hd_off)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(hdColors.first)
-                    .clickable(role = Role.Switch, onClickLabel = stringResource(if (hd) R.string.chat_photo_send_standard else R.string.chat_photo_send_hd)) { hd = !hd }
-                    .semantics { contentDescription = hdState }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                Icon(Icons.Rounded.Hd, contentDescription = null, tint = hdColors.second, modifier = Modifier.size(26.dp))
+            // The quality switch: HD sends the full-size copy too. A moving picture goes as it is either way.
+            if (moving == null || uris.size > 1) {
+                val hdColors = if (hd) Color.White to Color.Black else Color.White.copy(alpha = 0.16f) to Color.White
+                val hdState = stringResource(if (hd) R.string.chat_photo_hd_on else R.string.chat_photo_hd_off)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(hdColors.first)
+                        .clickable(role = Role.Switch, onClickLabel = stringResource(if (hd) R.string.chat_photo_send_standard else R.string.chat_photo_send_hd)) { hd = !hd }
+                        .semantics { contentDescription = hdState }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Rounded.Hd, contentDescription = null, tint = hdColors.second, modifier = Modifier.size(26.dp))
+                }
             }
         }
         // The photo takes whatever room is left between the two bars.
@@ -1092,6 +1156,7 @@ fun PhotoSendScreen(
         ) {
             val (read, p) = preview
             when {
+                moving != null -> Image(moving, contentDescription = stringResource(R.string.chat_gif_to_send), contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                 p != null -> Image(p, contentDescription = stringResource(R.string.chat_photo_to_send), contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                 read -> Icon(
                     Icons.Rounded.BrokenImage,
@@ -1129,16 +1194,15 @@ fun PhotoSendScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             androidx.compose.material3.TextField(
-                value = caption,
-                onValueChange = { caption = it },
+                state = caption,
                 placeholder = { Text(stringResource(R.string.chat_photo_caption_hint)) },
-                maxLines = 4,
+                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
                 shape = RoundedCornerShape(24.dp),
                 colors = androidx.compose.material3.TextFieldDefaults.colors(
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
                 ),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).focusRequester(captionFocus).receiveImages(onImages),
             )
             Spacer(Modifier.width(10.dp))
             val sendLabel = pluralStringResource(R.plurals.chat_photos_send, uris.size, uris.size)
@@ -1147,7 +1211,7 @@ fun PhotoSendScreen(
                     .size(52.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primary)
-                    .clickable(role = Role.Button, onClickLabel = sendLabel) { onSend(caption.trim(), hd) },
+                    .clickable(role = Role.Button, onClickLabel = sendLabel) { onSend(caption.text.toString().trim(), hd) },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Rounded.ArrowUpward, contentDescription = sendLabel, tint = MaterialTheme.colorScheme.onPrimary)

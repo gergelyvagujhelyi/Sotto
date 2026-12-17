@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
@@ -80,6 +81,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -172,10 +174,10 @@ fun ChatScreen(
     val messages by viewModel.messages.collectAsState()
     val history = messages
     val conversation by viewModel.conversation.collectAsState()
-    val composerText by viewModel.composerText.collectAsState()
     val sendError by viewModel.sendError.collectAsState()
     val isReEstablishing by viewModel.isReEstablishing.collectAsState()
     val isBlocked by viewModel.isBlocked.collectAsState()
+    val blockedIds by viewModel.blockedIds.collectAsState()
     val contact by viewModel.contact.collectAsState()
     val replyingTo by viewModel.replyingTo.collectAsState()
     val fileProgress by viewModel.fileProgress.collectAsState()
@@ -369,7 +371,8 @@ fun ChatScreen(
         isEncrypted = conversation?.isEncrypted == true,
         messages = history.orEmpty(),
         historyLoaded = history != null,
-        composerText = composerText,
+        composer = viewModel.composer,
+        picked = viewModel.picked,
         needsSessionReset = conversation?.needsSessionReset == true,
         peerDeleted = conversation?.peerDeleted == true,
         isReEstablishing = isReEstablishing,
@@ -378,7 +381,6 @@ fun ChatScreen(
         snackbarHostState = snackbarHostState,
         onBack = { if (isResumed()) onBack() },
         onCall = { if (isResumed()) startCall(false) },
-        onComposerChange = viewModel::updateComposer,
         onSend = { gated { viewModel.send() } },
         onRetry = viewModel::retrySend,
         onReEstablishSession = viewModel::reEstablishSession,
@@ -396,8 +398,10 @@ fun ChatScreen(
         onUnsend = viewModel::unsend,
         onUnsendAlbum = viewModel::unsendAll,
         onSendVoice = { recording -> gated(onCancel = { recording.file.delete() }) { viewModel.sendVoice(recording) } },
-        onSendPhotos = { uris, hd, caption -> gated { viewModel.sendPhotos(uris, hd, caption) } },
+        // They stay in the preview until they really go: after a "no" to the warning, too.
+        onSendPhotos = { hd, caption -> gated { viewModel.sendPhotos(hd, caption) } },
         loadHd = viewModel::loadHd,
+        blockedIds = blockedIds,
         onSendFile = { uri -> gated { viewModel.sendFile(uri) } },
         checkMediaAllowed = viewModel::checkMediaAllowed,
         onFileTap = viewModel::onFileTap,
@@ -545,7 +549,10 @@ fun ChatContent(
     messages: List<Message>,
     /** False while the stored messages are still loading ([messages] is empty then). */
     historyLoaded: Boolean = true,
-    composerText: String,
+    /** What is being typed. */
+    composer: TextFieldState,
+    /** The pictures in the photo preview. */
+    picked: PickedPictures,
     needsSessionReset: Boolean,
     peerDeleted: Boolean,
     isReEstablishing: Boolean,
@@ -554,7 +561,6 @@ fun ChatContent(
     snackbarHostState: SnackbarHostState,
     onBack: () -> Unit,
     onCall: () -> Unit,
-    onComposerChange: (String) -> Unit,
     onSend: () -> Unit,
     onRetry: (messageId: String) -> Unit,
     onReEstablishSession: () -> Unit,
@@ -577,8 +583,10 @@ fun ChatContent(
     onUnsendAlbum: ((List<Message>) -> Unit)? = null,
     /** Send a recorded voice message, or the photo picked. */
     onSendVoice: (com.sotto.app.media.VoiceRecording) -> Unit = {},
-    onSendPhotos: (List<android.net.Uri>, Boolean, String) -> Unit = { _, _, _ -> },
+    onSendPhotos: (hd: Boolean, caption: String) -> Unit = { _, _ -> },
     loadHd: suspend (String) -> ByteArray? = { null },
+    /** Everyone blocked, null while that isn't known yet: whose GIFs don't come down by themselves. */
+    blockedIds: Set<String>? = emptySet(),
     onSendFile: (android.net.Uri) -> Unit = {},
     /** Voice, photos and files only once the contact accepted; false (with a note shown) before. */
     checkMediaAllowed: () -> Boolean = { true },
@@ -596,6 +604,7 @@ fun ChatContent(
     group: GroupChatUi? = null,
 ) {
     val listState = rememberLazyListState()
+    val hasText by remember(composer) { derivedStateOf { composer.text.isNotBlank() } }
     // A clock for the rows: "Not sent yet" turns into tap-to-retry once a failed message is a day old.
     val now by androidx.compose.runtime.produceState(System.currentTimeMillis()) {
         while (true) {
@@ -609,10 +618,11 @@ fun ChatContent(
     var viewingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
     val progressState = rememberUpdatedState(fileProgress)
     val fileTap = rememberUpdatedState(onFileTap)
+    val blocked = rememberUpdatedState(blockedIds)
     val chatMedia = remember(loadMedia) {
         ChatMedia(
             loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = { fileTap.value(it) },
-            fileProgress = progressState, loadHd = loadHd,
+            fileProgress = progressState, loadHd = loadHd, blockedIds = blocked,
         )
     }
     viewingPhoto?.let { id ->
@@ -703,28 +713,21 @@ fun ChatContent(
             voicePlayer.stop()
         }
     }
-    // Picked photos (up to MAX_ALBUM) wait in a preview with their caption and the HD switch;
-    // the switch remembers its last setting.
-    var pickedPhotos by rememberSaveable(stateSaver = UriListSaver) { mutableStateOf(emptyList<android.net.Uri>()) }
+    // Picked photos wait in a preview with their caption and the HD switch; the switch remembers
+    // its last setting.
     var lastHd by rememberSaveable { mutableStateOf(false) }
     val photoPicker = rememberLauncherForActivityResult(
         PickPhotosInOrder(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM),
-    ) { uris ->
-        // Older phones' pickers don't enforce the limit: the first ones are kept, and the user hears it.
-        if (uris.distinct().size > com.sotto.app.domain.model.MediaPayload.MAX_ALBUM) {
-            Toast.makeText(
-                context,
-                context.resources.getQuantityString(
-                    R.plurals.chat_photos_limit,
-                    com.sotto.app.domain.model.MediaPayload.MAX_ALBUM,
-                    com.sotto.app.domain.model.MediaPayload.MAX_ALBUM,
-                ),
-                Toast.LENGTH_LONG,
-            ).show()
+    ) { uris -> picked.choose(uris) }
+    val composerFocus = remember { FocusRequester() }
+    // Once the preview is gone, back to the message field if that's where the pictures came from.
+    LaunchedEffect(picked.uris.isEmpty()) {
+        if (picked.uris.isEmpty() && picked.fromKeyboard) {
+            picked.keyboardTaken()
+            runCatching { composerFocus.requestFocus() }
         }
-        // A picker may name a photo twice; it goes once.
-        if (uris.isNotEmpty()) pickedPhotos = uris.distinct().take(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM)
     }
+    val onImages = { uris: List<android.net.Uri>, lender: Any -> if (checkMediaAllowed()) picked.receive(uris, lender) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onSendFile(uri)
     }
@@ -1035,7 +1038,6 @@ fun ChatContent(
                     group?.notice?.invoke()
 
                     // Asking to reply opens the keyboard, as it would to write anything.
-                    val composerFocus = remember { FocusRequester() }
                     val keyboard = LocalSoftwareKeyboardController.current
                     LaunchedEffect(replyingTo?.id) {
                         if (replyingTo != null) {
@@ -1055,11 +1057,11 @@ fun ChatContent(
                     }
                     Composer(
                         modifier = Modifier.focusRequester(composerFocus),
-                        text = composerText,
-                        onTextChange = onComposerChange,
+                        state = composer,
+                        onImages = onImages,
                         onSend = onSend,
                         enabled = !needsSessionReset && !isBlocked && group?.canSend != false,
-                        canSend = composerText.isNotBlank() && !needsSessionReset && !isBlocked && group?.canSend != false,
+                        canSend = hasText && !needsSessionReset && !isBlocked && group?.canSend != false,
                         placeholder = when {
                             group != null && !group.canSend -> group.composerHint ?: stringResource(R.string.group_composer_cant_send)
                             isBlocked -> stringResource(R.string.chat_composer_blocked)
@@ -1100,19 +1102,19 @@ fun ChatContent(
             }
         }
         // Over everything, the chat's top bar included.
-        if (pickedPhotos.isNotEmpty()) {
+        if (picked.uris.isNotEmpty()) {
             PhotoSendScreen(
-                uris = pickedPhotos,
-                initialCaption = composerText.trim(),
+                uris = picked.uris,
+                caption = picked.caption,
                 initialHd = lastHd,
-                onRemove = { uri -> pickedPhotos = pickedPhotos - uri },
+                focusCaption = picked.fromKeyboard,
+                onImages = onImages,
+                onRemove = picked::remove,
                 onSend = { caption, hd ->
-                    val uris = pickedPhotos
-                    pickedPhotos = emptyList()
                     lastHd = hd
-                    onSendPhotos(uris, hd, caption)
+                    onSendPhotos(hd, caption)
                 },
-                onDismiss = { pickedPhotos = emptyList() },
+                onDismiss = picked::clear,
             )
         }
     }
@@ -1532,12 +1534,6 @@ private fun behindmost(photos: List<Message>, group: GroupChatUi?): Message = ph
     }.thenByDescending { group?.progress?.get(it.id)?.delivered ?: 0 },
 )
 
-/** Saves the picked photos over a rotation or a restart (as their addresses). */
-private val UriListSaver = androidx.compose.runtime.saveable.listSaver<List<android.net.Uri>, String>(
-    save = { list -> list.map { it.toString() } },
-    restore = { list -> list.map(android.net.Uri::parse) },
-)
-
 @Composable
 private fun ChatRowItem(
     row: ChatRow,
@@ -1904,8 +1900,9 @@ internal fun NoticeCard(
 @Composable
 private fun Composer(
     modifier: Modifier = Modifier,
-    text: String,
-    onTextChange: (String) -> Unit,
+    state: TextFieldState,
+    /** Pictures from the keyboard (GIFs, stickers), the clipboard, or dropped on the field. */
+    onImages: (List<android.net.Uri>, lender: Any) -> Unit,
     onSend: () -> Unit,
     enabled: Boolean,
     canSend: Boolean,
@@ -1934,12 +1931,12 @@ private fun Composer(
         if (recordState == RecordState.IDLE) {
             AttachButton(enabled = enabled, onPhoto = onAttach, onFile = onAttachFile)
             AppTextField(
-                value = text,
-                onValueChange = onTextChange,
+                state = state,
                 placeholder = placeholder,
                 modifier = Modifier.weight(1f).then(modifier),
                 enabled = enabled,
                 maxLines = 5,
+                onImages = onImages,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             )
         } else {
@@ -1958,7 +1955,7 @@ private fun Composer(
         when {
             recordState == RecordState.LOCKED -> SendButton(enabled = true, onClick = onRecordRelease)
             // Something typed: Send. Otherwise the mic (it keeps its touch while held).
-            text.isNotBlank() && recordState == RecordState.IDLE -> SendButton(enabled = canSend, onClick = onSend)
+            state.text.isNotBlank() && recordState == RecordState.IDLE -> SendButton(enabled = canSend, onClick = onSend)
             else -> MicButton(
                 enabled = enabled,
                 state = recordState,

@@ -195,6 +195,13 @@
     <string name="chat_hd_downloading">Downloading HD…</string>
     <string name="chat_hd_downloading_percent">Downloading HD %1$d%%</string>
     <string name="chat_hd_gone">The HD copy is no longer available</string>
+    <string name="chat_gif">GIF</string>
+    <string name="chat_gif_open">Open GIF</string>
+    <string name="chat_gif_to_send">GIF to send</string>
+    <string name="chat_gif_download">Download GIF · %1$s</string>
+    <string name="chat_gif_downloading">Downloading GIF…</string>
+    <string name="chat_gif_downloading_percent">Downloading GIF %1$d%%</string>
+    <string name="chat_gif_gone">The GIF is no longer available</string>
     <string name="chat_photo_to_send">Photo to send</string>
     <string name="chat_photo_caption_hint">Add a caption</string>
     <string name="chat_photo_dont_send">Don\'t send</string>
@@ -276,6 +283,7 @@
     <string name="chat_error_file_not_saved">The file couldn\'t be saved.</string>
     <string name="chat_error_photo_unreadable">That picture couldn\'t be opened.</string>
     <string name="chat_error_hd_failed">The HD copy couldn\'t be made; the photo goes in normal quality.</string>
+    <string name="chat_error_gif_too_big">This GIF is too big to send moving, so it goes as a still picture.</string>
     <string name="chat_error_no_app_for_file">No app on this phone can open this file.</string>
 
     <!-- Day separators. The patterns are java.time DateTimeFormatter patterns; month and day names come from chat_date_locale (a BCP 47 tag), the language of this translation. -->

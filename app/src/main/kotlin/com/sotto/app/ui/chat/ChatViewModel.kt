@@ -1,6 +1,7 @@
 package com.sotto.app.ui.chat
 
 import android.util.Log
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -14,6 +15,7 @@ import com.sotto.app.domain.repository.MessageRepository
 import com.sotto.app.domain.usecase.SendMessageUseCase
 import com.sotto.app.domain.usecase.SendMyNameUseCase
 import com.sotto.app.ui.text.UiText
+import com.sotto.app.ui.text.resolve
 import com.sotto.app.ui.text.namedText
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,11 +53,14 @@ class ChatViewModel @Inject constructor(
         conversationRepository.getConversation(conversationId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    // In SavedStateHandle so an unsent draft survives process death.
-    val composerText: StateFlow<String> = savedStateHandle.getStateFlow(KEY_DRAFT, "")
+    /** What the composer holds. In SavedStateHandle so an unsent draft survives process death. */
+    val composer: TextFieldState = savedStateHandle.composerState(KEY_DRAFT)
     private var draft: String
-        get() = composerText.value
-        set(value) { savedStateHandle[KEY_DRAFT] = value }
+        get() = composer.text.toString()
+        set(value) = composer.replaceText(value)
+
+    /** The pictures in the photo preview. */
+    val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
     /**
      * The message the composer replies to, by id (saved like the draft); null when none.
@@ -81,6 +86,10 @@ class ChatViewModel @Inject constructor(
     val isBlocked: StateFlow<Boolean> =
         conversationRepository.observeBlocked(contactId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    /** Everyone blocked; null until the database has answered. Their GIFs don't come down by themselves. */
+    val blockedIds: StateFlow<Set<String>?> = conversationRepository.blockedIds()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     /** The contact behind this chat, for the names the rename dialog shows. */
     val contact: StateFlow<Contact?> =
@@ -388,25 +397,44 @@ class ChatViewModel @Inject constructor(
     }
 
     /**
-     * Shrinks the photos at [uris] and sends them, in order, each as its own photo message;
+     * Shrinks the photos in the preview ([picked]) and sends them, in order, each as its own photo message;
      * two or more share an album id, so the chat shows them as one album. [caption] (from the
      * photo preview, which starts out with the composer's text) goes with the first; [hd]
      * also sends each one's full-size copy.
      */
-    fun sendPhotos(uris: List<android.net.Uri>, hd: Boolean = false, caption: String = "") {
-        if (uris.isEmpty()) return
+    fun sendPhotos(hd: Boolean = false, caption: String = "") {
+        if (picked.uris.isEmpty()) return
+        // Refused, they stay in the preview, caption and all.
         mediaRefusal()?.let {
-            _sendError.value = it
+            picked.say(it.resolve(appContext))
             return
         }
-        val replyTo = replyingTo.value
-        val composer = draft.trim()
         if (caption.length > SendMessageUseCase.MAX_MESSAGE_LENGTH) {
-            _sendError.value = UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH)
+            picked.say(UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH).resolve(appContext))
             return
         }
-        val picked = uris.take(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM)
-        val album = if (picked.size > 1) com.sotto.app.domain.model.MediaPayload.newAlbumId() else null
+        // Out of the preview at the tap, so neither Back nor leaving the chat takes them away.
+        val photos = picked.take()
+        viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
+            val blocked = whyNotSendable()
+            if (blocked != null) {
+                picked.putBack(photos, caption)
+                picked.say(blocked.resolve(appContext))
+            } else {
+                sendTaken(photos, hd, caption)
+            }
+        }
+    }
+
+    private fun sendTaken(photos: List<android.net.Uri>, hd: Boolean, caption: String) {
+        val replyTo = replyingTo.value
+        val typed = draft.trim()
+        val album = if (photos.size > 1) com.sotto.app.domain.model.MediaPayload.newAlbumId() else null
+        // The composer's text went into the caption (the preview started with it): taken now, so the
+        // next picture's preview doesn't start with it too. The caption comes back if no photo took it.
+        var captionSent = caption.isEmpty()
+        val started = System.currentTimeMillis()
+        if (typed.isNotEmpty() && caption.contains(typed)) draft = ""
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
         viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
@@ -418,7 +446,7 @@ class ChatViewModel @Inject constructor(
                 var index = 0
                 // Said once all are handed over: each send clears the last error.
                 var problem: UiText? = null
-                held = com.sotto.app.media.PhotoShrinker.holdPicked(appContext, picked)
+                held = com.sotto.app.media.PhotoShrinker.holdPicked(appContext, photos)
                 for (uri in held) {
                     // One at a time: a photo is read, shrunk and handed over before the next is read.
                     val photo = com.sotto.app.media.PhotoShrinker.prepare(appContext, uri, hd)
@@ -429,10 +457,11 @@ class ChatViewModel @Inject constructor(
                     // The user asked for HD, so they hear it didn't happen.
                     // Not over a photo that was dropped or not sent: that matters more.
                     if (photo.hdFailed && problem == null) problem = UiText.res(R.string.chat_error_hd_failed)
+                    if (photo.tooBigToMove && problem == null) problem = UiText.res(R.string.chat_error_gif_too_big)
                     val first = index == 0
                     val sent = sendMediaNow(
                         com.sotto.app.domain.model.MessageMedia(
-                            com.sotto.app.domain.model.MediaKind.PHOTO, "image/jpeg",
+                            com.sotto.app.domain.model.MediaKind.PHOTO, photo.normal.mime, durationMs = photo.durationMs,
                             width = photo.normal.width, height = photo.normal.height, album = album, albumIndex = index,
                         ),
                         photo.normal.bytes,
@@ -440,19 +469,21 @@ class ChatViewModel @Inject constructor(
                         replyTo = if (first) replyTo else null,
                         hdBytes = photo.full?.bytes,
                     )
-                    if (sent || album == null || isStored(album, index)) index++
+                    // Stored, it keeps its caption, and goes again by itself if it failed.
+                    val stored = sent || if (album == null) isCaptionStored(caption, started) else isStored(album, index)
+                    if (first && stored) captionSent = true
+                    if (stored || album == null) index++
                     if (!sent) {
                         problem = _sendError.value ?: problem
                         // Blocked, keys changed...: the rest wouldn't go either (sendMediaNow said why).
                         if (whyNotSendable() != null) break
                         continue
                     }
-                    // The composer's text went with it as the caption (the preview started with it).
-                    if (first && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
                 }
                 if (problem != null && _sendError.value == null) _sendError.value = problem
             } finally {
-                com.sotto.app.media.PhotoShrinker.releasePicked(appContext, held)
+                if (!captionSent) composer.putInFront(caption)
+                com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }
         }
@@ -481,6 +512,12 @@ class ChatViewModel @Inject constructor(
             }
         }
     }
+
+    /** Whether a photo of ours with [caption] sent since [started] is in the chat, even if its send failed. */
+    private suspend fun isCaptionStored(caption: String, started: Long): Boolean =
+        messageRepository.getMessages(conversationId).first().any {
+            it.isOutgoing && it.media?.kind == com.sotto.app.domain.model.MediaKind.PHOTO && it.plaintext == caption && it.timestamp.toEpochMilliseconds() >= started
+        }
 
     /** Whether our photo [index] of [album] is in the chat (stored, even if its send failed). */
     private suspend fun isStored(album: String, index: Int): Boolean =
@@ -513,10 +550,6 @@ class ChatViewModel @Inject constructor(
             )
             false
         }
-    }
-
-    fun updateComposer(text: String) {
-        draft = text
     }
 
     fun send() {
@@ -638,7 +671,7 @@ class ChatViewModel @Inject constructor(
     }
 
     private companion object {
-        const val KEY_DRAFT = "composer_draft"
+        const val KEY_DRAFT = "composer"
         const val KEY_REPLY_TO = "composer_reply_to"
     }
 }

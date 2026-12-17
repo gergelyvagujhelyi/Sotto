@@ -187,6 +187,13 @@
     <string name="chat_hd_downloading">HD letöltése…</string>
     <string name="chat_hd_downloading_percent">HD letöltése: %1$d%%</string>
     <string name="chat_hd_gone">A HD-másolat már nem érhető el</string>
+    <string name="chat_gif">GIF</string>
+    <string name="chat_gif_open">GIF megnyitása</string>
+    <string name="chat_gif_to_send">Küldendő GIF</string>
+    <string name="chat_gif_download">GIF letöltése · %1$s</string>
+    <string name="chat_gif_downloading">GIF letöltése…</string>
+    <string name="chat_gif_downloading_percent">GIF letöltése: %1$d%%</string>
+    <string name="chat_gif_gone">A GIF már nem érhető el</string>
     <string name="chat_photo_to_send">Küldendő fénykép</string>
     <string name="chat_photo_caption_hint">Képaláírás hozzáadása</string>
     <string name="chat_photo_dont_send">Ne küldd el</string>
@@ -267,6 +274,7 @@
     <string name="chat_error_file_not_saved">Nem sikerült menteni a fájlt.</string>
     <string name="chat_error_photo_unreadable">Nem sikerült megnyitni a képet.</string>
     <string name="chat_error_hd_failed">Nem sikerült HD-másolatot készíteni, ezért a fénykép normál minőségben megy el.</string>
+    <string name="chat_error_gif_too_big">Ez a GIF túl nagy ahhoz, hogy mozogva menjen el, ezért állóképként megy.</string>
     <string name="chat_error_no_app_for_file">Ezen a telefonon egyik alkalmazás sem tudja megnyitni ezt a fájlt.</string>
 
     <!-- Day separators. The patterns are java.time DateTimeFormatter patterns; month and day names come from chat_date_locale (a BCP 47 tag), the language of this translation. -->

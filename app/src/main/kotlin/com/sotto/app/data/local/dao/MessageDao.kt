@@ -494,7 +494,7 @@ interface MessageDao {
     @Query("UPDATE messages SET mediaKind = :kind, mediaMime = :mime, mediaKey = :key, mediaDurationMs = :durationMs, mediaWidth = :width, mediaHeight = :height WHERE id = :messageId")
     suspend fun setMedia(messageId: String, kind: String, mime: String, key: ByteArray, durationMs: Long, width: Int, height: Int)
 
-    @Query("UPDATE messages SET hdKey = NULL, attachmentId = NULL, mediaState = NULL, mediaSize = 0 WHERE id = :messageId")
+    @Query("UPDATE messages SET hdKey = NULL, attachmentId = NULL, mediaState = NULL, mediaSize = 0, mediaDurationMs = 0 WHERE id = :messageId")
     suspend fun clearHd(messageId: String)
 
     /** Our files to [recipientId] that they don't have yet, as far as we know. */

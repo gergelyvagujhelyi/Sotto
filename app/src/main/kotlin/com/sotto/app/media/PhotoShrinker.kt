@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import androidx.exifinterface.media.ExifInterface
 import android.net.Uri
@@ -12,21 +13,33 @@ import java.io.ByteArrayOutputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** A photo ready to send: JPEG bytes and its size in pixels. */
-class ShrunkPhoto(val bytes: ByteArray, val width: Int, val height: Int)
+/** A picture ready to send: its bytes, what they are (a JPEG, mostly), and its size in pixels. */
+class ShrunkPhoto(val bytes: ByteArray, val width: Int, val height: Int, val mime: String = "image/jpeg")
 
 /**
  * A picked photo made ready to send: the [normal] copy that travels in the message, and with
  * HD its [full]-size copy (null when it's no bigger than the normal one). [hdFailed]: HD was
  * asked for but couldn't be made (out of memory, say).
+ *
+ * A moving picture ([durationMs] over 0) goes as it is: as [normal] when it's small enough for
+ * the message, otherwise as [full], with a still of it as [normal]. [tooBigToMove]: it was one,
+ * but too large, so only the still goes.
  */
-class PreparedPhoto(val normal: ShrunkPhoto, val full: ShrunkPhoto?, val hdFailed: Boolean)
+class PreparedPhoto(
+    val normal: ShrunkPhoto,
+    val full: ShrunkPhoto?,
+    val hdFailed: Boolean,
+    val durationMs: Long = 0,
+    val tooBigToMove: Boolean = false,
+)
 
 /**
  * Shrinks a picked photo to travel inline (ADR-29): at most [MAX_SIDE] px on the long
  * side, turned upright, and re-encoded as JPEG at the best quality that fits in
  * [MediaPayload.MAX_BYTES]. Re-encoding keeps no metadata, so the photo's location,
- * camera and time stay on the phone.
+ * camera and time stay on the phone. A picture with see-through parts (a sticker) becomes a
+ * WebP instead, as a JPEG would turn them black. A moving one isn't re-encoded, only cleaned
+ * ([AnimatedPicture]).
  */
 object PhotoShrinker {
     const val MAX_SIDE = 1280
@@ -39,38 +52,74 @@ object PhotoShrinker {
      * Copies picked photos into this app's cache at once: an album is read one photo at a time
      * over many seconds, and the picker's permission to read them may end with the screen
      * that asked (on older phones). A photo that can't be copied keeps its own address (it
-     * fails to open later, and the user hears it). [releasePicked] deletes the copies, and
-     * [clearPicked] any a send left behind when the process ended.
+     * fails to open later, and the user hears it). A copy made before is kept as it is.
+     * [releasePicked] deletes the copies, and [clearPicked] any left behind when the process ended.
      */
     suspend fun holdPicked(context: Context, uris: List<Uri>): List<Uri> =
+        uris.zip(copyPicked(context, uris)) { uri, copy -> copy ?: uri }
+
+    /** As [holdPicked], with null for a photo that can't be copied. */
+    suspend fun copyPicked(context: Context, uris: List<Uri>): List<Uri?> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val dir = pickedDir(context).apply { mkdirs() }
             uris.map { uri ->
+                if (isHeld(uri)) return@map uri
                 runCatching {
                     val file = java.io.File.createTempFile("photo", ".img", dir)
+                    held.add(file.path)
                     try {
                         val input = context.contentResolver.openInputStream(uri) ?: error("unreadable")
                         input.use { i -> file.outputStream().use { i.copyTo(it) } }
                     } catch (e: Exception) {
                         file.delete()
+                        held.remove(file.path)
                         throw e
                     }
                     Uri.fromFile(file)
-                }.getOrDefault(uri)
+                }.getOrNull()
             }
         }
 
-    /** Deletes the copies [holdPicked] made: only files in its own folder, never a photo it was given. */
-    fun releasePicked(context: Context, uris: List<Uri>) {
-        val dir = pickedDir(context).canonicalFile
-        uris.filter { it.scheme == "file" }.mapNotNull { uri -> uri.path?.let { java.io.File(it).canonicalFile } }
-            .filter { it.parentFile == dir }
-            .forEach { it.delete() }
+    /** The copies [holdPicked] made since the app started and [releasePicked] hasn't deleted. */
+    private val held: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    private fun isHeld(uri: Uri) = uri.scheme == "file" && uri.path in held
+
+    /** Whether [uri] can still be read: not a copy from before the app was restarted ([clearPicked]). */
+    fun isStillHere(uri: Uri): Boolean = uri.scheme != "file" || isHeld(uri)
+
+    /** Deletes the copies [holdPicked] made: only those, never a photo it was given. */
+    fun releasePicked(uris: List<Uri>) {
+        uris.filter(::isHeld).mapNotNull { it.path }.forEach {
+            java.io.File(it).delete()
+            held.remove(it)
+        }
     }
 
-    /** At start, before any send: the copies of a send the process didn't live to finish. */
+    /** Copies whose chat ended with them still waiting ([leavePicked]). */
+    private val left: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** The chat these wait in ended, for good or to be put back by Android. */
+    fun leavePicked(uris: List<Uri>) {
+        uris.filter(::isHeld).mapNotNullTo(left) { it.path }
+    }
+
+    /** A chat opens with [uris] waiting in it: they are its own again, and any others left go. */
+    fun claimPicked(uris: List<Uri>) {
+        left.removeAll(uris.mapNotNull { it.path }.toSet())
+        releasePicked(left.map { Uri.fromFile(java.io.File(it)) })
+        left.clear()
+    }
+
+    /** At start: the copies the process before didn't live to send. Not those made since. */
     fun clearPicked(context: Context) {
-        pickedDir(context).listFiles()?.forEach { it.delete() }
+        pickedDir(context).listFiles()?.filter { it.path !in held }?.forEach { it.delete() }
+    }
+
+    /** Every copy, those still waiting too, for wiping the app. */
+    fun deletePicked(context: Context) {
+        pickedDir(context).deleteRecursively()
+        held.clear()
     }
 
     private fun pickedDir(context: Context) = java.io.File(context.cacheDir, "picked")
@@ -81,6 +130,16 @@ object PhotoShrinker {
      */
     suspend fun prepare(context: Context, uri: Uri, hd: Boolean): PreparedPhoto? =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val moving = movingAt(context, uri)
+            if (moving is Moving.Yes) {
+                val picture = moving.picture
+                val whole = ShrunkPhoto(picture.bytes, picture.width, picture.height, picture.mime)
+                if (picture.bytes.size <= MediaPayload.MAX_BYTES) {
+                    return@withContext PreparedPhoto(whole, null, hdFailed = false, durationMs = picture.durationMs)
+                }
+                val still = runCatching { shrink(context, uri) }.getOrNull() ?: return@withContext null
+                return@withContext PreparedPhoto(still, whole, hdFailed = false, durationMs = picture.durationMs)
+            }
             val normal = runCatching { shrink(context, uri) }.getOrNull() ?: return@withContext null
             val made = if (hd) {
                 runCatching {
@@ -91,7 +150,47 @@ object PhotoShrinker {
             }
             // Not for a picture that's no bigger than the normal one anyway.
             val full = made?.takeIf { max(it.width, it.height) > max(normal.width, normal.height) }
-            PreparedPhoto(normal, full, hdFailed = hd && made == null)
+            PreparedPhoto(normal, full, hdFailed = hd && made == null, tooBigToMove = moving is Moving.TooBig)
+        }
+
+    private sealed interface Moving {
+        class Yes(val picture: AnimatedPicture) : Moving
+        data object TooBig : Moving
+    }
+
+    private fun movingAt(context: Context, uri: Uri): Moving? = try {
+        readMoving(context, uri)
+    } catch (_: Exception) {
+        null // unreadable: the still says so
+    } catch (_: OutOfMemoryError) {
+        Moving.TooBig
+    }
+
+    /** The moving picture at [uri], cleaned, or that it's too large to move; null when it isn't one. Reads all of it only if it's a GIF or WebP. */
+    private fun readMoving(context: Context, uri: Uri): Moving? {
+        val input = context.contentResolver.openInputStream(uri) ?: return null
+        return input.use {
+            val data = java.io.DataInputStream(it)
+            val head = ByteArray(AnimatedPicture.HEAD_BYTES).also(data::readFully)
+            if (!AnimatedPicture.looksLikeOne(head)) return null
+            val out = ByteArrayOutputStream().apply { write(head) }
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = it.read(buffer)
+                if (n < 0) break
+                if (out.size() + n > MediaPayload.HD_MAX_BYTES) return Moving.TooBig
+                out.write(buffer, 0, n)
+            }
+            val file = out.toByteArray()
+            AnimatedPicture.read(file)?.let(Moving::Yes)
+                ?: Moving.TooBig.takeIf { AnimatedPicture.read(file, maxPixels = Long.MAX_VALUE) != null }
+        }
+    }
+
+    /** The moving picture at [uri], for a preview of it; null when it isn't one, or is too large to move. */
+    suspend fun movingPicture(context: Context, uri: Uri): AnimatedPicture? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            (movingAt(context, uri) as? Moving.Yes)?.picture
         }
 
     /** Null when the file isn't a picture this phone can decode. */
@@ -103,26 +202,59 @@ object PhotoShrinker {
         qualities: IntArray = QUALITIES,
     ): ShrunkPhoto? {
         val bitmap = decodeUpright(context, uri, maxSide) ?: return null
+        if (isSeeThrough(bitmap)) {
+            fit(bitmap, webp(), "image/webp", maxBytes, maxSide, qualities)?.let {
+                bitmap.recycle()
+                return it
+            }
+            // Quality only shrinks the colours of a WebP: very grainy transparency never fits. On
+            // white then, as a JPEG.
+            val flat = createBitmap(bitmap.width, bitmap.height)
+            android.graphics.Canvas(flat).apply {
+                drawColor(android.graphics.Color.WHITE)
+                drawBitmap(bitmap, 0f, 0f, null)
+            }
+            bitmap.recycle()
+            return fit(flat, Bitmap.CompressFormat.JPEG, "image/jpeg", maxBytes, maxSide, qualities).also { flat.recycle() }
+        }
+        return fit(bitmap, Bitmap.CompressFormat.JPEG, "image/jpeg", maxBytes, maxSide, qualities).also { bitmap.recycle() }
+    }
+
+    /** [bitmap] as [format] in at most [maxBytes], at the best size and quality that fits; null when none does. */
+    private fun fit(bitmap: Bitmap, format: Bitmap.CompressFormat, mime: String, maxBytes: Int, maxSide: Int, qualities: IntArray): ShrunkPhoto? {
         var side = maxSide
         while (side >= MIN_SIDE) {
             val scaled = scaleDown(bitmap, side)
             for (quality in qualities) {
                 val bytes = ByteArrayOutputStream().use { out ->
-                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                    scaled.compress(format, quality, out)
                     out.toByteArray()
                 }
                 if (bytes.size <= maxBytes) {
-                    val photo = ShrunkPhoto(bytes, scaled.width, scaled.height)
+                    val photo = ShrunkPhoto(bytes, scaled.width, scaled.height, mime)
                     if (scaled !== bitmap) scaled.recycle()
-                    bitmap.recycle()
                     return photo
                 }
             }
             if (scaled !== bitmap) scaled.recycle()
             side = (side * 0.8f).roundToInt()
         }
-        bitmap.recycle()
         return null
+    }
+
+    @Suppress("DEPRECATION") // WEBP_LOSSY is Android 11's; below a quality of 100 the old one is lossy too.
+    private fun webp(): Bitmap.CompressFormat =
+        if (android.os.Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP
+
+    /** Whether any of [bitmap] can be seen through. Many opaque pictures (screenshots) only say they could be. */
+    private fun isSeeThrough(bitmap: Bitmap): Boolean {
+        if (!bitmap.hasAlpha()) return false
+        val row = IntArray(bitmap.width)
+        for (y in 0 until bitmap.height) {
+            bitmap.getPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)
+            if (row.any { it ushr 24 != 0xff }) return true
+        }
+        return false
     }
 
     /**
