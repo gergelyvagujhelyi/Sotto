@@ -25,34 +25,40 @@ private val DraftSaver = listSaver<TextFieldState, Any>(
 
 /**
  * Captions on their way out with a photo. Until a photo has one, it is kept under [key]: it goes
- * into the [composer] when none does, also after Android ended the app in between.
+ * into the [composer] when none does, also after Android ended the app in between ([restore]).
  */
-internal class TextInFlight(private val saved: SavedStateHandle, private val key: String, private val composer: TextFieldState) {
-    private val texts get() = saved.get<ArrayList<String>>(key).orEmpty()
+internal class CaptionsInFlight(private val saved: SavedStateHandle, private val key: String, private val composer: TextFieldState) {
+    /** Each caption after the time its send started. */
+    private var entries: List<Pair<Long, String>>
+        get() = saved.get<ArrayList<String>>(key).orEmpty().map { it.substringBefore(' ').toLong() to it.substringAfter(' ') }
+        set(value) {
+            saved[key] = ArrayList(value.map { (started, caption) -> "$started $caption" })
+        }
 
-    init {
-        texts.asReversed().forEach(::putBack)
-        saved[key] = ArrayList<String>()
+    /**
+     * Those left from before Android ended the app go back, but not one [isStored] finds in the
+     * chat: what was saved may be from before its photo went out.
+     */
+    suspend fun restore(isStored: suspend (caption: String, started: Long) -> Boolean) {
+        for ((started, caption) in entries.asReversed()) {
+            if (isStored(caption, started)) arrived(caption, started) else failed(caption, started)
+        }
     }
 
-    fun take(text: String) {
-        saved[key] = ArrayList(texts + text)
+    fun start(caption: String, started: Long) {
+        entries = entries + (started to caption)
     }
 
-    /** [text] went with a photo. */
-    fun arrived(text: String) {
-        saved[key] = ArrayList(texts - text)
+    /** [caption] went with a photo. */
+    fun arrived(caption: String, started: Long) {
+        entries = entries - (started to caption)
     }
 
-    /** No photo took [text] along: it goes in front of what was typed meanwhile. */
-    fun failed(text: String) {
-        arrived(text)
-        putBack(text)
-    }
-
-    private fun putBack(text: String) {
+    /** No photo took [caption] along: it goes in front of what was typed meanwhile. */
+    fun failed(caption: String, started: Long) {
+        arrived(caption, started)
         val since = composer.text.toString()
-        composer.replaceText(if (since.isBlank()) text else "$text\n$since")
+        composer.replaceText(if (since.isBlank()) caption else "$caption\n$since")
     }
 }
 

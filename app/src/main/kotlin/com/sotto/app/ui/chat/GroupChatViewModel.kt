@@ -82,7 +82,7 @@ class GroupChatViewModel @Inject constructor(
         get() = composer.text.toString()
         set(value) = composer.replaceText(value)
 
-    private val inFlight = TextInFlight(savedStateHandle, "${KEY_DRAFT}_in_flight", composer)
+    private val inFlight = CaptionsInFlight(savedStateHandle, "${KEY_DRAFT}_in_flight", composer)
 
     /** The pictures in the photo preview. */
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
@@ -233,7 +233,7 @@ class GroupChatViewModel @Inject constructor(
         // next picture's preview doesn't start with it too. The caption comes back if no photo took it.
         var captionSent = caption.isEmpty()
         val started = System.currentTimeMillis()
-        if (!captionSent) inFlight.take(caption)
+        if (!captionSent) inFlight.start(caption, started)
         if (typed.isNotEmpty() && caption.contains(typed)) draft = ""
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
@@ -263,10 +263,10 @@ class GroupChatViewModel @Inject constructor(
                     )
                     // A failed photo that was stored stays as failed (and goes again), caption and
                     // all; one that wasn't leaves its place, and the caption, to the next.
-                    val stored = sent || if (album == null) isStoredAlone(caption, started) else isStored(album, index)
+                    val stored = sent || if (album == null) isCaptionStored(caption, started) else isStored(album, index)
                     if (first && stored && !captionSent) {
                         captionSent = true
-                        inFlight.arrived(caption)
+                        inFlight.arrived(caption, started)
                     }
                     if (stored || album == null) index++
                     // Left the group meanwhile, say: the rest wouldn't go either. Read from the
@@ -274,15 +274,15 @@ class GroupChatViewModel @Inject constructor(
                     if (groups.observeGroup(groupId).first()?.status?.canSend != true) break
                 }
             } finally {
-                if (!captionSent) inFlight.failed(caption)
+                if (!captionSent) inFlight.failed(caption, started)
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }
         }
     }
 
-    /** Whether our photo sent on its own with [caption] since [started] is in the chat, even if its send failed. */
-    private suspend fun isStoredAlone(caption: String, started: Long): Boolean =
+    /** Whether a photo of ours with [caption] sent since [started] is in the chat, even if its send failed. */
+    private suspend fun isCaptionStored(caption: String, started: Long): Boolean =
         groups.observeMessages(groupId).first().any {
             it.isOutgoing && it.media?.kind == MediaKind.PHOTO && it.plaintext == caption && it.timestamp.toEpochMilliseconds() >= started
         }
@@ -414,6 +414,7 @@ class GroupChatViewModel @Inject constructor(
     }
 
     init {
+        viewModelScope.launch { inFlight.restore(::isCaptionStored) }
         // Messages arriving while the chat is open are read at once.
         viewModelScope.launch {
             messages.map { list -> list.orEmpty().count { !it.isOutgoing && it.state == com.sotto.app.domain.model.MessageState.DELIVERED } }

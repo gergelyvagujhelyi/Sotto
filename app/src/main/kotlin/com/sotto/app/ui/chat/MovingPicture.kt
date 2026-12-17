@@ -58,8 +58,13 @@ internal val playsMovingPictures = Build.VERSION.SDK_INT >= Build.VERSION_CODES.
 private fun decodeMoving(bytes: ByteArray): Drawable? {
     if (!AnimatedPicture.isPlayable(bytes)) return null
     // Any failure, running out of memory too, leaves the still.
-    return runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) }
-        .getOrNull() as? AnimatedImageDrawable
+    return runCatching {
+        // In memory of its own, not the array: Android 9 reads later frames from an array on a
+        // thread that mustn't touch it, which ends the whole app.
+        val buffer = ByteBuffer.allocateDirect(bytes.size).put(bytes)
+        buffer.flip()
+        ImageDecoder.decodeDrawable(ImageDecoder.createSource(buffer))
+    }.getOrNull() as? AnimatedImageDrawable
 }
 
 /** Draws [drawable], and again each time it has a new frame. */

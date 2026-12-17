@@ -104,6 +104,20 @@ class PickedPictures(
     /** All of them, to send: whoever takes them deletes the copies. */
     fun take(): List<Uri> = uris.also { show(emptyList()) }
 
+    /** [pictures], taken to send, were refused: back into the preview with their [text]. */
+    fun putBack(pictures: List<Uri>, text: String) {
+        if (!scope.coroutineContext.job.isActive) {
+            // The chat was closed meanwhile: there is no preview to go back to.
+            PhotoShrinker.releasePicked(pictures)
+            return
+        }
+        val alone = uris.isEmpty()
+        val all = pictures + uris
+        show(all.take(MediaPayload.MAX_ALBUM))
+        if (alone) caption.replaceText(text)
+        PhotoShrinker.releasePicked(all.drop(MediaPayload.MAX_ALBUM))
+    }
+
     private fun startCaption() = caption.replaceText(composer.text.toString().trim())
 
     private fun show(list: List<Uri>) {

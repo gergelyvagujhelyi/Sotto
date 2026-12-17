@@ -59,7 +59,7 @@ class ChatViewModel @Inject constructor(
         get() = composer.text.toString()
         set(value) = composer.replaceText(value)
 
-    private val inFlight = TextInFlight(savedStateHandle, "${KEY_DRAFT}_in_flight", composer)
+    private val inFlight = CaptionsInFlight(savedStateHandle, "${KEY_DRAFT}_in_flight", composer)
 
     /** The pictures in the photo preview. */
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
@@ -206,6 +206,7 @@ class ChatViewModel @Inject constructor(
         emit(id to identityRepository.getMyName())
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     init {
+        viewModelScope.launch { inFlight.restore(::isCaptionStored) }
         // New messages arriving while the chat is open are read right away.
         // (A count query: cheap, and only re-emits when it changes.)
         viewModelScope.launch {
@@ -415,15 +416,20 @@ class ChatViewModel @Inject constructor(
             picked.say(UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH).resolve(appContext))
             return
         }
-        viewModelScope.launch {
+        // Out of the preview at the tap, so neither Back nor leaving the chat takes them away.
+        val photos = picked.take()
+        viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
             val blocked = whyNotSendable()
-            if (blocked != null) picked.say(blocked.resolve(appContext)) else sendPicked(hd, caption)
+            if (blocked != null) {
+                picked.putBack(photos, caption)
+                picked.say(blocked.resolve(appContext))
+            } else {
+                sendTaken(photos, hd, caption)
+            }
         }
     }
 
-    private fun sendPicked(hd: Boolean, caption: String) {
-        val photos = picked.take()
-        if (photos.isEmpty()) return // a second tap on Send, while the first looked whether it may
+    private fun sendTaken(photos: List<android.net.Uri>, hd: Boolean, caption: String) {
         val replyTo = replyingTo.value
         val typed = draft.trim()
         val album = if (photos.size > 1) com.sotto.app.domain.model.MediaPayload.newAlbumId() else null
@@ -431,7 +437,7 @@ class ChatViewModel @Inject constructor(
         // next picture's preview doesn't start with it too. The caption comes back if no photo took it.
         var captionSent = caption.isEmpty()
         val started = System.currentTimeMillis()
-        if (!captionSent) inFlight.take(caption)
+        if (!captionSent) inFlight.start(caption, started)
         if (typed.isNotEmpty() && caption.contains(typed)) draft = ""
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
@@ -468,10 +474,10 @@ class ChatViewModel @Inject constructor(
                         hdBytes = photo.full?.bytes,
                     )
                     // Stored, it keeps its caption, and goes again by itself if it failed.
-                    val stored = sent || if (album == null) isStoredAlone(caption, started) else isStored(album, index)
+                    val stored = sent || if (album == null) isCaptionStored(caption, started) else isStored(album, index)
                     if (first && stored && !captionSent) {
                         captionSent = true
-                        inFlight.arrived(caption)
+                        inFlight.arrived(caption, started)
                     }
                     if (stored || album == null) index++
                     if (!sent) {
@@ -483,7 +489,7 @@ class ChatViewModel @Inject constructor(
                 }
                 if (problem != null && _sendError.value == null) _sendError.value = problem
             } finally {
-                if (!captionSent) inFlight.failed(caption)
+                if (!captionSent) inFlight.failed(caption, started)
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }
@@ -514,8 +520,8 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    /** Whether our photo sent on its own with [caption] since [started] is in the chat, even if its send failed. */
-    private suspend fun isStoredAlone(caption: String, started: Long): Boolean =
+    /** Whether a photo of ours with [caption] sent since [started] is in the chat, even if its send failed. */
+    private suspend fun isCaptionStored(caption: String, started: Long): Boolean =
         messageRepository.getMessages(conversationId).first().any {
             it.isOutgoing && it.media?.kind == com.sotto.app.domain.model.MediaKind.PHOTO && it.plaintext == caption && it.timestamp.toEpochMilliseconds() >= started
         }
