@@ -59,8 +59,6 @@ class ChatViewModel @Inject constructor(
         get() = composer.text.toString()
         set(value) = composer.replaceText(value)
 
-    private val inFlight = CaptionsInFlight(savedStateHandle, "${KEY_DRAFT}_in_flight", composer)
-
     /** The pictures in the photo preview. */
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
@@ -206,7 +204,6 @@ class ChatViewModel @Inject constructor(
         emit(id to identityRepository.getMyName())
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     init {
-        viewModelScope.launch { inFlight.restore(::isCaptionStored) }
         // New messages arriving while the chat is open are read right away.
         // (A count query: cheap, and only re-emits when it changes.)
         viewModelScope.launch {
@@ -437,7 +434,6 @@ class ChatViewModel @Inject constructor(
         // next picture's preview doesn't start with it too. The caption comes back if no photo took it.
         var captionSent = caption.isEmpty()
         val started = System.currentTimeMillis()
-        if (!captionSent) inFlight.start(caption, started)
         if (typed.isNotEmpty() && caption.contains(typed)) draft = ""
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
@@ -475,10 +471,7 @@ class ChatViewModel @Inject constructor(
                     )
                     // Stored, it keeps its caption, and goes again by itself if it failed.
                     val stored = sent || if (album == null) isCaptionStored(caption, started) else isStored(album, index)
-                    if (first && stored && !captionSent) {
-                        captionSent = true
-                        inFlight.arrived(caption, started)
-                    }
+                    if (first && stored) captionSent = true
                     if (stored || album == null) index++
                     if (!sent) {
                         problem = _sendError.value ?: problem
@@ -489,7 +482,7 @@ class ChatViewModel @Inject constructor(
                 }
                 if (problem != null && _sendError.value == null) _sendError.value = problem
             } finally {
-                if (!captionSent) inFlight.failed(caption, started)
+                if (!captionSent) composer.putInFront(caption)
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }

@@ -32,10 +32,10 @@ class PickedPictures(
     /** What goes with them. It starts out as the message field's text each time a preview opens. */
     val caption: TextFieldState = saved.composerState("picked_caption")
 
-    var uris by mutableStateOf(
-        // A copy from before Android ended the app is gone: nothing is left of it to send.
-        saved.get<ArrayList<String>>(KEY).orEmpty().map(Uri::parse).filter(PhotoShrinker::isStillHere),
-    )
+    private val before = saved.get<ArrayList<String>>(KEY).orEmpty().map(Uri::parse)
+
+    // A copy from before Android ended the app is gone: nothing is left of it to send.
+    var uris by mutableStateOf(before.filter(PhotoShrinker::isStillHere))
         private set
 
     /** They came through a text field, so the keyboard is open and the next words are the caption. */
@@ -46,6 +46,15 @@ class PickedPictures(
     private val borrowed = mutableSetOf<Any>()
 
     init {
+        if (before.isNotEmpty() && uris.isEmpty()) {
+            // Their caption isn't lost with them: it goes into the message field, whose text it started with.
+            val text = caption.text.toString()
+            val typed = composer.text.toString().trim()
+            if (text.isNotBlank()) {
+                if (text.contains(typed)) composer.replaceText(text) else composer.putInFront(text)
+            }
+            show(emptyList())
+        }
         PhotoShrinker.claimPicked(uris)
         scope.coroutineContext.job.invokeOnCompletion { PhotoShrinker.leavePicked(uris) }
     }
@@ -57,10 +66,10 @@ class PickedPictures(
         if (distinct.isEmpty()) return
         // Older phones' pickers don't enforce the limit: the first ones are kept, and the user hears it.
         if (distinct.size > MediaPayload.MAX_ALBUM) sayLimit()
-        val before = uris
+        val replaced = uris
         show(distinct.take(MediaPayload.MAX_ALBUM))
         fromKeyboard = false
-        PhotoShrinker.releasePicked(before - uris.toSet())
+        PhotoShrinker.releasePicked(replaced - uris.toSet())
     }
 
     /**
@@ -103,7 +112,10 @@ class PickedPictures(
     fun clear() = PhotoShrinker.releasePicked(take())
 
     /** All of them, to send: whoever takes them deletes the copies. */
-    fun take(): List<Uri> = uris.also { show(emptyList()) }
+    fun take(): List<Uri> = uris.also {
+        show(emptyList())
+        caption.replaceText("")
+    }
 
     /** [pictures], taken to send, were refused: back into the preview with their [text]. */
     fun putBack(pictures: List<Uri>, text: String) {
