@@ -229,12 +229,12 @@ class GroupChatViewModel @Inject constructor(
         }
         val photos = picked.take()
         val album = if (photos.size > 1) MediaPayload.newAlbumId() else null
-        // The composer's text goes as the caption (the preview started with it): taken now, so the
-        // next picture's preview doesn't start with it too, and put back if no photo took it along.
-        val taken = typed.isNotEmpty() && caption.contains(typed)
-        var captionSent = false
+        // The composer's text went into the caption (the preview started with it): taken now, so the
+        // next picture's preview doesn't start with it too. The caption comes back if no photo took it.
+        var captionSent = caption.isEmpty()
         val started = System.currentTimeMillis()
-        if (taken) inFlight.take(typed)
+        if (!captionSent) inFlight.take(caption)
+        if (typed.isNotEmpty() && caption.contains(typed)) draft = ""
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
         viewModelScope.launch(NonCancellable) {
@@ -264,9 +264,9 @@ class GroupChatViewModel @Inject constructor(
                     // A failed photo that was stored stays as failed (and goes again), caption and
                     // all; one that wasn't leaves its place, and the caption, to the next.
                     val stored = sent || if (album == null) isStoredAlone(caption, started) else isStored(album, index)
-                    if (first && stored) {
+                    if (first && stored && !captionSent) {
                         captionSent = true
-                        if (taken) inFlight.arrived(typed)
+                        inFlight.arrived(caption)
                     }
                     if (stored || album == null) index++
                     // Left the group meanwhile, say: the rest wouldn't go either. Read from the
@@ -274,7 +274,7 @@ class GroupChatViewModel @Inject constructor(
                     if (groups.observeGroup(groupId).first()?.status?.canSend != true) break
                 }
             } finally {
-                if (taken && !captionSent) inFlight.failed(typed)
+                if (!captionSent) inFlight.failed(caption)
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }

@@ -5,19 +5,18 @@ import androidx.lifecycle.SavedStateHandle
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** The message field's text while it goes out as a photo's caption. */
+/** A caption while it goes out with a photo. */
 class TextInFlightTest {
     private val saved = SavedStateHandle()
-    private val composer = TextFieldState("see you at 8")
+    private val composer = TextFieldState()
     private val inFlight = TextInFlight(saved, "k", composer)
 
     /** The chat after Android ended the app: what was saved, and an empty field. */
     private fun afterRestart() = TextFieldState().also { TextInFlight(saved, "k", it) }.text.toString()
 
     @Test
-    fun `it leaves the field at once and is forgotten when a photo took it`() {
+    fun `it is forgotten when a photo took it`() {
         inFlight.take("see you at 8")
-        assertEquals("", composer.text.toString())
         inFlight.arrived("see you at 8")
         assertEquals("", afterRestart())
     }

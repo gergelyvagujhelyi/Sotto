@@ -411,20 +411,28 @@ class ChatViewModel @Inject constructor(
             picked.say(it.resolve(appContext))
             return
         }
-        val replyTo = replyingTo.value
-        val typed = draft.trim()
         if (caption.length > SendMessageUseCase.MAX_MESSAGE_LENGTH) {
             picked.say(UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH).resolve(appContext))
             return
         }
+        viewModelScope.launch {
+            val blocked = whyNotSendable()
+            if (blocked != null) picked.say(blocked.resolve(appContext)) else sendPicked(hd, caption)
+        }
+    }
+
+    private fun sendPicked(hd: Boolean, caption: String) {
         val photos = picked.take()
+        if (photos.isEmpty()) return // a second tap on Send, while the first looked whether it may
+        val replyTo = replyingTo.value
+        val typed = draft.trim()
         val album = if (photos.size > 1) com.sotto.app.domain.model.MediaPayload.newAlbumId() else null
-        // The composer's text goes as the caption (the preview started with it): taken now, so the
-        // next picture's preview doesn't start with it too, and put back if no photo took it along.
-        val taken = typed.isNotEmpty() && caption.contains(typed)
-        var captionSent = false
+        // The composer's text went into the caption (the preview started with it): taken now, so the
+        // next picture's preview doesn't start with it too. The caption comes back if no photo took it.
+        var captionSent = caption.isEmpty()
         val started = System.currentTimeMillis()
-        if (taken) inFlight.take(typed)
+        if (!captionSent) inFlight.take(caption)
+        if (typed.isNotEmpty() && caption.contains(typed)) draft = ""
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
         viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
@@ -461,9 +469,9 @@ class ChatViewModel @Inject constructor(
                     )
                     // Stored, it keeps its caption, and goes again by itself if it failed.
                     val stored = sent || if (album == null) isStoredAlone(caption, started) else isStored(album, index)
-                    if (first && stored) {
+                    if (first && stored && !captionSent) {
                         captionSent = true
-                        if (taken) inFlight.arrived(typed)
+                        inFlight.arrived(caption)
                     }
                     if (stored || album == null) index++
                     if (!sent) {
@@ -475,7 +483,7 @@ class ChatViewModel @Inject constructor(
                 }
                 if (problem != null && _sendError.value == null) _sendError.value = problem
             } finally {
-                if (taken && !captionSent) inFlight.failed(typed)
+                if (!captionSent) inFlight.failed(caption)
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }

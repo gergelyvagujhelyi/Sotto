@@ -24,8 +24,8 @@ private val DraftSaver = listSaver<TextFieldState, Any>(
 )
 
 /**
- * Text taken out of the [composer] to go as a photo's caption. Until a photo has it, it is kept
- * under [key]: it comes back when none does, also after Android ended the app in between.
+ * Captions on their way out with a photo. Until a photo has one, it is kept under [key]: it goes
+ * into the [composer] when none does, also after Android ended the app in between.
  */
 internal class TextInFlight(private val saved: SavedStateHandle, private val key: String, private val composer: TextFieldState) {
     private val texts get() = saved.get<ArrayList<String>>(key).orEmpty()
@@ -37,7 +37,6 @@ internal class TextInFlight(private val saved: SavedStateHandle, private val key
 
     fun take(text: String) {
         saved[key] = ArrayList(texts + text)
-        composer.replaceText("")
     }
 
     /** [text] went with a photo. */
