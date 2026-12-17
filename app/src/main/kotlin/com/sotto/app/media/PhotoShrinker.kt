@@ -96,6 +96,21 @@ object PhotoShrinker {
         }
     }
 
+    /** Copies whose chat ended with them still waiting ([leavePicked]). */
+    private val left: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** The chat these wait in ended, for good or to be put back by Android. */
+    fun leavePicked(uris: List<Uri>) {
+        uris.filter(::isHeld).mapNotNullTo(left) { it.path }
+    }
+
+    /** A chat opens with [uris] waiting in it: they are its own again, and any others left go. */
+    fun claimPicked(uris: List<Uri>) {
+        left.removeAll(uris.mapNotNull { it.path }.toSet())
+        releasePicked(left.map { Uri.fromFile(java.io.File(it)) })
+        left.clear()
+    }
+
     /** At start: the copies the process before didn't live to send. Not those made since. */
     fun clearPicked(context: Context) {
         pickedDir(context).listFiles()?.filter { it.path !in held }?.forEach { it.delete() }

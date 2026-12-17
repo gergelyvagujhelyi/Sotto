@@ -241,15 +241,18 @@ class GroupChatViewModel @Inject constructor(
             var held = emptyList<android.net.Uri>()
             try {
                 var index = 0
+                var dropped = false
                 held = com.sotto.app.media.PhotoShrinker.holdPicked(appContext, photos)
                 for (uri in held) {
                     val photo = com.sotto.app.media.PhotoShrinker.prepare(appContext, uri, hd)
                     if (photo == null) {
                         _error.value = UiText.res(R.string.chat_error_photo_unreadable)
+                        dropped = true
                         continue
                     }
-                    if (photo.hdFailed) _error.value = UiText.res(R.string.chat_error_hd_failed)
-                    if (photo.tooBigToMove) _error.value = UiText.res(R.string.chat_error_gif_too_big)
+                    // Not over a photo that was dropped or not sent: that matters more.
+                    if (photo.hdFailed && !dropped) _error.value = UiText.res(R.string.chat_error_hd_failed)
+                    if (photo.tooBigToMove && !dropped) _error.value = UiText.res(R.string.chat_error_gif_too_big)
                     val first = index == 0
                     val sent = sendMediaNow(
                         MessageMedia(
@@ -261,6 +264,7 @@ class GroupChatViewModel @Inject constructor(
                         if (first) replyTo else null,
                         photo.full?.bytes,
                     )
+                    if (!sent) dropped = true
                     // A failed photo that was stored stays as failed (and goes again), caption and
                     // all; one that wasn't leaves its place, and the caption, to the next.
                     val stored = sent || if (album == null) isCaptionStored(caption, started) else isStored(album, index)

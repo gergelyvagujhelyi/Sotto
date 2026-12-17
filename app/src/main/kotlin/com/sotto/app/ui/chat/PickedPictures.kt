@@ -20,7 +20,8 @@ import kotlinx.coroutines.withContext
 /**
  * The pictures waiting in a chat's photo preview, at most [MediaPayload.MAX_ALBUM]. They belong to
  * the chat, not its screen: one being copied isn't lost when the phone is turned. [scope] is the
- * chat's; what still waits when it ends is deleted.
+ * chat's. What still waits when it ends may be wanted again, as Android also ends it when it only
+ * clears away the screen: the copies go when a chat is opened that doesn't have them.
  */
 class PickedPictures(
     private val context: Context,
@@ -29,7 +30,7 @@ class PickedPictures(
     private val composer: TextFieldState,
 ) {
     /** What goes with them. It starts out as the message field's text each time a preview opens. */
-    val caption = TextFieldState()
+    val caption: TextFieldState = saved.composerState("picked_caption")
 
     var uris by mutableStateOf(
         // A copy from before Android ended the app is gone: nothing is left of it to send.
@@ -45,8 +46,8 @@ class PickedPictures(
     private val borrowed = mutableSetOf<Any>()
 
     init {
-        if (uris.isNotEmpty()) startCaption()
-        scope.coroutineContext.job.invokeOnCompletion { PhotoShrinker.releasePicked(uris) }
+        PhotoShrinker.claimPicked(uris)
+        scope.coroutineContext.job.invokeOnCompletion { PhotoShrinker.leavePicked(uris) }
     }
 
     /** The photo picker's choice, in place of any before. */
@@ -114,7 +115,7 @@ class PickedPictures(
         val alone = uris.isEmpty()
         val all = pictures + uris
         show(all.take(MediaPayload.MAX_ALBUM))
-        if (alone) caption.replaceText(text)
+        if (alone) caption.replaceText(text) else if (text.isNotBlank()) caption.putInFront(text)
         PhotoShrinker.releasePicked(all.drop(MediaPayload.MAX_ALBUM))
     }
 
