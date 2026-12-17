@@ -39,6 +39,10 @@ enum class MediaKind(
  * The media of a message, as the chat shows it: its kind and format, and for a voice
  * message its length, for a photo its size in pixels (0 when unknown). The bytes
  * themselves are on disk, encrypted (MediaStore).
+ *
+ * A photo with a length is a moving picture (a GIF or animated WebP): its own bytes when they
+ * fit in the message, otherwise a still of it with the moving one as its full-size copy ([hd]).
+ * Older versions of Sotto show a still either way.
  */
 data class MessageMedia(
     val kind: MediaKind,
@@ -61,7 +65,10 @@ data class MessageMedia(
     val album: String? = null,
     /** Its place in the album, from 0 (the one with the caption): how the album orders its photos. */
     val albumIndex: Int = 0,
-)
+) {
+    /** A GIF or animated WebP. What its sender says: the bytes are checked before they play. */
+    val moving: Boolean get() = kind == MediaKind.PHOTO && durationMs > 0
+}
 
 /** Where a file (MediaKind.FILE) is: on its way up, waiting to be fetched, here, or gone. */
 enum class FileState(val wire: String) {

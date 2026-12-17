@@ -472,11 +472,11 @@ class MessageRepositoryImpl @Inject constructor(
         sendEnvelope(ready, me, wirePayload(ready, me))
     }
 
-    /** Forgets a photo's HD copy: its file, its key and its place in the store. */
+    /** Forgets a photo's HD copy: its file, its key and its place in the store. A GIF's was the moving one: it's a still now. */
     private suspend fun dropHd(entity: MessageEntity): MessageEntity {
         mediaStore.delete(entity.id + com.sotto.app.data.media.MediaStore.HD_SUFFIX)
         messageDao.clearHd(entity.id)
-        return entity.copy(hdKey = null, attachmentId = null, mediaState = null, mediaSize = 0)
+        return entity.copy(hdKey = null, attachmentId = null, mediaState = null, mediaSize = 0, mediaDurationMs = 0)
     }
 
     /** Encrypts, signs and sends our stored message [entity] with [payload]; marks it SENT. */

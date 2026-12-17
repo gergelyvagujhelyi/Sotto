@@ -1,6 +1,7 @@
 package com.sotto.app.ui.chat
 
 import android.util.Log
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -18,6 +19,7 @@ import com.sotto.app.domain.repository.GroupRepository
 import com.sotto.app.domain.repository.MessageRepository
 import com.sotto.app.domain.usecase.SendMessageUseCase
 import com.sotto.app.ui.text.UiText
+import com.sotto.app.ui.text.resolve
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -43,6 +45,7 @@ class GroupChatViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
     private val groups: GroupRepository,
     private val messageRepository: MessageRepository,
+    conversationRepository: com.sotto.app.domain.repository.ConversationRepository,
     @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
     private val webSocketClient: com.sotto.app.data.remote.WebSocketClient,
 ) : ViewModel() {
@@ -50,6 +53,10 @@ class GroupChatViewModel @Inject constructor(
     val groupId: String = savedStateHandle["groupId"] ?: ""
 
     val group: StateFlow<Group?> = groups.observeGroup(groupId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** See ChatViewModel.blockedIds: a blocked member's messages from before stay in the group. */
+    val blockedIds: StateFlow<Set<String>?> = conversationRepository.blockedIds()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     /** Null until the database has answered. */
@@ -70,10 +77,13 @@ class GroupChatViewModel @Inject constructor(
     val readUpTo: StateFlow<Map<String, List<String>>> = groups.observeReadUpTo(groupId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    val composerText: StateFlow<String> = savedStateHandle.getStateFlow(KEY_DRAFT, "")
+    val composer: TextFieldState = savedStateHandle.composerState(KEY_DRAFT)
     private var draft: String
-        get() = composerText.value
-        set(value) { savedStateHandle[KEY_DRAFT] = value }
+        get() = composer.text.toString()
+        set(value) = composer.replaceText(value)
+
+    /** The pictures in the photo preview. */
+    val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
     private val replyingToId: StateFlow<String?> = savedStateHandle.getStateFlow(KEY_REPLY_TO, null)
     val replyingTo: StateFlow<Message?> =
@@ -99,10 +109,6 @@ class GroupChatViewModel @Inject constructor(
 
     private val _openFile = MutableSharedFlow<ChatViewModel.OpenedFile>(extraBufferCapacity = 1)
     val openFile: SharedFlow<ChatViewModel.OpenedFile> = _openFile
-
-    fun updateComposer(text: String) {
-        draft = text
-    }
 
     fun startReply(message: Message) {
         savedStateHandle[KEY_REPLY_TO] = message.id
@@ -205,53 +211,79 @@ class GroupChatViewModel @Inject constructor(
         }
     }
 
-    /** Sends the photos at [uris] as one album; see ChatViewModel.sendPhotos. */
-    fun sendPhotos(uris: List<android.net.Uri>, hd: Boolean = false, caption: String = "") {
-        if (uris.isEmpty() || !canSend()) return
-        val replyTo = replyingTo.value
-        val composer = draft.trim()
-        if (caption.length > SendMessageUseCase.MAX_MESSAGE_LENGTH) {
-            _error.value = UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH)
+    /** Sends the photos in the preview ([picked]) as one album; see ChatViewModel.sendPhotos. */
+    fun sendPhotos(hd: Boolean = false, caption: String = "") {
+        if (picked.uris.isEmpty()) return
+        // Refused, they stay in the preview, caption and all.
+        if (group.value?.status?.canSend != true) {
+            picked.say(appContext.getString(R.string.group_composer_cant_send))
             return
         }
-        val picked = uris.take(MediaPayload.MAX_ALBUM)
-        val album = if (picked.size > 1) MediaPayload.newAlbumId() else null
+        val replyTo = replyingTo.value
+        val typed = draft.trim()
+        if (caption.length > SendMessageUseCase.MAX_MESSAGE_LENGTH) {
+            picked.say(UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH).resolve(appContext))
+            return
+        }
+        val photos = picked.take()
+        val album = if (photos.size > 1) MediaPayload.newAlbumId() else null
+        // The composer's text went into the caption (the preview started with it): taken now, so the
+        // next picture's preview doesn't start with it too. The caption comes back if no photo took it.
+        var captionSent = caption.isEmpty()
+        val started = System.currentTimeMillis()
+        if (typed.isNotEmpty() && caption.contains(typed)) draft = ""
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
         viewModelScope.launch(NonCancellable) {
             var held = emptyList<android.net.Uri>()
             try {
                 var index = 0
-                held = com.sotto.app.media.PhotoShrinker.holdPicked(appContext, picked)
+                var dropped = false
+                held = com.sotto.app.media.PhotoShrinker.holdPicked(appContext, photos)
                 for (uri in held) {
                     val photo = com.sotto.app.media.PhotoShrinker.prepare(appContext, uri, hd)
                     if (photo == null) {
                         _error.value = UiText.res(R.string.chat_error_photo_unreadable)
+                        dropped = true
                         continue
                     }
-                    if (photo.hdFailed) _error.value = UiText.res(R.string.chat_error_hd_failed)
+                    // Not over a photo that was dropped or not sent: that matters more.
+                    if (photo.hdFailed && !dropped) _error.value = UiText.res(R.string.chat_error_hd_failed)
+                    if (photo.tooBigToMove && !dropped) _error.value = UiText.res(R.string.chat_error_gif_too_big)
                     val first = index == 0
                     val sent = sendMediaNow(
-                        MessageMedia(MediaKind.PHOTO, "image/jpeg", width = photo.normal.width, height = photo.normal.height, album = album, albumIndex = index),
+                        MessageMedia(
+                            MediaKind.PHOTO, photo.normal.mime, durationMs = photo.durationMs,
+                            width = photo.normal.width, height = photo.normal.height, album = album, albumIndex = index,
+                        ),
                         photo.normal.bytes,
                         if (first) caption else "",
                         if (first) replyTo else null,
                         photo.full?.bytes,
                     )
+                    if (!sent) dropped = true
                     // A failed photo that was stored stays as failed (and goes again), caption and
                     // all; one that wasn't leaves its place, and the caption, to the next.
-                    if (sent || album == null || isStored(album, index)) index++
-                    if (first && sent && composer.isNotEmpty() && draft.trim() == composer && caption.contains(composer)) draft = ""
+                    val stored = sent || if (album == null) isCaptionStored(caption, started) else isStored(album, index)
+                    if (first && stored) captionSent = true
+                    if (stored || album == null) index++
                     // Left the group meanwhile, say: the rest wouldn't go either. Read from the
                     // repository: the screen's flow stops a few seconds after the user leaves it.
                     if (groups.observeGroup(groupId).first()?.status?.canSend != true) break
                 }
             } finally {
-                com.sotto.app.media.PhotoShrinker.releasePicked(appContext, held)
+                if (!captionSent) composer.putInFront(caption)
+                com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }
         }
     }
+
+    /** Whether a photo of ours with [caption] sent since [started] is in the chat, even if its send failed. */
+    private suspend fun isCaptionStored(caption: String, started: Long): Boolean =
+        groups.observeMessages(groupId).first().any {
+            it.isOutgoing && it.media?.kind == MediaKind.PHOTO && it.plaintext == caption && it.timestamp.toEpochMilliseconds() >= started
+        }
 
     /** Whether our photo [index] of [album] is in the chat (stored, even if its send failed). */
     private suspend fun isStored(album: String, index: Int): Boolean =
@@ -419,7 +451,7 @@ class GroupChatViewModel @Inject constructor(
 
     private companion object {
         const val TAG = "GroupChatVM"
-        const val KEY_DRAFT = "group_composer_draft"
+        const val KEY_DRAFT = "group_composer"
         const val KEY_REPLY_TO = "group_composer_reply_to"
     }
 }

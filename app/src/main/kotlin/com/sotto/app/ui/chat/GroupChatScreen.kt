@@ -44,11 +44,11 @@ fun GroupChatScreen(
 ) {
     val group by viewModel.group.collectAsState()
     val messages by viewModel.messages.collectAsState()
+    val blockedIds by viewModel.blockedIds.collectAsState()
     val members by viewModel.members.collectAsState()
     val reactions by viewModel.reactions.collectAsState()
     val progress by viewModel.progress.collectAsState()
     val readUpTo by viewModel.readUpTo.collectAsState()
-    val composerText by viewModel.composerText.collectAsState()
     val replyingTo by viewModel.replyingTo.collectAsState()
     val error by viewModel.error.collectAsState()
     val fileProgress by viewModel.fileProgress.collectAsState()
@@ -136,7 +136,8 @@ fun GroupChatScreen(
         isEncrypted = true,
         messages = messages.orEmpty(),
         historyLoaded = messages != null,
-        composerText = composerText,
+        composer = viewModel.composer,
+        picked = viewModel.picked,
         needsSessionReset = false,
         peerDeleted = false,
         isReEstablishing = false,
@@ -145,7 +146,6 @@ fun GroupChatScreen(
         snackbarHostState = snackbarHostState,
         onBack = { if (lifecycleOwner.lifecycle.currentState == Lifecycle.State.RESUMED) onBack() },
         onCall = {},
-        onComposerChange = viewModel::updateComposer,
         onSend = viewModel::send,
         onRetry = viewModel::retry,
         onReEstablishSession = {},
@@ -163,8 +163,9 @@ fun GroupChatScreen(
         onUnsend = viewModel::unsend,
         onUnsendAlbum = viewModel::unsendAll,
         onSendVoice = viewModel::sendVoice,
-        onSendPhotos = { uris, hd, caption -> viewModel.sendPhotos(uris, hd, caption) },
+        onSendPhotos = viewModel::sendPhotos,
         loadHd = viewModel::loadHd,
+        blockedIds = blockedIds,
         onSendFile = viewModel::sendFile,
         checkMediaAllowed = { status == GroupStatus.ACTIVE },
         onFileTap = viewModel::onFileTap,
