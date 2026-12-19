@@ -581,6 +581,23 @@ async def test_what_the_buffer_holds_comes_before_the_copies():
     assert [json.loads(p)["type"] for p in fresh.sent] == ["call_offer", "call_answer"]
 
 
+async def test_an_answer_the_relay_had_kept_is_copied_when_a_flush_delivers_it():
+    """The caller had no socket when the answer came; the one it signs in on may stall too."""
+    mgr = WebSocketManager()
+    await logged_in(mgr, "bob", FakeSocket())
+    await logged_in(mgr, "alice", FakeSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer")
+    await mgr.disconnect("alice", next(iter(mgr._connections["alice"])))
+    assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer") is False  # kept
+    stalls = FakeSocket()
+    await mgr.register("alice", stalls)
+    await mgr.flush_pending_signals("alice", stalls)
+    fresh = FakeSocket()
+    await mgr.register("alice", fresh)
+    await mgr.flush_pending_signals("alice", fresh)
+    assert [json.loads(p)["type"] for p in fresh.sent] == ["call_answer"]
+
+
 async def test_a_second_try_of_a_signal_is_kept_once():
     """The app sends a call signal again on a fresh connection when the relay is slow to answer:
     both copies come, and the second mustn't take another place."""

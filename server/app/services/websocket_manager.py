@@ -371,6 +371,7 @@ class WebSocketManager:
                     await self.flush_pending_signals(user_id, others[-1])
                 return
             logger.info("Delivered pending call signal to %s", user_id[:8])
+            await self._copy_if_answer(user_id, payload)
         # Then the copies of what went to the phone's last sockets: after what the buffer held,
         # which can be more pressing (a restart of a call that has connected). They stay where
         # they are, for any later socket (AnswerCopies.current); a socket that signed in meanwhile
@@ -724,6 +725,21 @@ class WebSocketManager:
             if newer:
                 await asyncio.gather(*(self._send(recipient_id, ws, payload) for ws in newer))
         return True
+
+    async def _copy_if_answer(self, caller_id: str, payload: str) -> None:
+        """A flush delivered a signal the relay had kept: if it is the callee's answer or candidate,
+        a copy is kept too, as for one delivered at once. The socket that took it may be no better
+        than the one that wasn't there."""
+        kind = _signal_type_of(payload)
+        if kind not in ("call_answer", _ICE_SIGNAL):
+            return
+        fields = _signal_fields(payload)
+        sender, call_id = fields.get("sender_id"), fields.get("call_id")
+        if not sender or not call_id:
+            return
+        async with self._lock:
+            if self._callee_to_caller(kind, sender, caller_id, call_id):
+                self._answer_copies.keep(caller_id, sender, payload)
 
     def _callee_to_caller(self, signal_type: str, sender_id: str, recipient_id: str, call_id: str) -> bool:
         """Whether this is the callee's answer, or one of the callee's ICE candidates, for a call
