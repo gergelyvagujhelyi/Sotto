@@ -41,12 +41,11 @@ def test_a_candidate_doesnt_push_out_an_answer():
     assert [p for _, p in copies["alice"]] == answers
 
 
-def test_take_and_put_back_keep_the_counts():
-    copies = _store()
-    copies.keep("alice", "bob", _signal("call_answer"))
-    copies.keep("alice", "bob", _signal("call_ice_candidate"))
-    taken = copies.take("alice")
+def test_copies_stay_for_every_later_socket_until_they_expire():
+    copies = _store(ttl=120)
+    answer = _signal("call_answer")
+    copies.keep("alice", "bob", answer, kept_at=0)
+    assert copies.current("alice", now=60) == [answer]
+    assert copies.current("alice", now=100) == [answer]  # a socket that took them may have died too
+    assert copies.current("alice", now=121) == []
     assert copies.bytes == 0 and copies.sender_bytes("bob") == 0 and "alice" not in copies
-    copies.put_back("alice", taken[1:])
-    assert [p for _, p in copies["alice"]] == [taken[1][1]]
-    assert copies.bytes == copies.sender_bytes("bob") == len(taken[1][1])

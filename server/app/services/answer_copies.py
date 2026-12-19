@@ -3,7 +3,7 @@
 The relay passes a call's signals on to the open sockets of the other phone. A socket that died
 without closing still takes the send, and on 2026-12-19 a caller's phone kept calling a phone that
 had answered. WebSocketManager keeps a copy of what the callee sent the caller here, for
-``ttl`` seconds, and hands it to the caller's next socket.
+``ttl`` seconds, and hands it to every socket of the caller's that signs in meanwhile.
 
 Kept apart from the call-signal buffer: the copies mostly go unused (the caller's socket worked),
 so they mustn't take a buffered signal's place or the callee's share of that buffer. Limits:
@@ -110,18 +110,12 @@ class AnswerCopies:
             return False  # every place holds an answer
         return 0
 
-    def take(self, caller_id: str, now: Optional[float] = None) -> list[tuple[float, str, str]]:
-        """Remove and return the caller's copies that haven't expired, oldest first."""
+    def current(self, caller_id: str, now: Optional[float] = None) -> list[str]:
+        """The caller's copies that haven't expired, oldest first. They stay: a socket that takes
+        them may be dying too, and a phone drops a signal it has had already."""
         now = time.monotonic() if now is None else now
-        copies = self._copies.pop(caller_id, [])
-        for entry in copies:
-            self._uncount(entry)
-        return [e for e in copies if now - e[0] <= self.ttl]
-
-    def put_back(self, caller_id: str, entries: list[tuple[float, str, str]]) -> None:
-        """Copies a flush couldn't deliver (from take): kept again, as they were."""
-        for kept_at, payload, sender_id in entries:
-            self.keep(caller_id, sender_id, payload, kept_at)
+        self.prune(now, only=caller_id)
+        return [p for _, p, _ in self._copies.get(caller_id, [])]
 
     def drop_call(self, caller_id: str, call: tuple[str, str]) -> None:
         """The call (callee, call id) is over: its copies are no use to the caller."""

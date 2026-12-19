@@ -349,19 +349,16 @@ class WebSocketManager:
                 conns[websocket] = True
             signals = self._pending_call_signals.pop(user_id, [])
             self._pending_signal_bytes -= sum(len(p) for _, p in signals)
-            copies = self._answer_copies.take(user_id, now)
-        # First the copies of what went to the phone's last socket (they came before anything kept
-        # since); one the buffer holds as well goes once.
+            copies = self._answer_copies.current(user_id, now)
+        # First the copies of what went to the phone's last sockets (they came before anything
+        # kept since); one the buffer holds as well goes once. They stay where they are, for any
+        # later socket (AnswerCopies.current).
         signals = [(ts, p) for ts, p in signals if now - ts <= _PENDING_SIGNAL_TTL]
         held = {p for _, p in signals}
-        copies = [c for c in copies if c[1] not in held]
-        for i, (_, payload, _) in enumerate(copies):
+        for payload in [p for p in copies if p not in held]:
             if not await self._send(user_id, websocket, payload):
-                # The socket died: the copies that didn't go wait for the next one, and so does
-                # everything the buffer held; one of the user's sockets that signed in meanwhile
-                # (its flush found nothing) gets them now.
-                async with self._lock:
-                    self._answer_copies.put_back(user_id, copies[i:])
+                # The socket died: everything the buffer held waits for the next one; one of the
+                # user's sockets that signed in meanwhile (its flush found nothing) gets it now.
                 await self._requeue_signals(user_id, signals)
                 async with self._lock:
                     others = [ws for ws in self._ready_sockets(user_id) if ws is not websocket]
@@ -573,10 +570,11 @@ class WebSocketManager:
                 # Ended by the callee (copies kept for the recipient) or by the caller (for the sender).
                 self._answer_copies.drop_call(recipient_id, (sender_id, call_id))
                 self._answer_copies.drop_call(sender_id, (recipient_id, call_id))
-            # Nor is anything of the call's kept from now on: a copy of the answer held back on a
-            # stalled line can still come after the hangup.
-            self._offered.pop((recipient_id, sender_id, call_id), None)
-            self._offered.pop((sender_id, recipient_id, call_id), None)
+                # Nor is anything of the call's kept from now on (in the same step, see
+                # relay_call_signal): a copy of the answer held back on a stalled line can still
+                # come after the hangup.
+                self._offered.pop((recipient_id, sender_id, call_id), None)
+                self._offered.pop((sender_id, recipient_id, call_id), None)
 
         async with self._lock:
             sockets = self._ready_sockets(recipient_id)
@@ -714,13 +712,16 @@ class WebSocketManager:
         if signal_type in _CALL_ENDING_SIGNALS and not kept:
             # Also for the phone's next socket, in case this one was already dead.
             await self._store_pending_signal(recipient_id, payload, signal_type, sender_id, ttl=_DELIVERED_COPY_TTL)
-        elif not kept and self._callee_to_caller(signal_type, sender_id, recipient_id, call_id):
+        elif not kept and signal_type in ("call_answer", _ICE_SIGNAL):
             # The same for the answer and what the call needs with it (_ANSWER_COPY_TTL). A socket
             # of the caller's that signed in while this send was under way has had its delivery of
             # the copies already: it gets this one now (and the copy stays, in case it dies too).
+            # Checked and kept in one step: a hangup (under the same lock) can't come in between.
+            newer = []
             async with self._lock:
-                self._answer_copies.keep(recipient_id, sender_id, payload)
-                newer = [ws for ws in self._ready_sockets(recipient_id) if ws not in sockets]
+                if self._callee_to_caller(signal_type, sender_id, recipient_id, call_id):
+                    self._answer_copies.keep(recipient_id, sender_id, payload)
+                    newer = [ws for ws in self._ready_sockets(recipient_id) if ws not in sockets]
             if newer:
                 await asyncio.gather(*(self._send(recipient_id, ws, payload) for ws in newer))
         return True

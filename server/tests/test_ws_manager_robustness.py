@@ -611,7 +611,7 @@ async def test_a_second_try_of_a_candidate_joins_a_waiting_offer_once():
     assert [t for t, _ in mgr._unconfirmed[("bob", "c1")].signals] == ["call_offer", "call_ice_candidate"]
 
 
-async def test_copies_a_flush_couldnt_deliver_wait_for_the_next_socket():
+async def test_copies_go_to_every_socket_that_signs_in_until_they_expire():
     mgr = WebSocketManager()
     stale = FakeSocket()
     await logged_in(mgr, "alice", stale)
@@ -623,12 +623,12 @@ async def test_copies_a_flush_couldnt_deliver_wait_for_the_next_socket():
     broken = BreaksAfter(ok=1)
     await mgr.register("alice", broken)
     await mgr.flush_pending_signals("alice", broken)
-    assert [json.loads(p)["type"] for _, p in mgr._answer_copies["alice"]] == ["call_ice_candidate"]
+    assert [json.loads(p)["type"] for p in broken.sent] == ["call_answer"]
 
-    fresh = FakeSocket()
+    fresh = FakeSocket()  # the one that took the answer may have been dying as well
     await mgr.register("alice", fresh)
     await mgr.flush_pending_signals("alice", fresh)
-    assert [json.loads(p)["type"] for p in fresh.sent] == ["call_ice_candidate"]
+    assert [json.loads(p)["type"] for p in fresh.sent] == ["call_answer", "call_ice_candidate"]
 
 
 async def test_an_answer_to_a_call_nobody_offered_is_not_kept():
