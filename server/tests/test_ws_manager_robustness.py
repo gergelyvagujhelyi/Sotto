@@ -447,6 +447,45 @@ async def test_answer_copies_take_no_place_in_the_buffer_nor_the_callees_share()
     assert mgr._answer_copy_bytes == sum(len(p) for _, p in mgr._answer_copies["alice"])
 
 
+async def test_the_answer_outlasts_its_candidates_in_a_full_store():
+    """The callee answers, then sends more candidates than there are places (IPv4 and IPv6, Wi-Fi
+    and mobile, a restart): the caller must still get the answer."""
+    mgr = WebSocketManager()
+    await logged_in(mgr, "alice", FakeSocket())
+    await logged_in(mgr, "bob", FakeSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer")
+    assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
+    for i in range(wsm._ANSWER_COPIES_PER_USER + 3):
+        assert await mgr.relay_call_signal("bob", "alice", "call_ice_candidate", "c1", f"ice{i}")
+    kinds = [json.loads(p)["type"] for _, p in mgr._answer_copies["alice"]]
+    assert kinds[0] == "call_answer" and len(kinds) == wsm._ANSWER_COPIES_PER_USER
+    assert mgr._answer_copy_bytes == sum(len(p) for _, p in mgr._answer_copies["alice"])
+
+
+async def test_a_full_byte_budget_keeps_its_count_right_and_takes_new_copies_once_old_ones_expire(monkeypatch):
+    mgr = WebSocketManager()
+    start = time.monotonic()
+    clock = {"now": start}
+    monkeypatch.setattr(wsm.time, "monotonic", lambda: clock["now"])
+    big = "x" * 1000
+    monkeypatch.setattr(wsm, "_MAX_ANSWER_COPY_BYTES", 3 * len(json.dumps({"type": "call_answer", "sender_id": "bob", "call_id": "c0", "encrypted_payload": big, "signature": ""})) + 10)
+    await logged_in(mgr, "bob", FakeSocket())
+    for i in range(4):  # four callers, room for three
+        await logged_in(mgr, f"caller{i}", FakeSocket())
+        assert await mgr.relay_call_signal(f"caller{i}", "bob", "call_offer", f"c{i}", "offer")
+        assert await mgr.relay_call_signal("bob", f"caller{i}", "call_answer", f"c{i}", big)
+    assert "caller3" not in mgr._answer_copies  # no room: not kept, nothing else lost
+    assert len(mgr._answer_copies) == 3
+    assert mgr._answer_copy_bytes == sum(len(p) for c in mgr._answer_copies.values() for _, p in c)
+
+    clock["now"] = start + wsm._ANSWER_COPY_TTL + 1
+    await logged_in(mgr, "caller4", FakeSocket())
+    assert await mgr.relay_call_signal("caller4", "bob", "call_offer", "c4", "offer")
+    assert await mgr.relay_call_signal("bob", "caller4", "call_answer", "c4", big)
+    assert list(mgr._answer_copies) == ["caller4"]  # the expired ones made room
+    assert mgr._answer_copy_bytes == sum(len(p) for _, p in mgr._answer_copies["caller4"])
+
+
 async def test_a_hangup_from_either_phone_drops_the_calls_answer_copies():
     for ender, other in (("bob", "alice"), ("alice", "bob")):
         mgr = WebSocketManager()

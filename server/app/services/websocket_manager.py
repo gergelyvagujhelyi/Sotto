@@ -707,26 +707,44 @@ class WebSocketManager:
 
     def _keep_answer_copy_locked(self, caller_id: str, payload: str, kept_at: float) -> None:
         """Keep a copy of the callee's answer or candidate for the caller's next socket, apart from
-        the buffer (_ANSWER_COPIES_PER_USER, _MAX_ANSWER_COPY_BYTES). Caller holds the lock."""
+        the buffer (_ANSWER_COPIES_PER_USER, _MAX_ANSWER_COPY_BYTES). Caller holds the lock.
+
+        Past the per-caller cap a candidate gives way, the oldest; an answer only when no candidate
+        is left: the answer is what the caller waits for. Past the byte cap the copy isn't kept."""
         now = time.monotonic()
-        copies = self._answer_copies.setdefault(caller_id, [])
-        fresh = [(ts, p) for ts, p in copies if now - ts <= _ANSWER_COPY_TTL]
-        self._answer_copy_bytes -= sum(len(p) for _, p in copies) - sum(len(p) for _, p in fresh)
-        copies[:] = fresh
+        self._prune_answer_copies(now, only=caller_id)
+        copies = self._answer_copies.get(caller_id, [])
         if any(p == payload for _, p in copies):
             return  # a second try of the callee's: kept once
-        if len(copies) >= _ANSWER_COPIES_PER_USER:
-            self._answer_copy_bytes -= len(copies.pop(0)[1])
         if self._answer_copy_bytes + len(payload) > _MAX_ANSWER_COPY_BYTES:
-            for uid in list(self._answer_copies):
-                kept = [(ts, p) for ts, p in self._answer_copies[uid] if now - ts <= _ANSWER_COPY_TTL]
-                self._answer_copy_bytes -= sum(len(p) for _, p in self._answer_copies[uid]) - sum(len(p) for _, p in kept)
-                self._answer_copies[uid] = kept
-        if self._answer_copy_bytes + len(payload) <= _MAX_ANSWER_COPY_BYTES:
-            copies.append((kept_at, payload))
-            self._answer_copy_bytes += len(payload)
-        for uid in [u for u, c in self._answer_copies.items() if not c]:
-            del self._answer_copies[uid]
+            self._prune_answer_copies(now)
+            if self._answer_copy_bytes + len(payload) > _MAX_ANSWER_COPY_BYTES:
+                return
+        copies = self._answer_copies.setdefault(caller_id, [])
+        if len(copies) >= _ANSWER_COPIES_PER_USER:
+            ice = [i for i, (_, p) in enumerate(copies) if _signal_type_of(p) == _ICE_SIGNAL]
+            if ice:
+                gone = ice[0]
+            elif _signal_type_of(payload) == _ICE_SIGNAL:
+                return  # every place holds an answer
+            else:
+                gone = 0
+            self._answer_copy_bytes -= len(copies.pop(gone)[1])
+        copies.append((kept_at, payload))
+        self._answer_copy_bytes += len(payload)
+
+    def _prune_answer_copies(self, now: float, only: Optional[str] = None) -> None:
+        """Drop expired answer copies, of one caller or of all. Caller holds the lock."""
+        for uid in [only] if only is not None else list(self._answer_copies):
+            copies = self._answer_copies.get(uid)
+            if copies is None:
+                continue
+            kept = [(ts, p) for ts, p in copies if now - ts <= _ANSWER_COPY_TTL]
+            self._answer_copy_bytes -= sum(len(p) for _, p in copies) - sum(len(p) for _, p in kept)
+            if kept:
+                copies[:] = kept
+            else:
+                del self._answer_copies[uid]
 
     def _drop_answer_copies_locked(self, caller_id: str, call: tuple) -> None:
         """The call is over: its copies are no use to the caller. Caller holds the lock."""
