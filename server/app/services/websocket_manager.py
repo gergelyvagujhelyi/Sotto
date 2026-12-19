@@ -32,6 +32,9 @@ MAX_WS_CONNECTIONS_PER_USER = 5
 # offer whose app doesn't answer (ringing, busy, reject, hangup) within this many
 # seconds is presumed unread: see park_unconfirmed_offer.
 OFFER_CONFIRM_SECONDS = 3.0
+# Signals only a call that has connected sends (a restart of its path, verifying by call): the
+# caller has had the answer, so the relay keeps no copies of the call's any more.
+_CONNECTED_CALL_SIGNALS = frozenset({"call_ice_restart", "call_verify"})
 _CONFIRMING_SIGNALS = frozenset({"call_ringing", "call_answer", "call_busy", "call_reject", "call_hangup"})
 # Signals that end a call. Delivered to a socket, a copy is kept for _DELIVERED_COPY_TTL as well:
 # a socket that died without closing (a phone losing its network mid-call) still takes the
@@ -350,21 +353,9 @@ class WebSocketManager:
             signals = self._pending_call_signals.pop(user_id, [])
             self._pending_signal_bytes -= sum(len(p) for _, p in signals)
             copies = self._answer_copies.current(user_id, now)
-        # First the copies of what went to the phone's last sockets (they came before anything
-        # kept since); one the buffer holds as well goes once. They stay where they are, for any
-        # later socket (AnswerCopies.current).
         signals = [(ts, p) for ts, p in signals if now - ts <= _PENDING_SIGNAL_TTL]
         held = {p for _, p in signals}
-        for payload in [p for p in copies if p not in held]:
-            if not await self._send(user_id, websocket, payload):
-                # The socket died: everything the buffer held waits for the next one; one of the
-                # user's sockets that signed in meanwhile (its flush found nothing) gets it now.
-                await self._requeue_signals(user_id, signals)
-                async with self._lock:
-                    others = [ws for ws in self._ready_sockets(user_id) if ws is not websocket]
-                if others:
-                    await self.flush_pending_signals(user_id, others[-1])
-                return
+        copies = [p for p in copies if p not in held]  # one the buffer holds as well goes once
         for i, payload in enumerate(_mark_ended_offers(signals, now)):
             if not await self._send(user_id, websocket, payload):
                 # The socket died mid-flush: keep the undelivered signals (the failed
@@ -380,6 +371,13 @@ class WebSocketManager:
                     await self.flush_pending_signals(user_id, others[-1])
                 return
             logger.info("Delivered pending call signal to %s", user_id[:8])
+        # Then the copies of what went to the phone's last sockets: after what the buffer held,
+        # which can be more pressing (a restart of a call that has connected). They stay where
+        # they are, for any later socket (AnswerCopies.current); a socket that signed in meanwhile
+        # had them in its own flush.
+        for payload in copies:
+            if not await self._send(user_id, websocket, payload):
+                return
 
     async def _requeue_signals(self, user_id: str, signals: list[tuple[float, str]]) -> None:
         """Put signals a flush couldn't deliver back in front of any buffered since,
@@ -565,14 +563,15 @@ class WebSocketManager:
                 self._note_answered(callee_id=sender_id, caller_id=recipient_id, call_id=call_id)
         if signal_type == "call_hangup":
             self._unconfirmed.pop((recipient_id, call_id), None)
-        if signal_type in _CALL_ENDING_SIGNALS:
+        if signal_type in _CALL_ENDING_SIGNALS or signal_type in _CONNECTED_CALL_SIGNALS:
             async with self._lock:
-                # Ended by the callee (copies kept for the recipient) or by the caller (for the sender).
+                # Ended, or connected (the caller had the answer), by the callee (copies kept for
+                # the recipient) or by the caller (for the sender): the copies are no use any more.
                 self._answer_copies.drop_call(recipient_id, (sender_id, call_id))
                 self._answer_copies.drop_call(sender_id, (recipient_id, call_id))
                 # Nor is anything of the call's kept from now on (in the same step, see
                 # relay_call_signal): a copy of the answer held back on a stalled line can still
-                # come after the hangup.
+                # come after the hangup, and a restart's candidates are no answer.
                 self._offered.pop((recipient_id, sender_id, call_id), None)
                 self._offered.pop((sender_id, recipient_id, call_id), None)
 

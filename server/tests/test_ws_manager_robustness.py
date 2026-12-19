@@ -553,6 +553,34 @@ async def test_a_caller_socket_that_signs_in_during_the_answers_send_gets_it(mon
     assert [json.loads(p)["type"] for p in fresh.sent] == ["call_answer"]
 
 
+async def test_a_connected_calls_restart_ends_its_answer_copies():
+    """Once the call has connected, a caller signing in again (a network change) needn't get them,
+    and the restart's candidates aren't copied."""
+    for sender, recipient in (("alice", "bob"), ("bob", "alice")):
+        mgr = WebSocketManager()
+        await logged_in(mgr, "alice", FakeSocket())
+        await logged_in(mgr, "bob", FakeSocket())
+        assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer")
+        assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
+        assert await mgr.relay_call_signal(sender, recipient, "call_ice_restart", "c1", "restart")
+        assert await mgr.relay_call_signal("bob", "alice", "call_ice_candidate", "c1", "ice")
+        assert "alice" not in mgr._answer_copies
+
+
+async def test_what_the_buffer_holds_comes_before_the_copies():
+    mgr = WebSocketManager()
+    await logged_in(mgr, "alice", FakeSocket())
+    await logged_in(mgr, "bob", FakeSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer")
+    assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
+    other = _call_signal("call_offer", "c2", sender="carol")
+    await _store(mgr, "alice", [other])
+    fresh = FakeSocket()
+    await mgr.register("alice", fresh)
+    await mgr.flush_pending_signals("alice", fresh)
+    assert [json.loads(p)["type"] for p in fresh.sent] == ["call_offer", "call_answer"]
+
+
 async def test_a_second_try_of_a_signal_is_kept_once():
     """The app sends a call signal again on a fresh connection when the relay is slow to answer:
     both copies come, and the second mustn't take another place."""
