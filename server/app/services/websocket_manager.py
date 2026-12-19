@@ -95,6 +95,8 @@ _MAX_ANSWER_COPY_BYTES = 8 * 1024 * 1024
 # An offer that waited here longer than this is over even without its hangup: no caller calls
 # longer (the app's RINGING_TIMEOUT_MS, 60 s; 35 s before 2026-12-07), plus a margin.
 _CALLER_GIVES_UP = 65  # seconds
+# A signal kept again (the same one) is kept longer only if that adds more than this.
+_REFRESH_AFTER = 10  # seconds
 _SENDER_ACCOUNTING_HIGH_WATER = 2000
 _ICE_SIGNAL = "call_ice_candidate"
 # A peer that stops reading must not block senders (or the manager) forever.
@@ -470,10 +472,16 @@ class WebSocketManager:
             return online
         pending = self._pending_call_signals.get(recipient_id, [])
         for i, (ts, p) in enumerate(pending):
-            if p == payload:
+            if p == payload and now - ts <= _PENDING_SIGNAL_TTL:
                 # The same signal again (a second try of the sender's, sent on a fresh connection
-                # while the first was on its way): kept once, for the longer of the two times.
-                pending[i] = (max(ts, stored_at), p)
+                # while the first was on its way): kept once. Kept longer only when that is worth
+                # more than a few seconds (a hangup's copy, kept 30 s, that is then kept for a phone
+                # that isn't connected), and charged as a new signal would be: refreshed for free,
+                # a signal sent over and over would stay without counting against the sender's share.
+                if stored_at > ts + _REFRESH_AFTER and (
+                    not sender_id or self._charge_sender(sender_id, len(payload), now, stored_at)
+                ):
+                    pending[i] = (stored_at, p)
                 return []
         if sender_id and not self._charge_sender(sender_id, len(payload), now, stored_at):
             logger.warning("Signal buffer share used up by %s; dropping %s", sender_id[:8], signal_type)

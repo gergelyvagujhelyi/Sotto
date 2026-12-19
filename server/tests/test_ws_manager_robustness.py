@@ -515,6 +515,38 @@ async def test_a_second_try_of_a_signal_is_kept_once():
     assert len(mgr._answer_copies["alice"]) == 1
 
 
+async def test_a_signal_sent_over_and_over_counts_against_the_senders_share(monkeypatch):
+    """Kept once, but not for free: a refresh charges like a new signal, and an expired copy isn't refreshed."""
+    mgr = WebSocketManager()
+    start = time.monotonic()
+    clock = {"now": start}
+    monkeypatch.setattr(wsm.time, "monotonic", lambda: clock["now"])
+    signal = _call_signal("call_offer", "c1")
+    await _store(mgr, "bob", [signal])
+    clock["now"] = start + 100
+    await _store(mgr, "bob", [signal])  # refreshed, and charged again
+    assert mgr._pending_call_signals["bob"] == [(start + 100, signal)]
+    assert len(mgr._buffered_by_sender["alice"]) == 2
+
+    clock["now"] = start + 100 + wsm._PENDING_SIGNAL_TTL + 1
+    await _store(mgr, "bob", [signal])  # the old one expired: kept anew, charged anew
+    assert mgr._pending_call_signals["bob"] == [(clock["now"], signal)]
+    assert mgr._buffered_by_sender["alice"] == [(clock["now"], len(signal))]
+
+
+async def test_a_refresh_past_the_senders_share_keeps_the_old_time(monkeypatch):
+    mgr = WebSocketManager()
+    start = time.monotonic()
+    clock = {"now": start}
+    monkeypatch.setattr(wsm.time, "monotonic", lambda: clock["now"])
+    signal = _call_signal("call_offer", "c1")
+    await _store(mgr, "bob", [signal])
+    mgr._buffered_by_sender["alice"].append((start, wsm._MAX_PENDING_SIGNAL_BYTES_PER_SENDER))
+    clock["now"] = start + 50
+    await _store(mgr, "bob", [signal])
+    assert mgr._pending_call_signals["bob"] == [(start, signal)]
+
+
 async def test_a_second_try_of_a_candidate_joins_a_waiting_offer_once():
     mgr = WebSocketManager()
     await logged_in(mgr, "bob", FakeSocket())
