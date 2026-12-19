@@ -397,7 +397,7 @@ async def test_other_delivered_signals_are_not_kept():
     await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "ice")
     await mgr.relay_call_signal("bob", "alice", "call_ringing", "c1", "")
     await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "ice")
-    assert mgr._pending_call_signals == {}
+    assert mgr._pending_call_signals == {} and mgr._answer_copies == {}
 
 
 async def test_the_callees_answer_and_candidates_wait_for_the_callers_next_socket():
@@ -429,7 +429,79 @@ async def test_the_callees_candidates_are_kept_before_its_answer_and_without_rin
     assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer")
     assert await mgr.relay_call_signal("bob", "alice", "call_ice_candidate", "c1", "ice")
     assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
-    assert [json.loads(p)["type"] for _, p in mgr._pending_call_signals["alice"]] == ["call_ice_candidate", "call_answer"]
+    assert [json.loads(p)["type"] for _, p in mgr._answer_copies["alice"]] == ["call_ice_candidate", "call_answer"]
+
+
+async def test_answer_copies_take_no_place_in_the_buffer_nor_the_callees_share():
+    """They mostly go unused: a hangup copy, or another call's candidates, must still fit."""
+    mgr = WebSocketManager()
+    await logged_in(mgr, "alice", FakeSocket())
+    await logged_in(mgr, "bob", FakeSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer")
+    for i in range(wsm._ANSWER_COPIES_PER_USER + 5):
+        assert await mgr.relay_call_signal("bob", "alice", "call_ice_candidate", "c1", f"ice{i}")
+    assert mgr._pending_call_signals == {}
+    assert "bob" not in mgr._buffered_by_sender
+    kept = [json.loads(p)["encrypted_payload"] for _, p in mgr._answer_copies["alice"]]
+    assert kept == [f"ice{i}" for i in range(5, wsm._ANSWER_COPIES_PER_USER + 5)]  # the oldest gave way
+    assert mgr._answer_copy_bytes == sum(len(p) for _, p in mgr._answer_copies["alice"])
+
+
+async def test_a_hangup_from_either_phone_drops_the_calls_answer_copies():
+    for ender, other in (("bob", "alice"), ("alice", "bob")):
+        mgr = WebSocketManager()
+        await logged_in(mgr, "alice", FakeSocket())
+        await logged_in(mgr, "bob", FakeSocket())
+        assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer")
+        assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
+        assert await mgr.relay_call_signal(ender, other, "call_hangup", "c1", "")
+        assert mgr._answer_copies == {} and mgr._answer_copy_bytes == 0
+
+
+async def test_a_second_try_of_a_signal_is_kept_once():
+    """The app sends a call signal again on a fresh connection when the relay is slow to answer:
+    both copies come, and the second mustn't take another place."""
+    mgr = WebSocketManager()
+    await logged_in(mgr, "alice", FakeSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c0", "ice") is False  # bob isn't connected
+    assert await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c0", "ice") is False
+    assert len(mgr._pending_call_signals["bob"]) == 1
+    assert len(mgr._buffered_by_sender["alice"]) == 1
+
+    await logged_in(mgr, "bob", FakeSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer")
+    assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
+    assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
+    assert len(mgr._answer_copies["alice"]) == 1
+
+
+async def test_a_second_try_of_a_candidate_joins_a_waiting_offer_once():
+    mgr = WebSocketManager()
+    await logged_in(mgr, "bob", FakeSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer", expect_answer=True)
+    assert await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "ice")
+    assert await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "ice")
+    assert [t for t, _ in mgr._unconfirmed[("bob", "c1")].signals] == ["call_offer", "call_ice_candidate"]
+
+
+async def test_copies_a_flush_couldnt_deliver_wait_for_the_next_socket():
+    mgr = WebSocketManager()
+    stale = FakeSocket()
+    await logged_in(mgr, "alice", stale)
+    await logged_in(mgr, "bob", FakeSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer")
+    assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
+    assert await mgr.relay_call_signal("bob", "alice", "call_ice_candidate", "c1", "ice")
+    await mgr.disconnect("alice", stale)  # the relay found it dead at last
+    broken = BreaksAfter(ok=1)
+    await mgr.register("alice", broken)
+    await mgr.flush_pending_signals("alice", broken)
+    assert [json.loads(p)["type"] for _, p in mgr._answer_copies["alice"]] == ["call_ice_candidate"]
+
+    fresh = FakeSocket()
+    await mgr.register("alice", fresh)
+    await mgr.flush_pending_signals("alice", fresh)
+    assert [json.loads(p)["type"] for p in fresh.sent] == ["call_ice_candidate"]
 
 
 async def test_an_answer_to_a_call_nobody_offered_is_not_kept():
@@ -440,7 +512,7 @@ async def test_an_answer_to_a_call_nobody_offered_is_not_kept():
     assert await mgr.relay_call_signal("bob", "alice", "call_answer", "other", "answer")  # another call
     assert await mgr.relay_call_signal("carol", "alice", "call_answer", "c1", "answer")  # another phone
     assert await mgr.relay_call_signal("alice", "bob", "call_answer", "c1", "answer")  # the wrong way
-    assert mgr._pending_call_signals == {}
+    assert mgr._answer_copies == {}
 
 
 async def test_an_answers_copy_lasts_as_long_as_any_call_signal_is_kept(monkeypatch):

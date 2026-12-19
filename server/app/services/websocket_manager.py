@@ -85,6 +85,12 @@ _DELIVERED_COPY_TTL = 30  # seconds
 # socket at its next ping (every 30 s during a call) once the ping has gone 20 s unanswered, and
 # its next sign-in can take up to 30 s more: as long as any call signal is kept.
 _ANSWER_COPY_TTL = _PENDING_SIGNAL_TTL
+# Those copies are kept apart from the buffer (_answer_copies): they mostly go unused (the caller's
+# socket worked), so they mustn't take a buffered signal's place or the callee's share of the
+# buffer. At most this many per caller (a call's answer and candidates fit), the oldest giving way,
+# and this many bytes in all; past that a copy isn't kept.
+_ANSWER_COPIES_PER_USER = 12
+_MAX_ANSWER_COPY_BYTES = 4 * 1024 * 1024
 # An offer that waited here longer than this is over even without its hangup: no caller calls
 # longer (the app's RINGING_TIMEOUT_MS, 60 s; 35 s before 2026-12-07), plus a margin.
 _CALLER_GIVES_UP = 65  # seconds
@@ -120,6 +126,9 @@ class WebSocketManager:
         # (caller_id, callee_id, call_id) → when the caller's offer of that call came, for
         # _PENDING_SIGNAL_TTL: which way the call's later signals go (_callee_to_caller).
         self._offered: Dict[tuple[str, str, str], float] = {}
+        # caller_id → (kept at, payload) of the callee's answer and candidates (_ANSWER_COPY_TTL).
+        self._answer_copies: Dict[str, list[tuple[float, str]]] = {}
+        self._answer_copy_bytes = 0
         self._tasks: set[asyncio.Task] = set()
 
     def spawn(self, job: Awaitable[None]) -> None:
@@ -238,6 +247,7 @@ class WebSocketManager:
             sockets = list(self._connections.pop(user_id, {}))
             dropped = self._pending_call_signals.pop(user_id, [])
             self._pending_signal_bytes -= sum(len(p) for _, p in dropped)
+            self._answer_copy_bytes -= sum(len(p) for _, p in self._answer_copies.pop(user_id, []))
             for key in [k for k in self._unconfirmed if k[0] == user_id]:
                 del self._unconfirmed[key]
         for ws in sockets:
@@ -334,6 +344,26 @@ class WebSocketManager:
                 conns[websocket] = True
             signals = self._pending_call_signals.pop(user_id, [])
             self._pending_signal_bytes -= sum(len(p) for _, p in signals)
+            copies = self._answer_copies.pop(user_id, [])
+            self._answer_copy_bytes -= sum(len(p) for _, p in copies)
+        # First the copies of what went to the phone's last socket (they came before anything kept
+        # since); one the buffer holds as well goes once.
+        held = {p for _, p in signals}
+        copies = [(ts, p) for ts, p in copies if now - ts <= _ANSWER_COPY_TTL and p not in held]
+        for i, (_, payload) in enumerate(copies):
+            if not await self._send(user_id, websocket, payload):
+                # The socket died: the copies that didn't go wait for the next one, and so does
+                # everything the buffer held; one of the user's sockets that signed in meanwhile
+                # (its flush found nothing) gets them now.
+                async with self._lock:
+                    for kept_at, copy in copies[i:]:
+                        self._keep_answer_copy_locked(user_id, copy, kept_at)
+                await self._requeue_signals(user_id, signals)
+                async with self._lock:
+                    others = [ws for ws in self._ready_sockets(user_id) if ws is not websocket]
+                if others:
+                    await self.flush_pending_signals(user_id, others[-1])
+                return
         signals = [(ts, p) for ts, p in signals if now - ts <= _PENDING_SIGNAL_TTL]
         for i, payload in enumerate(_mark_ended_offers(signals, now)):
             if not await self._send(user_id, websocket, payload):
@@ -437,6 +467,13 @@ class WebSocketManager:
         stored_at = now - (_PENDING_SIGNAL_TTL - min(ttl, _PENDING_SIGNAL_TTL))
         if unless_online and (online := self._ready_sockets(recipient_id)):
             return online
+        pending = self._pending_call_signals.get(recipient_id, [])
+        for i, (ts, p) in enumerate(pending):
+            if p == payload:
+                # The same signal again (a second try of the sender's, sent on a fresh connection
+                # while the first was on its way): kept once, for the longer of the two times.
+                pending[i] = (max(ts, stored_at), p)
+                return []
         if sender_id and not self._charge_sender(sender_id, len(payload), now, stored_at):
             logger.warning("Signal buffer share used up by %s; dropping %s", sender_id[:8], signal_type)
             return []
@@ -524,6 +561,11 @@ class WebSocketManager:
             self._unconfirmed.pop((recipient_id, call_id), None)
         if signal_type == "call_offer":
             _note_call(self._offered, (sender_id, recipient_id, call_id))
+        if signal_type in _CALL_ENDING_SIGNALS:
+            async with self._lock:
+                # Ended by the callee (copies kept for the recipient) or by the caller (for the sender).
+                self._drop_answer_copies_locked(recipient_id, (sender_id, call_id))
+                self._drop_answer_copies_locked(sender_id, (recipient_id, call_id))
 
         async with self._lock:
             sockets = self._ready_sockets(recipient_id)
@@ -639,8 +681,9 @@ class WebSocketManager:
 
         waiting = self._unconfirmed.get(key)
         with_offer = waiting is not None and waiting.caller_id == sender_id
-        if with_offer and watched is None:
-            # E.g. the caller's ICE candidates: kept with the offer if nobody answers it.
+        if with_offer and watched is None and all(p != payload for _, p in waiting.signals):
+            # E.g. the caller's ICE candidates: kept with the offer if nobody answers it. (Once:
+            # a second try of the caller's brings the same signal again.)
             waiting.signals.append((signal_type, payload))
         kept = False
         if not with_offer:
@@ -658,8 +701,44 @@ class WebSocketManager:
             await self._store_pending_signal(recipient_id, payload, signal_type, sender_id, ttl=_DELIVERED_COPY_TTL)
         elif not kept and self._callee_to_caller(signal_type, sender_id, recipient_id, call_id):
             # The same for the answer and what the call needs with it (_ANSWER_COPY_TTL).
-            await self._store_pending_signal(recipient_id, payload, signal_type, sender_id, ttl=_ANSWER_COPY_TTL)
+            async with self._lock:
+                self._keep_answer_copy_locked(recipient_id, payload, time.monotonic())
         return True
+
+    def _keep_answer_copy_locked(self, caller_id: str, payload: str, kept_at: float) -> None:
+        """Keep a copy of the callee's answer or candidate for the caller's next socket, apart from
+        the buffer (_ANSWER_COPIES_PER_USER, _MAX_ANSWER_COPY_BYTES). Caller holds the lock."""
+        now = time.monotonic()
+        copies = self._answer_copies.setdefault(caller_id, [])
+        fresh = [(ts, p) for ts, p in copies if now - ts <= _ANSWER_COPY_TTL]
+        self._answer_copy_bytes -= sum(len(p) for _, p in copies) - sum(len(p) for _, p in fresh)
+        copies[:] = fresh
+        if any(p == payload for _, p in copies):
+            return  # a second try of the callee's: kept once
+        if len(copies) >= _ANSWER_COPIES_PER_USER:
+            self._answer_copy_bytes -= len(copies.pop(0)[1])
+        if self._answer_copy_bytes + len(payload) > _MAX_ANSWER_COPY_BYTES:
+            for uid in list(self._answer_copies):
+                kept = [(ts, p) for ts, p in self._answer_copies[uid] if now - ts <= _ANSWER_COPY_TTL]
+                self._answer_copy_bytes -= sum(len(p) for _, p in self._answer_copies[uid]) - sum(len(p) for _, p in kept)
+                self._answer_copies[uid] = kept
+        if self._answer_copy_bytes + len(payload) <= _MAX_ANSWER_COPY_BYTES:
+            copies.append((kept_at, payload))
+            self._answer_copy_bytes += len(payload)
+        for uid in [u for u, c in self._answer_copies.items() if not c]:
+            del self._answer_copies[uid]
+
+    def _drop_answer_copies_locked(self, caller_id: str, call: tuple) -> None:
+        """The call is over: its copies are no use to the caller. Caller holds the lock."""
+        copies = self._answer_copies.get(caller_id)
+        if not copies:
+            return
+        kept = [(ts, p) for ts, p in copies if _call_key(_signal_fields(p)) != call]
+        self._answer_copy_bytes -= sum(len(p) for _, p in copies) - sum(len(p) for _, p in kept)
+        if kept:
+            self._answer_copies[caller_id] = kept
+        else:
+            del self._answer_copies[caller_id]
 
     def _callee_to_caller(self, signal_type: str, sender_id: str, recipient_id: str, call_id: str) -> bool:
         """Whether this is the callee's answer, or one of the callee's ICE candidates, for a call

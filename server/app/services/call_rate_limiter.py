@@ -10,7 +10,9 @@ import time
 from collections import defaultdict
 
 MAX_CALL_OFFERS_PER_MINUTE = 10
-MAX_CALL_SIGNALS_PER_MINUTE = 100
+# 200 since the app sends a call signal a second time on a fresh connection when the relay hasn't
+# answered it within 3 s: on a poor line a call's signals may all come twice.
+MAX_CALL_SIGNALS_PER_MINUTE = 200
 
 
 class SlidingWindowLimiter:
