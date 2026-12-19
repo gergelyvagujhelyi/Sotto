@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **The relay no longer restarts a second time after the machine's update reboot** (relay only) — deploy.sh kept the commit it last deployed in /tmp, which a reboot empties. When the machine rebooted at 03:00 UTC to finish its updates (on 14 and 18 December), the deploy at 03:05 found no record, rebuilt the relay and restarted it, a few minutes after the reboot had already restarted everything; phones lost their connection twice. Now the record is kept in /var/lib/chatcontroll-deploy, which a reboot leaves alone. Deploying this change itself rebuilds the relay once, as any change in server/ does.
+
 ## 0.7.62 — 2026-12-17
 
 - **GIFs, stickers and pasted pictures in the message field** — The message field took text only: the keyboard's GIFs and stickers were refused, and a copied picture couldn't be pasted. Now it takes pictures from the keyboard, pasted ones, and ones dropped on it from another app. They open in the photo preview, as a picked photo does, with a caption and Send. What is typed next is the caption, and another picture from the keyboard joins the first (up to 10). GIFs and animated WebP stickers now move: in the preview, in the chat, and full screen. They did not before, not even picked from the gallery, as every photo was sent as a JPEG.
