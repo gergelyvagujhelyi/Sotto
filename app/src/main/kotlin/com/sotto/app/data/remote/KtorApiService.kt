@@ -276,7 +276,7 @@ class KtorApiService @Inject constructor(
          * A call signal that hasn't been answered after this long also goes on a fresh connection
          * (sendCallSignal). The relay answers one at once, except while it waits on the other
          * phone's stalled socket (up to 5 s): then a second copy goes as well, which does no harm.
-         * Every signal is small (an offer, with its signatures, is about 10 KB).
+         * Every signal is small (a few KB with its signatures). Not the call's offer: see sendCallSignal.
          */
         const val SIGNAL_HEDGE_AFTER_MS = 3_000L
         /** A replaced line isn't closed before this (promote): its requests time out after 30 s without progress. */
@@ -515,6 +515,11 @@ class KtorApiService @Inject constructor(
         // the answering phone reached the relay for 24 s, and the caller's phone kept calling.
         // After a few seconds it goes on a fresh connection too, and the first answer counts. The
         // relay may pass both copies on; the other phone drops the second (the same signature).
+        // Not the offer: for a phone that isn't connected the relay answers it only after the
+        // call's push has gone, which can take seconds, and a second copy would push again and
+        // count twice against the relay's limit on calls. A copy held back on the stalled line and
+        // arriving after the hangup would also pass for a new offer the phone never answers.
+        if (request.signalType == "call_offer") return postCallSignal(client, request)
         val first = line
         var second: Line? = null
         return hedged(

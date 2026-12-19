@@ -112,4 +112,13 @@ class RelayHttp2Test {
         assertEquals("the next signal went on the connection that answered", 1, next.sequenceNumber)
         assertNotEquals(swallowed.getHeader("Authorization"), second.getHeader("Authorization"))
     }
+
+    @Test
+    fun `a call's offer goes once, however long the relay takes`() = runBlocking {
+        server.enqueue(delivered().setBodyDelay(1, TimeUnit.SECONDS)) // the relay pushing to a phone that isn't connected
+        api.signalHedgeAfterMs = 100
+        assertTrue(api.sendCallSignal(signal("call_offer")).delivered)
+        server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("one copy of the offer", 1, server.requestCount)
+    }
 }

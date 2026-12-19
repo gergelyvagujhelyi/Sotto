@@ -81,9 +81,10 @@ _MAX_PENDING_SIGNAL_BYTES_PER_SENDER = 512 * 1024
 _DELIVERED_COPY_TTL = 30  # seconds
 # The callee's answer, and its ICE candidates, delivered to the caller's socket are kept as well,
 # for this long: that socket may have died without closing too, and the caller's phone then kept
-# calling a phone that had answered (2026-12-19). Its next socket gets them. As long as a caller
-# calls (the app's RINGING_TIMEOUT_MS, 60 s): an answer can't come later than that.
-_ANSWER_COPY_TTL = 60  # seconds
+# calling a phone that had answered (2026-12-19). Its next socket gets them. The app finds a dead
+# socket at its next ping (every 30 s during a call) once the ping has gone 20 s unanswered, and
+# its next sign-in can take up to 30 s more: as long as any call signal is kept.
+_ANSWER_COPY_TTL = _PENDING_SIGNAL_TTL
 # An offer that waited here longer than this is over even without its hangup: no caller calls
 # longer (the app's RINGING_TIMEOUT_MS, 60 s; 35 s before 2026-12-07), plus a margin.
 _CALLER_GIVES_UP = 65  # seconds
@@ -91,7 +92,7 @@ _SENDER_ACCOUNTING_HIGH_WATER = 2000
 _ICE_SIGNAL = "call_ice_candidate"
 # A peer that stops reading must not block senders (or the manager) forever.
 _SEND_TIMEOUT = 5.0  # seconds
-# How many answered calls are remembered at most (each for _PENDING_SIGNAL_TTL).
+# How many answered calls, and how many offered calls, are remembered at most (each for _PENDING_SIGNAL_TTL).
 _MAX_ANSWERED_CALLS = 10_000
 
 
@@ -116,6 +117,9 @@ class WebSocketManager:
         # (callee_id, caller_id, call_id) → when the callee's app answered that call (ringing,
         # busy, reject, hangup), for _PENDING_SIGNAL_TTL: its offer, sent again, isn't watched.
         self._answered: Dict[tuple[str, str, str], float] = {}
+        # (caller_id, callee_id, call_id) → when the caller's offer of that call came, for
+        # _PENDING_SIGNAL_TTL: which way the call's later signals go (_callee_to_caller).
+        self._offered: Dict[tuple[str, str, str], float] = {}
         self._tasks: set[asyncio.Task] = set()
 
     def spawn(self, job: Awaitable[None]) -> None:
@@ -181,11 +185,7 @@ class WebSocketManager:
         await asyncio.gather(*(self._close(ws, code=code, reason=reason) for ws in sockets))
 
     def _note_answered(self, callee_id: str, caller_id: str, call_id: str) -> None:
-        key = (callee_id, caller_id, call_id)
-        self._answered.pop(key, None)  # noted again: it moves to the end, the newest
-        while len(self._answered) >= _MAX_ANSWERED_CALLS:
-            del self._answered[next(iter(self._answered))]  # the oldest goes
-        self._answered[key] = time.monotonic()
+        _note_call(self._answered, (callee_id, caller_id, call_id))
 
     def _answered_lately(self, callee_id: str, caller_id: str, call_id: str) -> bool:
         at = self._answered.get((callee_id, caller_id, call_id))
@@ -522,6 +522,8 @@ class WebSocketManager:
                 self._note_answered(callee_id=sender_id, caller_id=recipient_id, call_id=call_id)
         if signal_type == "call_hangup":
             self._unconfirmed.pop((recipient_id, call_id), None)
+        if signal_type == "call_offer":
+            _note_call(self._offered, (sender_id, recipient_id, call_id))
 
         async with self._lock:
             sockets = self._ready_sockets(recipient_id)
@@ -660,15 +662,15 @@ class WebSocketManager:
         return True
 
     def _callee_to_caller(self, signal_type: str, sender_id: str, recipient_id: str, call_id: str) -> bool:
-        """Whether this is the callee's answer, or one of the callee's ICE candidates (the callee's
-        app answered the call lately: _note_answered): what a caller waiting for an answer needs.
-        The caller's own candidates aren't kept: the callee's socket has just shown that it works
-        (it took the offer and answered it)."""
-        if signal_type == "call_answer":
-            return True
-        return signal_type == _ICE_SIGNAL and self._answered_lately(
-            callee_id=sender_id, caller_id=recipient_id, call_id=call_id,
-        )
+        """Whether this is the callee's answer, or one of the callee's ICE candidates, for a call
+        the recipient offered lately: what a caller waiting for an answer needs. Known from the
+        offer, which always comes first: the callee's candidates can come before its answer (they
+        go out beside it), and its ringing may never come. The caller's own candidates aren't
+        kept: the callee's socket has just shown that it works (it took the offer)."""
+        if signal_type not in ("call_answer", _ICE_SIGNAL):
+            return False
+        at = self._offered.get((recipient_id, sender_id, call_id))
+        return at is not None and time.monotonic() - at <= _PENDING_SIGNAL_TTL
 
     async def _keep_unless_a_socket_takes_it(
         self, recipient_id: str, payload: str, signal_type: str, sender_id: str,
@@ -695,6 +697,14 @@ class WebSocketManager:
             f.get("type") == "call_offer" and _call_key(f) == key
             for f in (_signal_fields(p) for _, p in self._pending_call_signals.get(recipient_id, []))
         )
+
+
+def _note_call(calls: Dict[tuple[str, str, str], float], key: tuple[str, str, str]) -> None:
+    """Remember a call (in _answered or _offered) as of now; the oldest goes past _MAX_ANSWERED_CALLS."""
+    calls.pop(key, None)  # noted again: it moves to the end, the newest
+    while len(calls) >= _MAX_ANSWERED_CALLS:
+        del calls[next(iter(calls))]  # the oldest goes
+    calls[key] = time.monotonic()
 
 
 def _signal_type_of(payload: str) -> str:
