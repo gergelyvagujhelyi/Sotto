@@ -274,7 +274,11 @@ RandomizedDelaySec=0'; then
     return 0
 }
 
-LAST_DEPLOY_FILE="/tmp/chatcontroll-last-deploy"
+# The commit last deployed. Kept out of /tmp, which a reboot empties: the first run after the
+# 03:00 reboot that some updates need found no record and rebuilt and restarted the relay.
+LAST_DEPLOY_DIR="/var/lib/chatcontroll-deploy"
+LAST_DEPLOY_FILE="$LAST_DEPLOY_DIR/last-deploy"
+mkdir -p "$LAST_DEPLOY_DIR"
 git fetch origin develop --quiet
 LOCAL=$(cat "$LAST_DEPLOY_FILE" 2>/dev/null || echo "none")
 REMOTE=$(git rev-parse origin/develop)
