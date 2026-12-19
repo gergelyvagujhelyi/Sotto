@@ -498,6 +498,35 @@ async def test_a_hangup_from_either_phone_drops_the_calls_answer_copies():
         assert len(mgr._answer_copies) == 0 and mgr._answer_copies.bytes == 0
 
 
+async def test_an_answer_that_comes_after_the_hangup_is_not_kept():
+    """A copy of the answer held back on a stalled line can reach the relay after the hangup."""
+    for ender, other in (("bob", "alice"), ("alice", "bob")):
+        mgr = WebSocketManager()
+        await logged_in(mgr, "alice", FakeSocket())
+        await logged_in(mgr, "bob", FakeSocket())
+        assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer")
+        assert await mgr.relay_call_signal(ender, other, "call_hangup", "c1", "")
+        assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
+        assert "alice" not in mgr._answer_copies
+
+
+async def test_a_copy_whose_buffered_twin_expired_still_comes(monkeypatch):
+    mgr = WebSocketManager()
+    start = time.monotonic()
+    clock = {"now": start}
+    monkeypatch.setattr(wsm.time, "monotonic", lambda: clock["now"])
+    await logged_in(mgr, "bob", FakeSocket())
+    answer = json.dumps({"type": "call_answer", "sender_id": "bob", "call_id": "c1", "encrypted_payload": "answer", "signature": ""})
+    await mgr._store_pending_signal("alice", answer, "call_answer", "bob")  # alice wasn't connected
+    clock["now"] = start + 3
+    mgr._answer_copies.keep("alice", "bob", answer)  # the second try went to a socket that was dead
+    clock["now"] = start + wsm._PENDING_SIGNAL_TTL + 1  # the buffered one expired, the copy not
+    fresh = FakeSocket()
+    await mgr.register("alice", fresh)
+    await mgr.flush_pending_signals("alice", fresh)
+    assert fresh.sent == [answer]
+
+
 async def test_a_second_try_of_a_signal_is_kept_once():
     """The app sends a call signal again on a fresh connection when the relay is slow to answer:
     both copies come, and the second mustn't take another place."""

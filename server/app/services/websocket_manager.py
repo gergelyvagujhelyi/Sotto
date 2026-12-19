@@ -352,6 +352,7 @@ class WebSocketManager:
             copies = self._answer_copies.take(user_id, now)
         # First the copies of what went to the phone's last socket (they came before anything kept
         # since); one the buffer holds as well goes once.
+        signals = [(ts, p) for ts, p in signals if now - ts <= _PENDING_SIGNAL_TTL]
         held = {p for _, p in signals}
         copies = [c for c in copies if c[1] not in held]
         for i, (_, payload, _) in enumerate(copies):
@@ -367,7 +368,6 @@ class WebSocketManager:
                 if others:
                     await self.flush_pending_signals(user_id, others[-1])
                 return
-        signals = [(ts, p) for ts, p in signals if now - ts <= _PENDING_SIGNAL_TTL]
         for i, payload in enumerate(_mark_ended_offers(signals, now)):
             if not await self._send(user_id, websocket, payload):
                 # The socket died mid-flush: keep the undelivered signals (the failed
@@ -573,6 +573,10 @@ class WebSocketManager:
                 # Ended by the callee (copies kept for the recipient) or by the caller (for the sender).
                 self._answer_copies.drop_call(recipient_id, (sender_id, call_id))
                 self._answer_copies.drop_call(sender_id, (recipient_id, call_id))
+            # Nor is anything of the call's kept from now on: a copy of the answer held back on a
+            # stalled line can still come after the hangup.
+            self._offered.pop((recipient_id, sender_id, call_id), None)
+            self._offered.pop((sender_id, recipient_id, call_id), None)
 
         async with self._lock:
             sockets = self._ready_sockets(recipient_id)
