@@ -110,7 +110,7 @@ class KtorApiService @Inject constructor(
 
     /** Fresh connections for a send whose first try seems swallowed: made when first needed, and anew once one takes over. */
     private var spare: Line? = null
-    /** Second tries running now (sendMessage). */
+    /** Second tries running now (sendMessage, sendCallSignal). */
     private var hedging = 0
     /** Lines a hedge replaced, closed once the requests still on them are over. */
     private val retiring = mutableListOf<Line>()
@@ -120,6 +120,9 @@ class KtorApiService @Inject constructor(
 
     /** How long a send waits for an answer before it also goes on a fresh connection; tests shorten it. */
     internal var sendHedgeAfterMs = SEND_HEDGE_AFTER_MS
+
+    /** The same for a call signal ([SIGNAL_HEDGE_AFTER_MS]); tests shorten it. */
+    internal var signalHedgeAfterMs = SIGNAL_HEDGE_AFTER_MS
 
     private fun buildClient(connections: okhttp3.ConnectionPool, calls: okhttp3.Dispatcher) = HttpClient(OkHttp) {
         engine {
@@ -269,6 +272,13 @@ class KtorApiService @Inject constructor(
          * a megabyte) can't tell that apart from a dead connection.
          */
         const val SEND_HEDGE_MAX_BYTES = 64 * 1024
+        /**
+         * A call signal that hasn't been answered after this long also goes on a fresh connection
+         * (sendCallSignal). The relay answers one at once, except while it waits on the other
+         * phone's stalled socket (up to 5 s): then a second copy goes as well, which does no harm.
+         * Every signal is small (an offer, with its signatures, is about 10 KB).
+         */
+        const val SIGNAL_HEDGE_AFTER_MS = 3_000L
         /** A replaced line isn't closed before this (promote): its requests time out after 30 s without progress. */
         const val RETIRE_AFTER_MS = 60_000L
         /** How often a replaced line is checked for going quiet. */
@@ -500,7 +510,29 @@ class KtorApiService @Inject constructor(
     }
 
     override suspend fun sendCallSignal(request: CallSignalRequest): CallSignalResponse {
-        val response: HttpResponse = client.post("/v1/calls/signal") {
+        // A call waits on each of its signals. One that went on a connection that had died without
+        // a word waited out the 10 s timeout before it was tried again: on 2026-12-19 nothing from
+        // the answering phone reached the relay for 24 s, and the caller's phone kept calling.
+        // After a few seconds it goes on a fresh connection too, and the first answer counts. The
+        // relay may pass both copies on; the other phone drops the second (the same signature).
+        val first = line
+        var second: Line? = null
+        return hedged(
+            waitBeforeSecond = { kotlinx.coroutines.delay(signalHedgeAfterMs) },
+            first = { postCallSignal(first.http, request) },
+            second = {
+                onSpare { spare ->
+                    second = spare
+                    postCallSignal(spare.http, request)
+                }
+            },
+            // As for a message: later requests go on the connection that got through.
+            onSecondWon = { second?.let { promote(stuck = first, winner = it) } },
+        )
+    }
+
+    private suspend fun postCallSignal(on: HttpClient, request: CallSignalRequest): CallSignalResponse {
+        val response: HttpResponse = on.post("/v1/calls/signal") {
             header("Authorization", "Bearer ${authToken()}")
             setBody(request)
         }

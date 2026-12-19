@@ -4,6 +4,10 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **An answered call connects instead of calling on** — On 19 December a call was answered, but the caller's phone kept calling: nothing from the answering phone reached the relay for 24 seconds after the answer was tapped, and the caller's own connection to the relay may have dropped around then too. Two changes:
+  - A call signal (the call, ringing, the answer, a hang-up and the rest) that the relay hasn't answered after 3 seconds also goes on a fresh connection, as a text message has after 5 seconds since 0.7.40. Before, it waited 10 seconds for an answer before it was tried again. The other phone takes the first copy and drops the second. While the relay waits on the other phone's stalled connection (up to 5 seconds) a second copy goes as well, a few KB. A phone whose network is down altogether still has to wait for it to come back.
+  - (relay) The relay keeps the answer, and the answering phone's connection details (its ICE candidates), for 60 seconds after passing them on, so the caller's phone gets them on its next connection if the one they went to had died without closing. It has done the same for hang-ups since 0.7.13. An answer now also counts as the called phone showing that its connection works, as ringing does: a call answered while its ringing was still on the way is no longer taken for one nobody saw.
+
 - **The relay no longer restarts a second time after the machine's update reboot** (relay only) — deploy.sh kept the commit it last deployed in /tmp, which a reboot empties. When the machine rebooted at 03:00 UTC to finish its updates (on 14 and 18 December), the deploy at 03:05 found no record, rebuilt the relay and restarted it, a few minutes after the reboot had already restarted everything; phones lost their connection twice. Now the record is kept in /var/lib/chatcontroll-deploy, which a reboot leaves alone. Deploying this change itself rebuilds the relay once, as any change in server/ does.
 
 ## 0.7.62 — 2026-12-17

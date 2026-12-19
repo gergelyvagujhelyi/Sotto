@@ -31,7 +31,7 @@ MAX_WS_CONNECTIONS_PER_USER = 5
 # offer whose app doesn't answer (ringing, busy, reject, hangup) within this many
 # seconds is presumed unread: see park_unconfirmed_offer.
 OFFER_CONFIRM_SECONDS = 3.0
-_CONFIRMING_SIGNALS = frozenset({"call_ringing", "call_busy", "call_reject", "call_hangup"})
+_CONFIRMING_SIGNALS = frozenset({"call_ringing", "call_answer", "call_busy", "call_reject", "call_hangup"})
 # Signals that end a call. Delivered to a socket, a copy is kept for _DELIVERED_COPY_TTL as well:
 # a socket that died without closing (a phone losing its network mid-call) still takes the
 # send, and the phone, reconnecting, would otherwise never hear the call is over and keep
@@ -79,6 +79,11 @@ _MAX_PENDING_SIGNAL_BYTES_PER_SENDER = 512 * 1024
 # Copies of call-ending signals that went to a socket (_CALL_ENDING_SIGNALS) only cover a socket
 # that died as it took them: they're kept 30 s, as all signals were until 2026-12-07.
 _DELIVERED_COPY_TTL = 30  # seconds
+# The callee's answer, and its ICE candidates, delivered to the caller's socket are kept as well,
+# for this long: that socket may have died without closing too, and the caller's phone then kept
+# calling a phone that had answered (2026-12-19). Its next socket gets them. As long as a caller
+# calls (the app's RINGING_TIMEOUT_MS, 60 s): an answer can't come later than that.
+_ANSWER_COPY_TTL = 60  # seconds
 # An offer that waited here longer than this is over even without its hangup: no caller calls
 # longer (the app's RINGING_TIMEOUT_MS, 60 s; 35 s before 2026-12-07), plus a margin.
 _CALLER_GIVES_UP = 65  # seconds
@@ -510,8 +515,8 @@ class WebSocketManager:
         # The callee's app answered (it reads its socket), or the call is over.
         if signal_type in _CONFIRMING_SIGNALS:
             answered = self._unconfirmed.pop((sender_id, call_id), None)
-            # Remembered only when it is the callee's answer: ringing, busy and reject are, and
-            # a hangup is when it ends an offer that waited for an answer. (A caller's own
+            # Remembered only when it is the callee's answer: ringing, answer, busy and reject
+            # are, and a hangup is when it ends an offer that waited for an answer. (A caller's own
             # hangup comes this way too, and names no call of the other phone's.)
             if signal_type != "call_hangup" or (answered is not None and answered.caller_id == recipient_id):
                 self._note_answered(callee_id=sender_id, caller_id=recipient_id, call_id=call_id)
@@ -649,7 +654,21 @@ class WebSocketManager:
         if signal_type in _CALL_ENDING_SIGNALS and not kept:
             # Also for the phone's next socket, in case this one was already dead.
             await self._store_pending_signal(recipient_id, payload, signal_type, sender_id, ttl=_DELIVERED_COPY_TTL)
+        elif not kept and self._callee_to_caller(signal_type, sender_id, recipient_id, call_id):
+            # The same for the answer and what the call needs with it (_ANSWER_COPY_TTL).
+            await self._store_pending_signal(recipient_id, payload, signal_type, sender_id, ttl=_ANSWER_COPY_TTL)
         return True
+
+    def _callee_to_caller(self, signal_type: str, sender_id: str, recipient_id: str, call_id: str) -> bool:
+        """Whether this is the callee's answer, or one of the callee's ICE candidates (the callee's
+        app answered the call lately: _note_answered): what a caller waiting for an answer needs.
+        The caller's own candidates aren't kept: the callee's socket has just shown that it works
+        (it took the offer and answered it)."""
+        if signal_type == "call_answer":
+            return True
+        return signal_type == _ICE_SIGNAL and self._answered_lately(
+            callee_id=sender_id, caller_id=recipient_id, call_id=call_id,
+        )
 
     async def _keep_unless_a_socket_takes_it(
         self, recipient_id: str, payload: str, signal_type: str, sender_id: str,

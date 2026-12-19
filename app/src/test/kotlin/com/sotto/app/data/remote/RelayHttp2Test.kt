@@ -2,6 +2,7 @@ package com.sotto.app.data.remote
 
 import com.sotto.app.connection.RelayConfig
 import com.sotto.app.crypto.KeyManager
+import com.sotto.app.data.remote.dto.CallSignalRequest
 import com.sotto.app.data.remote.dto.SendMessageRequest
 import io.mockk.every
 import io.mockk.mockk
@@ -76,6 +77,39 @@ class RelayHttp2Test {
         assertEquals("the swallowed send went on the line's connection", 1, swallowed.sequenceNumber)
         assertEquals("the second try opened a connection of its own", 0, second.sequenceNumber)
         assertEquals("the next send went on the connection that answered", 1, next.sequenceNumber)
+        assertNotEquals(swallowed.getHeader("Authorization"), second.getHeader("Authorization"))
+    }
+
+    private fun delivered() = MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json")
+        .setBody("""{"delivered":true}""")
+
+    private fun signal(type: String) = CallSignalRequest(recipientId = "peer", signalType = type, callId = "c1", encryptedPayload = "AA==")
+
+    @Test
+    fun `a call signal swallowed by a dead connection goes on a fresh one, and the call's next signals follow it`() = runBlocking {
+        server.enqueue(delivered()) // opens the line's connection
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)) // swallowed, as on 2026-12-19
+        server.enqueue(delivered()) // the second try
+        server.enqueue(delivered()) // the next signal
+
+        api.sendCallSignal(signal("call_ringing"))
+        api.signalHedgeAfterMs = 300
+        val started = System.nanoTime()
+        assertTrue(api.sendCallSignal(signal("call_answer")).delivered)
+        val tookMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue("answered by the second try, not the 10 s timeout (took $tookMs ms)", tookMs < 5_000)
+        api.signalHedgeAfterMs = 30_000
+        api.sendCallSignal(signal("call_ice_candidate"))
+
+        val warmUp = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val swallowed = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val second = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val next = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals(0, warmUp.sequenceNumber)
+        assertEquals("the swallowed answer went on the line's connection", 1, swallowed.sequenceNumber)
+        assertEquals("the second try opened a connection of its own", 0, second.sequenceNumber)
+        assertEquals("the same signal both times", swallowed.body.readUtf8(), second.body.readUtf8())
+        assertEquals("the next signal went on the connection that answered", 1, next.sequenceNumber)
         assertNotEquals(swallowed.getHeader("Authorization"), second.getHeader("Authorization"))
     }
 }

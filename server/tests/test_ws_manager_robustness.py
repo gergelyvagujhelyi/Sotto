@@ -390,10 +390,79 @@ async def test_a_hangup_delivered_to_a_socket_is_kept_for_the_next_one_too():
 
 
 async def test_other_delivered_signals_are_not_kept():
+    """Ringing, and the caller's own candidates: the callee's socket has just shown that it works."""
     mgr = WebSocketManager()
+    await logged_in(mgr, "alice", FakeSocket())
     await logged_in(mgr, "bob", FakeSocket())
     await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "ice")
-    assert "bob" not in mgr._pending_call_signals
+    await mgr.relay_call_signal("bob", "alice", "call_ringing", "c1", "")
+    await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "ice")
+    assert mgr._pending_call_signals == {}
+
+
+async def test_the_callees_answer_and_candidates_wait_for_the_callers_next_socket():
+    """2026-12-19: the caller's socket had died without closing and took the answer: the caller's
+    phone kept calling a phone that had answered. Its next socket gets the answer and the callee's
+    candidates (ringing is no use by then)."""
+    mgr = WebSocketManager()
+    stale = FakeSocket()  # dead without closing: the relay's sends still "succeed"
+    await logged_in(mgr, "alice", stale)
+    await logged_in(mgr, "bob", FakeSocket())
+    assert await mgr.relay_call_signal("bob", "alice", "call_ringing", "c1", "")
+    assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
+    assert await mgr.relay_call_signal("bob", "alice", "call_ice_candidate", "c1", "ice")
+    assert [json.loads(p)["type"] for p in stale.sent] == ["call_ringing", "call_answer", "call_ice_candidate"]
+
+    fresh = FakeSocket()
+    await mgr.register("alice", fresh)
+    await mgr.flush_pending_signals("alice", fresh)
+    assert [json.loads(p)["type"] for p in fresh.sent] == ["call_answer", "call_ice_candidate"]
+
+
+async def test_an_answer_without_ringing_still_has_its_candidates_kept():
+    """The callee's ringing can be lost or late on a poor uplink: the answer alone tells the relay
+    which phone answered."""
+    mgr = WebSocketManager()
+    await logged_in(mgr, "alice", FakeSocket())
+    assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
+    assert await mgr.relay_call_signal("bob", "alice", "call_ice_candidate", "c1", "ice")
+    assert [json.loads(p)["type"] for _, p in mgr._pending_call_signals["alice"]] == ["call_answer", "call_ice_candidate"]
+
+
+async def test_an_answers_copy_lasts_as_long_as_a_caller_calls(monkeypatch):
+    mgr = WebSocketManager()
+    start = time.monotonic()
+    clock = {"now": start}
+    monkeypatch.setattr(wsm.time, "monotonic", lambda: clock["now"])
+    await logged_in(mgr, "alice", FakeSocket())
+    assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
+
+    clock["now"] = start + wsm._ANSWER_COPY_TTL - 1
+    soon = FakeSocket()
+    await mgr.register("alice", soon)
+    await mgr.flush_pending_signals("alice", soon)
+    assert [json.loads(p)["type"] for p in soon.sent] == ["call_answer"]
+
+    assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c2", "answer")
+    clock["now"] += wsm._ANSWER_COPY_TTL + 1
+    late = FakeSocket()
+    await mgr.register("alice", late)
+    await mgr.flush_pending_signals("alice", late)
+    assert late.sent == []
+
+
+async def test_an_answer_shows_the_callee_reads_its_socket():
+    """Like ringing: an offer answered right away (ringing lost on the way) isn't given up on."""
+    mgr = WebSocketManager()
+    bob = FakeSocket()
+    await logged_in(mgr, "bob", bob)
+    await logged_in(mgr, "alice", FakeSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer", expect_answer=True)
+    assert mgr.offer_sockets_open("bob", "c1")
+    assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
+    assert not mgr.offer_sockets_open("bob", "c1")
+    assert await mgr.park_unconfirmed_offer("bob", "c1") is None
+    assert not bob.closed
 
 
 async def test_a_caller_trying_an_offline_phone_several_times_keeps_every_call():
