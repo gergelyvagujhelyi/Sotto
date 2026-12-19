@@ -397,7 +397,7 @@ async def test_other_delivered_signals_are_not_kept():
     await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "ice")
     await mgr.relay_call_signal("bob", "alice", "call_ringing", "c1", "")
     await mgr.relay_call_signal("alice", "bob", "call_ice_candidate", "c1", "ice")
-    assert mgr._pending_call_signals == {} and mgr._answer_copies == {}
+    assert mgr._pending_call_signals == {} and len(mgr._answer_copies) == 0
 
 
 async def test_the_callees_answer_and_candidates_wait_for_the_callers_next_socket():
@@ -442,9 +442,10 @@ async def test_answer_copies_take_no_place_in_the_buffer_nor_the_callees_share()
         assert await mgr.relay_call_signal("bob", "alice", "call_ice_candidate", "c1", f"ice{i}")
     assert mgr._pending_call_signals == {}
     assert "bob" not in mgr._buffered_by_sender
+    assert mgr._answer_copies.sender_bytes("bob") == mgr._answer_copies.bytes
     kept = [json.loads(p)["encrypted_payload"] for _, p in mgr._answer_copies["alice"]]
     assert kept == [f"ice{i}" for i in range(5, wsm._ANSWER_COPIES_PER_USER + 5)]  # the oldest gave way
-    assert mgr._answer_copy_bytes == sum(len(p) for _, p in mgr._answer_copies["alice"])
+    assert mgr._answer_copies.bytes == sum(len(p) for _, p in mgr._answer_copies["alice"])
 
 
 async def test_the_answer_outlasts_its_candidates_in_a_full_store():
@@ -459,7 +460,7 @@ async def test_the_answer_outlasts_its_candidates_in_a_full_store():
         assert await mgr.relay_call_signal("bob", "alice", "call_ice_candidate", "c1", f"ice{i}")
     kinds = [json.loads(p)["type"] for _, p in mgr._answer_copies["alice"]]
     assert kinds[0] == "call_answer" and len(kinds) == wsm._ANSWER_COPIES_PER_USER
-    assert mgr._answer_copy_bytes == sum(len(p) for _, p in mgr._answer_copies["alice"])
+    assert mgr._answer_copies.bytes == sum(len(p) for _, p in mgr._answer_copies["alice"])
 
 
 async def test_a_full_byte_budget_keeps_its_count_right_and_takes_new_copies_once_old_ones_expire(monkeypatch):
@@ -468,7 +469,7 @@ async def test_a_full_byte_budget_keeps_its_count_right_and_takes_new_copies_onc
     clock = {"now": start}
     monkeypatch.setattr(wsm.time, "monotonic", lambda: clock["now"])
     big = "x" * 1000
-    monkeypatch.setattr(wsm, "_MAX_ANSWER_COPY_BYTES", 3 * len(json.dumps({"type": "call_answer", "sender_id": "bob", "call_id": "c0", "encrypted_payload": big, "signature": ""})) + 10)
+    mgr._answer_copies.total = 3 * len(json.dumps({"type": "call_answer", "sender_id": "bob", "call_id": "c0", "encrypted_payload": big, "signature": ""})) + 10
     await logged_in(mgr, "bob", FakeSocket())
     for i in range(4):  # four callers, room for three
         await logged_in(mgr, f"caller{i}", FakeSocket())
@@ -476,14 +477,14 @@ async def test_a_full_byte_budget_keeps_its_count_right_and_takes_new_copies_onc
         assert await mgr.relay_call_signal("bob", f"caller{i}", "call_answer", f"c{i}", big)
     assert "caller3" not in mgr._answer_copies  # no room: not kept, nothing else lost
     assert len(mgr._answer_copies) == 3
-    assert mgr._answer_copy_bytes == sum(len(p) for c in mgr._answer_copies.values() for _, p in c)
+    assert mgr._answer_copies.bytes == sum(len(p) for c in mgr._answer_copies.callers() for _, p in mgr._answer_copies[c])
 
     clock["now"] = start + wsm._ANSWER_COPY_TTL + 1
     await logged_in(mgr, "caller4", FakeSocket())
     assert await mgr.relay_call_signal("caller4", "bob", "call_offer", "c4", "offer")
     assert await mgr.relay_call_signal("bob", "caller4", "call_answer", "c4", big)
-    assert list(mgr._answer_copies) == ["caller4"]  # the expired ones made room
-    assert mgr._answer_copy_bytes == sum(len(p) for _, p in mgr._answer_copies["caller4"])
+    assert mgr._answer_copies.callers() == ["caller4"]  # the expired ones made room
+    assert mgr._answer_copies.bytes == sum(len(p) for _, p in mgr._answer_copies["caller4"])
 
 
 async def test_a_hangup_from_either_phone_drops_the_calls_answer_copies():
@@ -494,7 +495,7 @@ async def test_a_hangup_from_either_phone_drops_the_calls_answer_copies():
         assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer")
         assert await mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer")
         assert await mgr.relay_call_signal(ender, other, "call_hangup", "c1", "")
-        assert mgr._answer_copies == {} and mgr._answer_copy_bytes == 0
+        assert len(mgr._answer_copies) == 0 and mgr._answer_copies.bytes == 0
 
 
 async def test_a_second_try_of_a_signal_is_kept_once():
@@ -551,7 +552,7 @@ async def test_an_answer_to_a_call_nobody_offered_is_not_kept():
     assert await mgr.relay_call_signal("bob", "alice", "call_answer", "other", "answer")  # another call
     assert await mgr.relay_call_signal("carol", "alice", "call_answer", "c1", "answer")  # another phone
     assert await mgr.relay_call_signal("alice", "bob", "call_answer", "c1", "answer")  # the wrong way
-    assert mgr._answer_copies == {}
+    assert len(mgr._answer_copies) == 0
 
 
 async def test_an_answers_copy_lasts_as_long_as_any_call_signal_is_kept(monkeypatch):
