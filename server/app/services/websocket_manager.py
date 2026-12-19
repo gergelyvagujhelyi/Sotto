@@ -715,9 +715,14 @@ class WebSocketManager:
             # Also for the phone's next socket, in case this one was already dead.
             await self._store_pending_signal(recipient_id, payload, signal_type, sender_id, ttl=_DELIVERED_COPY_TTL)
         elif not kept and self._callee_to_caller(signal_type, sender_id, recipient_id, call_id):
-            # The same for the answer and what the call needs with it (_ANSWER_COPY_TTL).
+            # The same for the answer and what the call needs with it (_ANSWER_COPY_TTL). A socket
+            # of the caller's that signed in while this send was under way has had its delivery of
+            # the copies already: it gets this one now (and the copy stays, in case it dies too).
             async with self._lock:
                 self._answer_copies.keep(recipient_id, sender_id, payload)
+                newer = [ws for ws in self._ready_sockets(recipient_id) if ws not in sockets]
+            if newer:
+                await asyncio.gather(*(self._send(recipient_id, ws, payload) for ws in newer))
         return True
 
     def _callee_to_caller(self, signal_type: str, sender_id: str, recipient_id: str, call_id: str) -> bool:

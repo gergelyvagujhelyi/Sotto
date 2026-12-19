@@ -527,6 +527,32 @@ async def test_a_copy_whose_buffered_twin_expired_still_comes(monkeypatch):
     assert fresh.sent == [answer]
 
 
+async def test_a_caller_socket_that_signs_in_during_the_answers_send_gets_it(monkeypatch):
+    """The caller's old socket takes its time over the send (a dead one whose buffers still take
+    it); meanwhile the caller's phone signs in again and has its delivery of the copies."""
+    monkeypatch.setattr(wsm, "_SEND_TIMEOUT", 5)  # the old socket takes the send, slowly
+    mgr = WebSocketManager()
+    release = asyncio.Event()
+
+    class Slow(FakeSocket):
+        async def send_text(self, payload: str) -> None:
+            await release.wait()
+            self.sent.append(payload)
+
+    await logged_in(mgr, "alice", Slow())
+    await logged_in(mgr, "bob", FakeSocket())
+    assert await mgr.relay_call_signal("alice", "bob", "call_offer", "c1", "offer")
+    send = asyncio.ensure_future(mgr.relay_call_signal("bob", "alice", "call_answer", "c1", "answer"))
+    await asyncio.sleep(0.01)
+    fresh = FakeSocket()
+    await mgr.register("alice", fresh)
+    await mgr.flush_pending_signals("alice", fresh)  # nothing kept yet
+    assert fresh.sent == []
+    release.set()
+    assert await send
+    assert [json.loads(p)["type"] for p in fresh.sent] == ["call_answer"]
+
+
 async def test_a_second_try_of_a_signal_is_kept_once():
     """The app sends a call signal again on a fresh connection when the relay is slow to answer:
     both copies come, and the second mustn't take another place."""
