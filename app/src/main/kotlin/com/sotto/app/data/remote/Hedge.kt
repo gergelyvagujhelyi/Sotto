@@ -11,7 +11,7 @@ import kotlinx.coroutines.selects.select
 /**
  * Runs [first]; if it hasn't ended once [waitBeforeSecond] returns, runs [second] beside it, and
  * returns whichever succeeds first, cancelling the other. Only for calls that may happen twice (the
- * relay keeps one copy of a message per client message id).
+ * relay keeps one copy of a message per client message id; a phone drops a call signal it has had).
  *
  * A connection can die without a word (a NAT or a home router forgetting it, a phone changing
  * networks): what's sent on it goes nowhere, and only the socket timeout ends the call, 30 s

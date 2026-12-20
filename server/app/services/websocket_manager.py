@@ -18,6 +18,7 @@ from typing import Awaitable, Callable, Dict, Optional
 
 from fastapi import WebSocket
 
+from app.services.answer_copies import AnswerCopies
 from app.services.metrics import metrics
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,10 @@ MAX_WS_CONNECTIONS_PER_USER = 5
 # offer whose app doesn't answer (ringing, busy, reject, hangup) within this many
 # seconds is presumed unread: see park_unconfirmed_offer.
 OFFER_CONFIRM_SECONDS = 3.0
-_CONFIRMING_SIGNALS = frozenset({"call_ringing", "call_busy", "call_reject", "call_hangup"})
+# Signals only a call that has connected sends (a restart of its path, verifying by call): the
+# caller has had the answer, so the relay keeps no copies of the call's any more.
+_CONNECTED_CALL_SIGNALS = frozenset({"call_ice_restart", "call_verify"})
+_CONFIRMING_SIGNALS = frozenset({"call_ringing", "call_answer", "call_busy", "call_reject", "call_hangup"})
 # Signals that end a call. Delivered to a socket, a copy is kept for _DELIVERED_COPY_TTL as well:
 # a socket that died without closing (a phone losing its network mid-call) still takes the
 # send, and the phone, reconnecting, would otherwise never hear the call is over and keep
@@ -79,14 +83,28 @@ _MAX_PENDING_SIGNAL_BYTES_PER_SENDER = 512 * 1024
 # Copies of call-ending signals that went to a socket (_CALL_ENDING_SIGNALS) only cover a socket
 # that died as it took them: they're kept 30 s, as all signals were until 2026-12-07.
 _DELIVERED_COPY_TTL = 30  # seconds
+# The callee's answer, and its ICE candidates, delivered to the caller's socket are kept as well,
+# for this long: that socket may have died without closing too, and the caller's phone then kept
+# calling a phone that had answered (2026-12-19). Its next socket gets them. The app finds a dead
+# socket at its next ping (every 30 s during a call) once the ping has gone 20 s unanswered, and
+# its next sign-in can take up to 30 s more: as long as any call signal is kept.
+_ANSWER_COPY_TTL = _PENDING_SIGNAL_TTL
+# Those copies are kept apart from the buffer (AnswerCopies): at most this many per caller (a
+# call's answer and its candidates, ~5 to 10 KB each with their signatures), this many bytes per
+# callee (a few calls at once), and this many in all.
+_ANSWER_COPIES_PER_USER = 12
+_ANSWER_COPY_BYTES_PER_SENDER = 256 * 1024
+_MAX_ANSWER_COPY_BYTES = 8 * 1024 * 1024
 # An offer that waited here longer than this is over even without its hangup: no caller calls
 # longer (the app's RINGING_TIMEOUT_MS, 60 s; 35 s before 2026-12-07), plus a margin.
 _CALLER_GIVES_UP = 65  # seconds
+# A signal kept again (the same one) is kept longer only if that adds more than this.
+_REFRESH_AFTER = 10  # seconds
 _SENDER_ACCOUNTING_HIGH_WATER = 2000
 _ICE_SIGNAL = "call_ice_candidate"
 # A peer that stops reading must not block senders (or the manager) forever.
 _SEND_TIMEOUT = 5.0  # seconds
-# How many answered calls are remembered at most (each for _PENDING_SIGNAL_TTL).
+# How many answered calls, and how many offered calls, are remembered at most (each for _PENDING_SIGNAL_TTL).
 _MAX_ANSWERED_CALLS = 10_000
 
 
@@ -111,6 +129,14 @@ class WebSocketManager:
         # (callee_id, caller_id, call_id) → when the callee's app answered that call (ringing,
         # busy, reject, hangup), for _PENDING_SIGNAL_TTL: its offer, sent again, isn't watched.
         self._answered: Dict[tuple[str, str, str], float] = {}
+        # (caller_id, callee_id, call_id) → when the caller's offer of that call came, for
+        # _PENDING_SIGNAL_TTL: which way the call's later signals go (_callee_to_caller).
+        self._offered: Dict[tuple[str, str, str], float] = {}
+        # The callee's answer and candidates, for the caller's next socket (_ANSWER_COPY_TTL).
+        self._answer_copies = AnswerCopies(
+            ttl=_ANSWER_COPY_TTL, per_caller=_ANSWER_COPIES_PER_USER,
+            per_sender=_ANSWER_COPY_BYTES_PER_SENDER, total=_MAX_ANSWER_COPY_BYTES,
+        )
         self._tasks: set[asyncio.Task] = set()
 
     def spawn(self, job: Awaitable[None]) -> None:
@@ -176,11 +202,7 @@ class WebSocketManager:
         await asyncio.gather(*(self._close(ws, code=code, reason=reason) for ws in sockets))
 
     def _note_answered(self, callee_id: str, caller_id: str, call_id: str) -> None:
-        key = (callee_id, caller_id, call_id)
-        self._answered.pop(key, None)  # noted again: it moves to the end, the newest
-        while len(self._answered) >= _MAX_ANSWERED_CALLS:
-            del self._answered[next(iter(self._answered))]  # the oldest goes
-        self._answered[key] = time.monotonic()
+        _note_call(self._answered, (callee_id, caller_id, call_id))
 
     def _answered_lately(self, callee_id: str, caller_id: str, call_id: str) -> bool:
         at = self._answered.get((callee_id, caller_id, call_id))
@@ -233,6 +255,7 @@ class WebSocketManager:
             sockets = list(self._connections.pop(user_id, {}))
             dropped = self._pending_call_signals.pop(user_id, [])
             self._pending_signal_bytes -= sum(len(p) for _, p in dropped)
+            self._answer_copies.drop_user(user_id)
             for key in [k for k in self._unconfirmed if k[0] == user_id]:
                 del self._unconfirmed[key]
         for ws in sockets:
@@ -329,7 +352,10 @@ class WebSocketManager:
                 conns[websocket] = True
             signals = self._pending_call_signals.pop(user_id, [])
             self._pending_signal_bytes -= sum(len(p) for _, p in signals)
+            copies = self._answer_copies.current(user_id, now)
         signals = [(ts, p) for ts, p in signals if now - ts <= _PENDING_SIGNAL_TTL]
+        held = {p for _, p in signals}
+        copies = [p for p in copies if p not in held]  # one the buffer holds as well goes once
         for i, payload in enumerate(_mark_ended_offers(signals, now)):
             if not await self._send(user_id, websocket, payload):
                 # The socket died mid-flush: keep the undelivered signals (the failed
@@ -345,6 +371,14 @@ class WebSocketManager:
                     await self.flush_pending_signals(user_id, others[-1])
                 return
             logger.info("Delivered pending call signal to %s", user_id[:8])
+            await self._copy_if_answer(user_id, payload)
+        # Then the copies of what went to the phone's last sockets: after what the buffer held,
+        # which can be more pressing (a restart of a call that has connected). They stay where
+        # they are, for any later socket (AnswerCopies.current); a socket that signed in meanwhile
+        # had them in its own flush.
+        for payload in copies:
+            if not await self._send(user_id, websocket, payload):
+                return
 
     async def _requeue_signals(self, user_id: str, signals: list[tuple[float, str]]) -> None:
         """Put signals a flush couldn't deliver back in front of any buffered since,
@@ -432,6 +466,19 @@ class WebSocketManager:
         stored_at = now - (_PENDING_SIGNAL_TTL - min(ttl, _PENDING_SIGNAL_TTL))
         if unless_online and (online := self._ready_sockets(recipient_id)):
             return online
+        pending = self._pending_call_signals.get(recipient_id, [])
+        for i, (ts, p) in enumerate(pending):
+            if p == payload and now - ts <= _PENDING_SIGNAL_TTL:
+                # The same signal again (a second try of the sender's, sent on a fresh connection
+                # while the first was on its way): kept once. Kept longer only when that is worth
+                # more than a few seconds (a hangup's copy, kept 30 s, that is then kept for a phone
+                # that isn't connected), and charged as a new signal would be: refreshed for free,
+                # a signal sent over and over would stay without counting against the sender's share.
+                if stored_at > ts + _REFRESH_AFTER and (
+                    not sender_id or self._charge_sender(sender_id, len(payload), now, stored_at)
+                ):
+                    pending[i] = (stored_at, p)
+                return []
         if sender_id and not self._charge_sender(sender_id, len(payload), now, stored_at):
             logger.warning("Signal buffer share used up by %s; dropping %s", sender_id[:8], signal_type)
             return []
@@ -510,13 +557,24 @@ class WebSocketManager:
         # The callee's app answered (it reads its socket), or the call is over.
         if signal_type in _CONFIRMING_SIGNALS:
             answered = self._unconfirmed.pop((sender_id, call_id), None)
-            # Remembered only when it is the callee's answer: ringing, busy and reject are, and
-            # a hangup is when it ends an offer that waited for an answer. (A caller's own
+            # Remembered only when it is the callee's answer: ringing, answer, busy and reject
+            # are, and a hangup is when it ends an offer that waited for an answer. (A caller's own
             # hangup comes this way too, and names no call of the other phone's.)
             if signal_type != "call_hangup" or (answered is not None and answered.caller_id == recipient_id):
                 self._note_answered(callee_id=sender_id, caller_id=recipient_id, call_id=call_id)
         if signal_type == "call_hangup":
             self._unconfirmed.pop((recipient_id, call_id), None)
+        if signal_type in _CALL_ENDING_SIGNALS or signal_type in _CONNECTED_CALL_SIGNALS:
+            async with self._lock:
+                # Ended, or connected (the caller had the answer), by the callee (copies kept for
+                # the recipient) or by the caller (for the sender): the copies are no use any more.
+                self._answer_copies.drop_call(recipient_id, (sender_id, call_id))
+                self._answer_copies.drop_call(sender_id, (recipient_id, call_id))
+                # Nor is anything of the call's kept from now on (in the same step, see
+                # relay_call_signal): a copy of the answer held back on a stalled line can still
+                # come after the hangup, and a restart's candidates are no answer.
+                self._offered.pop((recipient_id, sender_id, call_id), None)
+                self._offered.pop((sender_id, recipient_id, call_id), None)
 
         async with self._lock:
             sockets = self._ready_sockets(recipient_id)
@@ -534,10 +592,14 @@ class WebSocketManager:
             msg["kem_ciphertext"] = kem_ciphertext
         payload = json.dumps(msg)
 
+        if not sockets and recipient_exists is not None and not await recipient_exists():
+            return False
+        if signal_type == "call_offer":
+            # A phone that exists (it is connected, or the account was checked): offers to made-up
+            # ids would push real calls out of what is remembered.
+            _note_call(self._offered, (sender_id, recipient_id, call_id))
         if not sockets:
             # Recipient offline — buffer the signal for delivery when they connect
-            if recipient_exists is not None and not await recipient_exists():
-                return False
             # Kept, in one step with looking for a socket once more: the account check took a
             # moment (a database query), and a phone that signed in during it has had its
             # delivery of what was kept. Kept now, the signal would wait beside a connected
@@ -632,8 +694,9 @@ class WebSocketManager:
 
         waiting = self._unconfirmed.get(key)
         with_offer = waiting is not None and waiting.caller_id == sender_id
-        if with_offer and watched is None:
-            # E.g. the caller's ICE candidates: kept with the offer if nobody answers it.
+        if with_offer and watched is None and all(p != payload for _, p in waiting.signals):
+            # E.g. the caller's ICE candidates: kept with the offer if nobody answers it. (Once:
+            # a second try of the caller's brings the same signal again.)
             waiting.signals.append((signal_type, payload))
         kept = False
         if not with_offer:
@@ -649,7 +712,45 @@ class WebSocketManager:
         if signal_type in _CALL_ENDING_SIGNALS and not kept:
             # Also for the phone's next socket, in case this one was already dead.
             await self._store_pending_signal(recipient_id, payload, signal_type, sender_id, ttl=_DELIVERED_COPY_TTL)
+        elif not kept and signal_type in ("call_answer", _ICE_SIGNAL):
+            # The same for the answer and what the call needs with it (_ANSWER_COPY_TTL). A socket
+            # of the caller's that signed in while this send was under way has had its delivery of
+            # the copies already: it gets this one now (and the copy stays, in case it dies too).
+            # Checked and kept in one step: a hangup (under the same lock) can't come in between.
+            newer = []
+            async with self._lock:
+                if self._callee_to_caller(signal_type, sender_id, recipient_id, call_id):
+                    self._answer_copies.keep(recipient_id, sender_id, payload)
+                    newer = [ws for ws in self._ready_sockets(recipient_id) if ws not in sockets]
+            if newer:
+                await asyncio.gather(*(self._send(recipient_id, ws, payload) for ws in newer))
         return True
+
+    async def _copy_if_answer(self, caller_id: str, payload: str) -> None:
+        """A flush delivered a signal the relay had kept: if it is the callee's answer or candidate,
+        a copy is kept too, as for one delivered at once. The socket that took it may be no better
+        than the one that wasn't there."""
+        kind = _signal_type_of(payload)
+        if kind not in ("call_answer", _ICE_SIGNAL):
+            return
+        fields = _signal_fields(payload)
+        sender, call_id = fields.get("sender_id"), fields.get("call_id")
+        if not sender or not call_id:
+            return
+        async with self._lock:
+            if self._callee_to_caller(kind, sender, caller_id, call_id):
+                self._answer_copies.keep(caller_id, sender, payload)
+
+    def _callee_to_caller(self, signal_type: str, sender_id: str, recipient_id: str, call_id: str) -> bool:
+        """Whether this is the callee's answer, or one of the callee's ICE candidates, for a call
+        the recipient offered lately: what a caller waiting for an answer needs. Known from the
+        offer, which always comes first: the callee's candidates can come before its answer (they
+        go out beside it), and its ringing may never come. The caller's own candidates aren't
+        kept: the callee's socket has just shown that it works (it took the offer)."""
+        if signal_type not in ("call_answer", _ICE_SIGNAL):
+            return False
+        at = self._offered.get((recipient_id, sender_id, call_id))
+        return at is not None and time.monotonic() - at <= _PENDING_SIGNAL_TTL
 
     async def _keep_unless_a_socket_takes_it(
         self, recipient_id: str, payload: str, signal_type: str, sender_id: str,
@@ -676,6 +777,14 @@ class WebSocketManager:
             f.get("type") == "call_offer" and _call_key(f) == key
             for f in (_signal_fields(p) for _, p in self._pending_call_signals.get(recipient_id, []))
         )
+
+
+def _note_call(calls: Dict[tuple[str, str, str], float], key: tuple[str, str, str]) -> None:
+    """Remember a call (in _answered or _offered) as of now; the oldest goes past _MAX_ANSWERED_CALLS."""
+    calls.pop(key, None)  # noted again: it moves to the end, the newest
+    while len(calls) >= _MAX_ANSWERED_CALLS:
+        del calls[next(iter(calls))]  # the oldest goes
+    calls[key] = time.monotonic()
 
 
 def _signal_type_of(payload: str) -> str:
