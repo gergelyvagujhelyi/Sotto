@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **A photo's caption is kept when Android closes the chat during the send** (#191) — When a photo can't be sent, its caption goes back into the message field. If Android closed the chat's screen while the photo was being prepared (low memory, or "Don't keep activities") and Sotto kept running, the caption went into the closed screen's field and was lost. Now it is held by chat, in memory only, until that chat's message field takes it, also when the chat is opened again; a wipe forgets it. A send started before a wipe cannot restore its caption afterward. After Android ends the process it is still lost, as before (#189). Not tried on a phone.
+
 ## 0.7.64 — 2026-12-20
 
 - **More reliable call setup, timeouts, and TURN renewal** (#196) — Follow-up fixes for call setup and recovery:
