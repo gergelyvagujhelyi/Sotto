@@ -1,6 +1,7 @@
 package com.sotto.app.call
 
 import com.sotto.app.data.remote.dto.IceServerDto
+import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 
 // ICE restarts: when a call's connection breaks for good (both phones moved, candidates lost
@@ -168,6 +169,17 @@ internal fun turnCredentialExpiry(servers: List<IceServerDto>): Long? =
  * minute renews 10 s before), so a short lifetime never makes the call renew in a loop.
  */
 internal fun turnRenewLeadSec(lifetimeSec: Long): Long = minOf(10 * 60L, lifetimeSec / 6)
+
+/** The owner cancels this timer on successful replacement or hangup. Back off while
+ * the relay is down; do not keep restarting a working connection indefinitely. */
+internal suspend fun awaitTurnRenewal(initialDelayMs: Long, request: suspend () -> Boolean) {
+    delay(initialDelayMs)
+    for (retryMs in longArrayOf(5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 240_000)) {
+        if (!request()) return
+        delay(retryMs)
+    }
+    request()
+}
 
 /**
  * A restart fetches new TURN credentials when fewer than this remain: 15 minutes for an

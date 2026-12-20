@@ -32,9 +32,6 @@ MAX_WS_CONNECTIONS_PER_USER = 5
 # offer whose app doesn't answer (ringing, busy, reject, hangup) within this many
 # seconds is presumed unread: see park_unconfirmed_offer.
 OFFER_CONFIRM_SECONDS = 3.0
-# Signals only a call that has connected sends (a restart of its path, verifying by call): the
-# caller has had the answer, so the relay keeps no copies of the call's any more.
-_CONNECTED_CALL_SIGNALS = frozenset({"call_ice_restart", "call_verify"})
 _CONFIRMING_SIGNALS = frozenset({"call_ringing", "call_answer", "call_busy", "call_reject", "call_hangup"})
 # Signals that end a call. Delivered to a socket, a copy is kept for _DELIVERED_COPY_TTL as well:
 # a socket that died without closing (a phone losing its network mid-call) still takes the
@@ -564,7 +561,10 @@ class WebSocketManager:
                 self._note_answered(callee_id=sender_id, caller_id=recipient_id, call_id=call_id)
         if signal_type == "call_hangup":
             self._unconfirmed.pop((recipient_id, call_id), None)
-        if signal_type in _CALL_ENDING_SIGNALS or signal_type in _CONNECTED_CALL_SIGNALS:
+        # The callee can request a restart while the original answer is still on its
+        # way. Only a restart from the caller proves that the answer arrived.
+        caller_restarting = signal_type == "call_ice_restart" and (sender_id, recipient_id, call_id) in self._offered
+        if signal_type in _CALL_ENDING_SIGNALS or signal_type == "call_verify" or caller_restarting:
             async with self._lock:
                 # Ended, or connected (the caller had the answer), by the callee (copies kept for
                 # the recipient) or by the caller (for the sender): the copies are no use any more.

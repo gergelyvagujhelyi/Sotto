@@ -1,6 +1,8 @@
 package com.sotto.app.call
 
 import com.sotto.app.data.remote.dto.IceServerDto
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
@@ -180,6 +182,22 @@ class IceRestartTest {
         assertTrue(supportsIceRestart(CAPS_ICE_RESTART))
         assertTrue(supportsIceRestart(CAPS_ICE_RESTART or 4))
         assertFalse(supportsIceRestart(0))
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun `a failed refresh gets another chance but replacing the timer stops retries`() = runTest {
+        val attempts = mutableListOf<Long>()
+        val timer = launch {
+            awaitTurnRenewal(25_000) {
+                attempts += testScheduler.currentTime
+                true
+            }
+        }
+        testScheduler.advanceTimeBy(31_000)
+        timer.cancel()
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(25_000L, 30_000L), attempts)
     }
 
     @Test
