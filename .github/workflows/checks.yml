@@ -1,7 +1,6 @@
 name: Checks
 
-# The app's unit tests and lint, and the relay's tests, for every pull request and on develop.
-# Free on a public repository.
+# Keep the workflow running even for docs so required checks can report skipped jobs.
 on:
   pull_request:
   push:
@@ -15,7 +14,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.select.outputs.app }}
+      release: ${{ steps.select.outputs.release }}
+      relay: ${{ steps.select.outputs.relay }}
+      nginx: ${{ steps.select.outputs.nginx }}
+      turn: ${{ steps.select.outputs.turn }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash .github/scripts/select_checks.sh >> "$GITHUB_OUTPUT"
+
   app:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -38,17 +57,25 @@ jobs:
       # library update that wants new keep rules breaks it, and its tests and lint don't notice.
       # Signed with a throwaway key; without the owner relay's host (a release secret).
       - name: Throwaway signing key for the release build
+        if: needs.changes.outputs.release != 'false'
         run: |
           keytool -genkeypair -keystore "$RUNNER_TEMP/ci.jks" -storepass ci-store -keypass ci-store \
             -alias ci -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Sotto CI" -noprompt
 
-      - name: Unit tests, lint and the release build
-        run: >
-          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
-          -Pandroid.injected.signing.store.file="$RUNNER_TEMP/ci.jks"
-          -Pandroid.injected.signing.store.password=ci-store
-          -Pandroid.injected.signing.key.alias=ci
-          -Pandroid.injected.signing.key.password=ci-store
+      - name: Unit tests, lint and optional release build
+        env:
+          RELEASE: ${{ needs.changes.outputs.release }}
+        run: |
+          # Tests also read source files, schemas and the relay outside Gradle's test inputs.
+          args=(--build-cache :app:testDebugUnitTest --rerun :app:lintDebug)
+          if [[ "$RELEASE" != false ]]; then
+            args+=(:app:assembleRelease
+              -Pandroid.injected.signing.store.file="$RUNNER_TEMP/ci.jks"
+              -Pandroid.injected.signing.store.password=ci-store
+              -Pandroid.injected.signing.key.alias=ci
+              -Pandroid.injected.signing.key.password=ci-store)
+          fi
+          ./gradlew "${args[@]}"
 
       - name: Upload test and lint reports
         if: failure()
@@ -61,6 +88,8 @@ jobs:
           if-no-files-found: ignore
 
   relay:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.relay != 'false' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -87,6 +116,7 @@ jobs:
       # (a reboot, a Docker update) would load it and take the relay down: so it can't merge.
       # The image docker-compose.yml names, with the relay's hostname script and a test cert.
       - name: nginx.conf loads
+        if: needs.changes.outputs.nginx != 'false'
         run: |
           image=$(awk '/^  nginx:/ {f = 1} f && /^    image:/ {print $2; exit}' docker-compose.yml)
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=relay.test \
@@ -103,6 +133,7 @@ jobs:
       # image it names, its options, its own address as the relay address), and two test
       # allocations that must reach each other through it; a TCP relay must be refused.
       - name: turnserver.conf relays
+        if: needs.changes.outputs.turn != 'false'
         run: |
           image=$(awk '/^  coturn:/ {f = 1} f && /^    image:/ {print $2; exit}' docker-compose.yml)
           docker run -d --name coturn -v "$PWD/turnserver.conf:/etc/turnserver.conf:ro" \
@@ -121,5 +152,5 @@ jobs:
             if [ "$try" = 3 ]; then echo "coturn didn't relay in three tries"; exit 1; fi
           done
           tcp=$(relay -T -t); echo "$tcp" | tail -2
-          echo "$tcp" | grep -q "error 442"
+          grep -q "error 442" <<< "$tcp"
           docker rm -f coturn

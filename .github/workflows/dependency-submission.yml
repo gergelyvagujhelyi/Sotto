@@ -3,10 +3,17 @@ name: Dependency report
 # Tells GitHub which libraries the Android app uses, with their versions and what they bring
 # along, so its security alerts (and Dependabot's security fixes) cover the app. GitHub can't
 # read them from the version catalog by itself: before this its dependency list had none of the
-# app's libraries. Each push to develop sends a fresh report.
+# app's libraries. Refresh it when the build definition changes.
 on:
   push:
     branches: [develop]
+    paths:
+      - '**/*.gradle.kts'
+      - 'gradle/**'
+      - 'gradle.properties'
+      - 'gradlew*'
+      - '.github/scripts/placeholder_google_services.sh'
+      - '.github/workflows/dependency-submission.yml'
   workflow_dispatch:
 
 permissions:
