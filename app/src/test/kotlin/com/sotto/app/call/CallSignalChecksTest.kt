@@ -633,6 +633,21 @@ class CallSignalChecksTest {
     }.map { "${it.signalType} ${it.callId} ${it.recipientId}" }
 
     @Test
+    fun `ICE failure before connecting tells the peer once before tearing down the call`() {
+        val made = callManager()
+        val ice = made.calling()
+        made.handleIncomingSignal(signal("call_answer", callId = OUR_CALL))
+        assertNotNull(runBlocking { withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.answered == true } } })
+        runBlocking(mainThread) {
+            repeat(2) { ice(org.webrtc.PeerConnection.IceConnectionState.FAILED) }
+        }
+        assertEquals(MessageState.CALL_FAILED.name, awaitRecorded(OUR_CALL)?.state)
+        assertEquals(CallStatus.CONNECTING.name, callWhenOwed[OUR_CALL])
+        coVerify(timeout = WAIT_MS) { owed.paid(OUR_CALL) }
+        assertEquals(1, sentToRelay().count { it == "call_hangup $OUR_CALL $CALLER" })
+    }
+
+    @Test
     fun `a hangup is kept on disk before the call is taken down, and forgotten once the relay has it`() {
         val made = callManager()
         made.calling()

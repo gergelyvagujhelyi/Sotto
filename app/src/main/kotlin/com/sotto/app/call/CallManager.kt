@@ -484,10 +484,12 @@ class CallManager @Inject constructor(
         return callLink
     }
 
-    /** For a test: a call of ours whose offer is out, as [initiateCall] leaves it (WebRTC can't run in one). */
+    /** Start a test call with its offer out and return its ICE callback (no native WebRTC on the JVM). */
     @androidx.annotation.VisibleForTesting
-    internal fun offerSentForTest(callId: String, peerId: String, peerDisplayName: String) {
-        startOutgoing(callId, peerId, peerDisplayName).offerOut = CompletableDeferred(true)
+    internal fun offerSentForTest(callId: String, peerId: String, peerDisplayName: String): (PeerConnection.IceConnectionState) -> Unit {
+        val callLink = startOutgoing(callId, peerId, peerDisplayName)
+        callLink.offerOut = CompletableDeferred(true)
+        return { onIceConnectionState(callLink, it) }
     }
 
     /** Whether the phone has a network that reaches the internet; a call needs one to start. */
@@ -1848,9 +1850,10 @@ class CallManager @Inject constructor(
             PeerConnection.IceConnectionState.DISCONNECTED,
             PeerConnection.IceConnectionState.FAILED -> {
                 if (state.connectedAt == null) {
-                    // Never connected: as before, a failure ends the call (the connect
-                    // timeout covers a connection that never comes up).
+                    // ICE can fail on just one phone. Tell the peer before teardown
+                    // rather than leaving it to wait for its own connect timeout.
                     if (iceState == PeerConnection.IceConnectionState.FAILED) {
+                        sendEndSignal(state.peerId, "call_hangup", callLink.callId)
                         endCall(if (state.relayUnavailable) CallStatus.NO_RELAY else CallStatus.FAILED, callLink.callId)
                     }
                     return
