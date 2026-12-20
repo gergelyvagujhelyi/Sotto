@@ -4,6 +4,14 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.7.64 — 2026-12-20
+
+- **More reliable call setup, timeouts, and TURN renewal** (#196) — Follow-up fixes for call setup and recovery:
+  - Both phones now track answered state on `CallState` and run the connect timeout independently after an answer: an answered call no longer reverts to ringing or has its connect timeout replaced by the ringing timeout, an outgoing call whose peer answered and timed out first is recorded as failed instead of missed, and an ICE failure before connecting sends `call_hangup` before tearing down the call so the peer doesn't wait for its own timeout.
+  - Initial offer/answer setup guards against stale `CallLink` races, handles buffered or unacknowledged-after-connect `call_answer` sends, and defers network-change ICE restarts until generation zero finishes (including restart requests that overtake the answer on a fresh socket).
+  - Setup briefly retries fetching ICE servers when a call would otherwise end with no relay, refreshes TURN credentials when direct calls are declined without a relay yet, ignores already-due cached responses, and backs off TURN credential renewal retries until new credentials are installed or the call ends.
+  - (relay) The relay keeps its answer copies when the callee sends `call_ice_restart`; only a restart from the caller proves the original answer arrived.
+
 ## 0.7.63 — 2026-12-20
 
 - **An answered call connects instead of calling on** — On 19 December a call was answered, but the caller's phone kept calling: nothing from the answering phone reached the relay for 24 seconds after the answer was tapped, and the caller's own connection to the relay may have dropped around then too. Two changes:
