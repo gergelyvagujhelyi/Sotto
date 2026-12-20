@@ -890,7 +890,6 @@ class CallManager @Inject constructor(
                                 }
                             }
                         } else if (_callState.value?.callId == signal.callId) {
-                            // Confirm to the caller that we're ringing.
                             // Sending can suspend past acceptance. Never replace the connect timer.
                             if (_callState.value?.status == CallStatus.RINGING) startCalleeRingingTimeout(signal.callId)
                             sendSignal(signal.senderId, "call_ringing", signal.callId, "")
