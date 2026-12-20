@@ -1,11 +1,8 @@
 package com.sotto.app.ui.chat
 
 import androidx.compose.foundation.text.input.TextFieldState
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.launch
 
 /**
  * Captions a photo send gave back (no photo took them), app-wide by chat, until that chat's
@@ -49,13 +46,11 @@ object ReturnedCaptions {
     }
 }
 
-/** Puts captions returned to [key] in front of this field's text while [scope] lives. */
-internal fun TextFieldState.takeReturnedCaptions(scope: CoroutineScope, key: String) {
-    scope.launch {
-        ReturnedCaptions.held.collect { map ->
-            if (key in map) {
-                ReturnedCaptions.take(key)?.let { putInFront(it) }
-            }
+/** Puts captions returned to [key] in front of this field's text; runs until cancelled. */
+internal suspend fun TextFieldState.takeReturnedCaptions(key: String) {
+    ReturnedCaptions.held.collect { map ->
+        if (key in map) {
+            ReturnedCaptions.take(key)?.let { putInFront(it) }
         }
     }
 }

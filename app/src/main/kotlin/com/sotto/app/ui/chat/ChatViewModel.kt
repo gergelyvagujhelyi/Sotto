@@ -62,9 +62,9 @@ class ChatViewModel @Inject constructor(
     /** The pictures in the photo preview. */
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
-    // A caption a photo send gave back, also from a send this chat's earlier screen started (#191).
-    init {
-        composer.takeReturnedCaptions(viewModelScope, "chat:$conversationId")
+    /** The screen runs this while it is resumed: a caption a photo send gave back (#191). */
+    suspend fun takeReturnedCaptions() {
+        composer.takeReturnedCaptions("chat:$conversationId")
     }
 
     /**

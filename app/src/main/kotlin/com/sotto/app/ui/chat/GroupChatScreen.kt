@@ -101,6 +101,10 @@ fun GroupChatScreen(
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.pollWhileVisible() }
     }
+    // A caption a photo send gave back goes into the message field while this group is shown (#191).
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.takeReturnedCaptions() }
+    }
     LaunchedEffect(error) {
         error?.let {
             snackbarHostState.showSnackbar(it.resolve(context))

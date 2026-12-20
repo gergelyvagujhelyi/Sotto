@@ -85,9 +85,9 @@ class GroupChatViewModel @Inject constructor(
     /** The pictures in the photo preview. */
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
-    // A caption a photo send gave back comes into this group's message field (#191).
-    init {
-        composer.takeReturnedCaptions(viewModelScope, "group:$groupId")
+    /** The screen runs this while it is resumed: a caption a photo send gave back (#191). */
+    suspend fun takeReturnedCaptions() {
+        composer.takeReturnedCaptions("group:$groupId")
     }
 
     private val replyingToId: StateFlow<String?> = savedStateHandle.getStateFlow(KEY_REPLY_TO, null)
