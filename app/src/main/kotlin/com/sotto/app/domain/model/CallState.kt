@@ -72,7 +72,7 @@ data class CallState(
     val relayUnavailable: Boolean = false,
     /** True when the caller is not a known contact (fetched on demand). */
     val isNewContact: Boolean = false,
-    /** The user answered this incoming call; it may still fail before it connects. */
+    /** The call was answered locally or by the peer; media may still fail to connect. */
     val answered: Boolean = false,
     /** True when the call uses hybrid PQC (ML-KEM-768 + X25519). */
     val pqcEstablished: Boolean = false,

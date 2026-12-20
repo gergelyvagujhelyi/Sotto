@@ -23,7 +23,8 @@ internal fun callEventState(
     answered: Boolean = false,
 ): MessageState = when {
     isOutgoing && wasConnected -> MessageState.CALL_OUTGOING
-    isOutgoing && endStatus in CALL_FAILURES -> MessageState.CALL_FAILED
+    // The recipient's connect deadline can expire first. Its hangup is not a missed call.
+    isOutgoing && (answered || endStatus in CALL_FAILURES) -> MessageState.CALL_FAILED
     isOutgoing -> MessageState.CALL_OUTGOING_MISSED
     wasConnected -> MessageState.CALL_INCOMING
     answered && endStatus in CALL_FAILURES -> MessageState.CALL_FAILED

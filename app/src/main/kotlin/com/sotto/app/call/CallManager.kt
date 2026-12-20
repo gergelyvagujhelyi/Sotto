@@ -212,8 +212,9 @@ class CallManager @Inject constructor(
      * to an earlier call find another (or no) link and are ignored.
      */
     private class CallLink(val callId: String, val isCaller: Boolean) {
-        /** call_answer already taken: a replayed or repeated one must not reset the call. */
-        var answered = false
+        /** Don't restart over the initial offer/answer. Remember a network switch while it finishes. */
+        var initialExchangeDone = false
+        var setupRestartNeeded = false
         /** Caller: true once the offer reached the relay, false if it didn't; null until it is sent. */
         var offerOut: CompletableDeferred<Boolean>? = null
         /**
@@ -412,10 +413,9 @@ class CallManager @Inject constructor(
                 callLink.directOffered = offerDirect(directCallsOn(), isTrustedContact(peerId))
                 callLink.qualityOffered = qualityLevel(highQualityCallsOn())
                 logDebug("Setting up WebRTC for outgoing call")
-                setupWebRtc(peerId, direct = callLink.directOffered)
+                val engine = setupWebRtc(callLink, peerId, direct = callLink.directOffered)
                 logDebug("Creating SDP offer")
-                val sdp = webRtcEngine?.createOffer()
-                    ?: throw IllegalStateException("WebRTC engine not initialized")
+                val sdp = engine.createOffer()
                 if (_callState.value?.callId != callId || link !== callLink) {
                     // Ended while the offer was made: hung up, or it gave way to the peer's
                     // call when both called at once. Sent now, the peer would note a missed call.
@@ -438,6 +438,9 @@ class CallManager @Inject constructor(
                 } finally {
                     offerOut.complete(result != null)
                 }
+                // The answer can beat the HTTP response (even a lost response). Its connect
+                // deadline must never be replaced by the no-answer timer.
+                if (link !== callLink || _callState.value?.answered == true) return@launch
                 if (result == null) {
                     logWarn("call_offer failed to send — network error")
                     endCall(if (hasInternet()) CallStatus.FAILED else CallStatus.NO_NETWORK, callId)
@@ -450,6 +453,7 @@ class CallManager @Inject constructor(
                 }
                 startRingingTimeout(callId)
             } catch (e: Exception) {
+                if (link !== callLink) return@launch
                 logError("Failed to initiate call", e)
                 endCall(
                     when {
@@ -736,7 +740,7 @@ class CallManager @Inject constructor(
                                 status = CallStatus.ENDED,
                             )
                         } else if (
-                            offerVerdict(_callState.value, link?.answered == true, signal.senderId, signal.callId)
+                            offerVerdict(_callState.value, signal.senderId, signal.callId)
                                 .also { verdict = it }
                                 .let { it == OfferVerdict.BUSY || it == OfferVerdict.KEEP_OURS }
                         ) {
@@ -785,16 +789,14 @@ class CallManager @Inject constructor(
                             logDebug("Ignoring call_answer: call already ended")
                             return@launch
                         }
-                        val callLink = link
-                        if (state.direction != CallDirection.OUTGOING || callLink?.callId != state.callId || callLink.answered) {
+                        if (state.direction != CallDirection.OUTGOING || link?.callId != state.callId || state.answered) {
                             // A repeated answer would put a connected call back to connecting,
                             // and applying it again fails: that used to end the call.
                             logDebug("Ignoring call_answer: call already answered")
                             return@launch
                         }
-                        callLink.answered = true
                         callSounds.stopLoop()
-                        _callState.value = state.copy(status = CallStatus.CONNECTING)
+                        _callState.value = state.copy(status = CallStatus.CONNECTING, answered = true)
                         // Answered: the no-answer timeout no longer applies (it would
                         // hang up a call answered just before it fired).
                         startConnectTimeout(state.callId)
@@ -816,7 +818,7 @@ class CallManager @Inject constructor(
                             logDebug("Ignoring call_ringing: no matching active call")
                             return@launch
                         }
-                        if (state.direction == CallDirection.OUTGOING && state.status == CallStatus.CONNECTING && link?.answered != true) {
+                        if (state.direction == CallDirection.OUTGOING && state.status == CallStatus.CONNECTING && !state.answered) {
                             _callState.value = state.copy(status = CallStatus.RINGING)
                             loopToneIfActive(state.callId, CallTone.RINGBACK)
                             logDebug("Peer confirmed ringing")
@@ -888,9 +890,10 @@ class CallManager @Inject constructor(
                                 }
                             }
                         } else if (_callState.value?.callId == signal.callId) {
-                            // Confirm to the caller that we're ringing
+                            // Confirm to the caller that we're ringing.
+                            // Sending can suspend past acceptance. Never replace the connect timer.
+                            if (_callState.value?.status == CallStatus.RINGING) startCalleeRingingTimeout(signal.callId)
                             sendSignal(signal.senderId, "call_ringing", signal.callId, "")
-                            startCalleeRingingTimeout(signal.callId)
                             if (earlyCandidatesForOffer.isNotEmpty()) {
                                 logDebug("Applying ${earlyCandidatesForOffer.size} ICE candidates that arrived before the offer")
                             }
@@ -928,8 +931,10 @@ class CallManager @Inject constructor(
     fun acceptCall() {
         val state = _callState.value ?: return
         if (state.direction != CallDirection.INCOMING || state.status != CallStatus.RINGING) return
+        val callLink = link?.takeIf { it.callId == state.callId } ?: return
 
         _callState.value = state.copy(status = CallStatus.CONNECTING, isNewContact = false, answered = true)
+        startConnectTimeout(state.callId)
 
         scope.launch {
             // Persist the new contact now that the user has approved the call.
@@ -950,8 +955,7 @@ class CallManager @Inject constructor(
                     return@launch
                 }
 
-                val callLink = link?.takeIf { it.callId == state.callId }
-                    ?: throw IllegalStateException("No active call")
+                if (link !== callLink) return@launch
                 // The offer comes first: whether it proposes a direct call decides how ours starts.
                 val sdpJson = decryptPayload(state.peerId, state.callId, offerPayload)
                 val sdpPayload = json.decodeFromString<SdpPayload>(sdpJson)
@@ -961,13 +965,15 @@ class CallManager @Inject constructor(
                 if (sdpPayload.direct == 1) logInfo("Direct call proposed: ${if (agreeDirect) "agreed" else "declined, using the relay"}")
 
                 logDebug("Setting up WebRTC...")
-                setupWebRtc(state.peerId, direct = agreeDirect)
+                val engine = setupWebRtc(callLink, state.peerId, direct = agreeDirect)
                 logDebug("WebRTC setup complete")
                 // HD only when both want it: the lower of the two levels, set before the offer applies.
-                applyQuality(callLink, agreedQuality(qualityLevel(highQualityCallsOn()), sdpPayload.quality))
+                val quality = agreedQuality(qualityLevel(highQualityCallsOn()), sdpPayload.quality)
+                if (link !== callLink) return@launch
+                applyQuality(callLink, quality)
 
-                val answerSdp = webRtcEngine?.handleRemoteOffer(sdpPayload.sdp)
-                    ?: throw IllegalStateException("WebRTC engine not initialized")
+                val answerSdp = engine.handleRemoteOffer(sdpPayload.sdp)
+                if (link !== callLink) return@launch
                 logDebug("Created answer SDP")
 
                 applyCandidates(callLink.gate.onRemoteApplied(0))
@@ -978,11 +984,23 @@ class CallManager @Inject constructor(
                     direct = if (agreeDirect) 1 else 0,
                     quality = callLink.quality,
                 )
-                sendSignal(state.peerId, "call_answer", state.callId, json.encodeToString(answer))
-                logDebug("call_answer sent")
+                val delivered = sendSignal(state.peerId, "call_answer", state.callId, json.encodeToString(answer))
+                if (link !== callLink) return@launch
+                // false means buffered, not failed. A lost HTTP acknowledgement can also
+                // arrive after media connected, in which case the peer got our answer.
+                when (delivered) {
+                    true -> logDebug("call_answer sent")
+                    false -> logDebug("call_answer buffered")
+                    null -> {
+                        check(_callState.value?.connectedAt != null) { "call_answer failed to send" }
+                        logDebug("call_answer not acknowledged but call connected")
+                    }
+                }
+                finishInitialExchange(callLink)
 
                 requestAudioFocusIfActive(state.callId)
             } catch (e: Exception) {
+                if (link !== callLink) return@launch
                 logError("Failed to accept call: ${e::class.simpleName}: ${e.message}", e)
                 // Kept on disk before the call is taken down, as for a hangup.
                 val hangupSent = sendEndSignal(state.peerId, "call_hangup", state.callId)
@@ -1066,7 +1084,7 @@ class CallManager @Inject constructor(
         kotlinx.coroutines.delay(RINGING_TIMEOUT_MS)
         val state = _callState.value
         // Only before an answer: a valid call_answer replaces this with the connect timeout.
-        if (state != null && state.callId == callId && state.status in setOf(CallStatus.RINGING, CallStatus.CONNECTING)) {
+        if (state != null && state.callId == callId && !state.answered && state.status in setOf(CallStatus.RINGING, CallStatus.CONNECTING)) {
             logWarn("Ringing timeout — no answer after ${RINGING_TIMEOUT_MS / 1000}s")
             // Kept and ended in one step, without waiting for the send: an answer that came
             // meanwhile would cancel this job and leave a hangup on its way to a call going on.
@@ -1075,14 +1093,12 @@ class CallManager @Inject constructor(
         }
     }
 
-    /** Caller side, after the answer: give up if the media path never connects. */
+    /** Both phones give up independently if media never connects after answering. */
     private fun startConnectTimeout(callId: String) = replaceTimeout(callId) {
         kotlinx.coroutines.delay(CONNECT_TIMEOUT_MS)
         val state = _callState.value
         if (state != null && state.callId == callId && state.status == CallStatus.CONNECTING) {
             logWarn("Connect timeout — not connected ${CONNECT_TIMEOUT_MS / 1000}s after the answer")
-            // Kept and ended in one step, without waiting for the send: an answer that came
-            // meanwhile would cancel this job and leave a hangup on its way to a call going on.
             sendEndSignal(state.peerId, "call_hangup", callId)
             endCall(CallStatus.FAILED, callId)
         }
@@ -1109,10 +1125,12 @@ class CallManager @Inject constructor(
         val callLink = link?.takeIf { it.callId == signal.callId } ?: return
         val sdpJson = decryptPayload(signal.senderId, signal.callId, signal.encryptedPayload)
         val sdpPayload = json.decodeFromString<SdpPayload>(sdpJson)
+        if (link !== callLink) return
         callLink.peerCaps = sdpPayload.caps
         // The answer holds the lower of the two levels; never more than this side asked for.
         applyQuality(callLink, agreedQuality(callLink.qualityOffered, sdpPayload.quality))
         webRtcEngine?.handleRemoteAnswer(sdpPayload.sdp) ?: return
+        if (link !== callLink) return
 
         applyCandidates(callLink.gate.onRemoteApplied(0))
 
@@ -1122,16 +1140,21 @@ class CallManager @Inject constructor(
             } else {
                 logInfo("Direct call declined: using the relay")
                 if (!callLink.hasTurn && !callLink.direct) {
-                    // We waited for the callee's agreement because there is no relay; without
-                    // it there's no way to connect that both agreed to.
-                    logWarn("No relay and no direct call: ending the call")
-                    sendEndSignal(signal.senderId, "call_hangup", signal.callId)
-                    endCall(CallStatus.NO_RELAY, signal.callId)
-                    return
+                    // A fresh relay allocation is the only permitted route now.
+                    renewTurnCredentialsIfDue(callLink, webRtcEngine ?: return)
+                    if (link !== callLink) return
+                    if (!callLink.hasTurn) {
+                        logWarn("No relay and no direct call: ending the call")
+                        sendEndSignal(signal.senderId, "call_hangup", signal.callId)
+                        endCall(CallStatus.NO_RELAY, signal.callId)
+                        return
+                    }
+                    callLink.setupRestartNeeded = true
                 }
             }
         }
 
+        finishInitialExchange(callLink)
         requestAudioFocusIfActive(signal.callId)
     }
 
@@ -1194,6 +1217,7 @@ class CallManager @Inject constructor(
             logWarn("Could not read Louder for this contact: ${e.message}")
             false
         }
+        check(link?.callId == callId) { "Call ended during audio setup" }
         CallAudioProcessing.leveler.startCall(levelling = settings.levelVoices, louder = louder)
         _callState.update { if (it?.callId == callId) it.copy(louder = louder) else it }
         logInfo("Voice levelling ${if (settings.levelVoices) "on" else "off"}, Louder ${if (louder) "on" else "off"}")
@@ -1657,24 +1681,31 @@ class CallManager @Inject constructor(
     private class NoRelayException : IllegalStateException("No TURN relay available")
 
     /** [direct]: caller, it proposes a direct call; callee, it agreed to one (see [initialTransport]). */
-    private suspend fun setupWebRtc(peerId: String, direct: Boolean) {
-        val callIdAtStart = _callState.value?.callId ?: throw IllegalStateException("No active call")
-        val callLink = link?.takeIf { it.callId == callIdAtStart }
-            ?: throw IllegalStateException("No active call")
+    private suspend fun setupWebRtc(callLink: CallLink, peerId: String, direct: Boolean): WebRtcEngine {
+        val callIdAtStart = callLink.callId
+        check(link === callLink) { "No active call" }
         val servers = try {
             apiService.getIceServers().iceServers
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            // No public fallback: a third-party STUN server would learn our address, and
-            // without the relay's TURN server a release build doesn't call anyway.
             logWarn("Failed to fetch ICE servers", e)
-            emptyList()
+            // HTTP already retries transient errors. Only hold up setup if we would
+            // otherwise have to end the call before it can recover on an ICE restart.
+            if (link === callLink && initialTransport(false, callLink.isCaller, direct, BuildConfig.DEBUG) == Transport.NO_RELAY) {
+                kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                    kotlinx.coroutines.delay(500L)
+                    if (link === callLink) fetchTurnServers() else null
+                }.orEmpty()
+            } else emptyList()
         }
+        check(link === callLink) { "Call ended during ICE setup" }
 
         val hasTurn = servers.any { isTurnUrl(it.urls) }
         val transport = initialTransport(hasTurn, callLink.isCaller, direct, BuildConfig.DEBUG)
         if (!hasTurn) {
             logWarn("No TURN relay available")
-            _callState.update { it?.copy(relayUnavailable = true) }
+            _callState.update { if (it?.callId == callIdAtStart) it.copy(relayUnavailable = true) else it }
             // Without a relay WebRTC would send our IP addresses to the peer: only with a
             // direct call both agreed to (or in a debug build, without coturn).
             if (transport == Transport.NO_RELAY) throw NoRelayException()
@@ -1692,14 +1723,9 @@ class CallManager @Inject constructor(
         callLink.iceServers = iceServers
         callLink.turnLifetimeSec = turnLifetime(iceServers)
 
-        // The call may have ended while we were fetching ICE servers: endCall()
-        // found no engine to dispose, so don't create one now (it would leak).
-        if (_callState.value?.callId != callIdAtStart || endCallGuard.get()) {
-            throw IllegalStateException("Call ended during setup")
-        }
-
         logInfo("ICE servers: ${iceServers.size}, relay only: $relayOnly")
         val voiceProcessing = startCallAudio(callIdAtStart, peerId)
+        check(link === callLink) { "Call ended during audio setup" }
         val engine = WebRtcEngine(context, voiceProcessing)
         logInfo("Voice processing: ${engine.voiceProcessingDescription}")
         webRtcEngine = engine
@@ -1749,8 +1775,8 @@ class CallManager @Inject constructor(
         // Enable frame-level E2E encryption on media tracks
         try {
             val sessionKeys = ensureSessionKeys(peerId)
-            val callId = _callState.value?.callId
-                ?: throw IllegalStateException("No active call")
+            check(link === callLink) { "Call ended during setup" }
+            val callId = callIdAtStart
             val mediaKey = deriveMediaKey(sessionKeys, callId)
             val callSalt = callId.toByteArray(Charsets.UTF_8)
             engine.enableFrameEncryption(mediaKey, callSalt)
@@ -1763,6 +1789,7 @@ class CallManager @Inject constructor(
 
         watchNetwork(callLink)
         watchSessions(callLink)
+        return engine
     }
 
     private fun IceServerDto.toWebRtc(): PeerConnection.IceServer {
@@ -2019,6 +2046,9 @@ class CallManager @Inject constructor(
                     onConnectionLost(callLink, if (event == NetworkEvent.SWITCHED) "network changed" else "network back")
                     watchForRecovery(callLink)
                     onOwnNetworkChange(callLink)
+                } else {
+                    callLink.setupRestartNeeded = true
+                    recoverSetup(callLink)
                 }
             }
         }
@@ -2193,11 +2223,26 @@ class CallManager @Inject constructor(
 
     // --- ICE restarts. Only between apps that both announced CAPS_ICE_RESTART. ---
 
-    /**
-     * Our own network changed: new ICE candidates on the new network right away (the caller
-     * restarts, the callee asks it to). Signals sent while our relay socket is still coming
-     * back wait at the relay, or are sent again once it is (see [watchSessions]).
-     */
+    private fun finishInitialExchange(callLink: CallLink) {
+        callLink.initialExchangeDone = true
+        if (!callLink.hasTurn) callLink.setupRestartNeeded = true
+        recoverSetup(callLink)
+    }
+
+    /** A restart needs generation zero in place, even if the network changed while ringing. */
+    private fun recoverSetup(callLink: CallLink) {
+        if (link !== callLink || !callLink.initialExchangeDone || !callLink.setupRestartNeeded) return
+        if (!supportsIceRestart(callLink.peerCaps)) return
+        callLink.setupRestartNeeded = false
+        if (callLink.isCaller) {
+            scheduleRestart(callLink, "call setup")
+        } else {
+            val peerId = _callState.value?.peerId ?: return
+            scope.launch { sendRestartRequest(callLink, peerId) }
+        }
+    }
+
+    /** Established call: the caller restarts, the callee asks until the connection returns. */
     private fun onOwnNetworkChange(callLink: CallLink) {
         if (callLink.isCaller) {
             scheduleRestart(callLink, "network change")
@@ -2262,7 +2307,11 @@ class CallManager @Inject constructor(
                 if (epoch <= last) return@collect
                 last = epoch
                 val state = _callState.value ?: return@collect
-                if (state.connectedAt == null || !supportsIceRestart(callLink.peerCaps)) return@collect
+                if (!supportsIceRestart(callLink.peerCaps)) return@collect
+                if (state.connectedAt == null && !callLink.hasTurn && !callLink.restarts.isPending) {
+                    callLink.setupRestartNeeded = true
+                    recoverSetup(callLink)
+                }
                 if (callLink.isCaller) {
                     if (callLink.restarts.isPending) {
                         resendRestartOffer(callLink, state.peerId, callLink.restarts.currentGen)
@@ -2309,6 +2358,7 @@ class CallManager @Inject constructor(
                 return
             }
             renewTurnCredentialsIfDue(callLink, engine)
+            if (link !== callLink) return
             // Before the offer is set: candidates of the new generation must carry its number.
             callLink.localGen = gen
             engine.restartIce()
@@ -2379,6 +2429,7 @@ class CallManager @Inject constructor(
                 }
                 RestartNegotiator.OfferAction.APPLY -> {
                     renewTurnCredentialsIfDue(callLink, engine)
+                    if (link !== callLink) return
                     val previousGen = callLink.localGen
                     callLink.localGen = offer.gen
                     val sdp = try {
@@ -2425,6 +2476,11 @@ class CallManager @Inject constructor(
 
     /** Caller: the callee lost the connection and asks for a restart. */
     private suspend fun onRestartRequested(callLink: CallLink, peerId: String, request: IceRestartPayload) {
+        if (!callLink.initialExchangeDone) {
+            // The request can overtake the answer, particularly on a new socket.
+            callLink.setupRestartNeeded = true
+            return
+        }
         val current = callLink.restarts.currentGen
         when {
             // It has our latest restart and still no connection: another one.
@@ -2471,25 +2527,29 @@ class CallManager @Inject constructor(
         sendSignal(peerId, "call_ice_restart", callLink.callId, json.encodeToString(payload))
     }
 
-    /**
-     * TURN credentials last an hour, and the relay refuses an allocation, or the refresh of
-     * one, with expired credentials. A restart gathers new relay candidates, so it gets fresh
-     * credentials first when the current ones are close to expiring.
-     */
+    private suspend fun fetchTurnServers(): List<IceServerDto>? = try {
+        apiService.getIceServers().iceServers
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logWarn("Could not refresh the ICE servers: ${e.message}")
+        null
+    }
+
+    /** A failed initial fetch leaves no expiry to check. Try our relay again on restart. */
     private suspend fun renewTurnCredentialsIfDue(callLink: CallLink, engine: WebRtcEngine) {
         val nowSec = System.currentTimeMillis() / 1000
-        if (!turnCredentialExpiresSoon(callLink.iceServers, nowSec, turnRenewMarginSec(callLink.turnLifetimeSec))) return
-        val servers = try {
-            apiService.getIceServers().iceServers
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logWarn("Could not renew the TURN credentials: ${e.message}")
-            return
-        }
+        if (callLink.hasTurn && !turnCredentialExpiresSoon(callLink.iceServers, nowSec, turnRenewMarginSec(callLink.turnLifetimeSec))) return
+        val servers = fetchTurnServers() ?: return
+        if (link !== callLink || webRtcEngine !== engine) return
         val selected = selectIceServers(servers, relayOnly = !callLink.mayGoDirect)
         if (selected.none { isTurnUrl(it.urls) }) return
+        // A cached, already due response must not reset the timer to fire immediately.
+        val expiry = turnCredentialExpiry(selected)
+        if (expiry != null && expiry <= System.currentTimeMillis() / 1000) return
         if (engine.updateIceServers(selected.map { it.toWebRtc() })) {
+            callLink.hasTurn = true
+            _callState.update { if (it?.callId == callLink.callId) it.copy(relayUnavailable = false) else it }
             callLink.iceServers = selected
             callLink.turnLifetimeSec = turnLifetime(selected)
             callLink.turnHosts = turnHosts(servers)
@@ -2507,15 +2567,21 @@ class CallManager @Inject constructor(
     /** Before the TURN credentials expire, restart ICE to renew them (the callee asks the caller). */
     private fun scheduleCredentialRenewal(callLink: CallLink) {
         if (!supportsIceRestart(callLink.peerCaps) || link !== callLink) return
+        callLink.credentialJob?.cancel()
         val expiry = turnCredentialExpiry(callLink.iceServers) ?: return
         val delayMs = ((expiry - turnRenewLeadSec(callLink.turnLifetimeSec)) * 1000 - System.currentTimeMillis()).coerceAtLeast(0)
-        callLink.credentialJob?.cancel()
         callLink.credentialJob = scope.launch {
-            kotlinx.coroutines.delay(delayMs)
-            val peerId = _callState.value?.peerId
-            if (link !== callLink || peerId == null) return@launch
-            logInfo("TURN credentials expire soon: renewing them with an ICE restart")
-            if (callLink.isCaller) scheduleRestart(callLink, "TURN credentials") else sendRestartRequest(callLink, peerId)
+            // The restart is asynchronous. Only installing new credentials replaces
+            // this job; a lost request or failed fetch must leave another attempt.
+            awaitTurnRenewal(delayMs) {
+                val peerId = _callState.value?.peerId ?: return@awaitTurnRenewal false
+                if (link !== callLink) return@awaitTurnRenewal false
+                if (!callLink.restarts.isRetransmitting && !callLink.sdpMutex.isLocked) {
+                    logInfo("TURN credentials due: renewing them with an ICE restart")
+                    if (callLink.isCaller) scheduleRestart(callLink, "TURN credentials") else sendRestartRequest(callLink, peerId)
+                }
+                true
+            }
         }
     }
 
@@ -3125,7 +3191,7 @@ class CallManager @Inject constructor(
         internal const val RINGING_TIMEOUT_MS = 60_000L
         /** Callee ringing timeout — longer than caller's so caller hangup arrives first. */
         internal const val CALLEE_RINGING_TIMEOUT_MS = 65_000L
-        /** Caller side: how long after the answer the media path may take to connect. */
+        /** How long after answering the media path may take to connect. */
         private const val CONNECT_TIMEOUT_MS = 30_000L
         /** A connected call whose connection dropped ends if it isn't back within this. */
         private const val CONNECTION_LOSS_TIMEOUT_MS = 30_000L
@@ -3245,7 +3311,7 @@ internal enum class OfferVerdict {
  * The verdict for an offer [callId] from [senderId]. When two people call each other at
  * the same moment, both phones keep the call with the smaller id, so they agree on one
  * without talking it over (before, each answered the other's offer with busy, and
- * neither call went through). [ourCallAnswered]: the peer already answered our call.
+ * neither call went through).
  *
  * The id starts with a random UUID, so which call wins is random, not "who called first".
  * On purpose: the time in the id comes from each phone's own clock, and two phones' clocks
@@ -3253,11 +3319,11 @@ internal enum class OfferVerdict {
  * that both phones pick the same call, and ids are never equal. (Older apps' ids are a
  * bare UUID, without a time.)
  */
-internal fun offerVerdict(current: CallState?, ourCallAnswered: Boolean, senderId: String, callId: String): OfferVerdict {
+internal fun offerVerdict(current: CallState?, senderId: String, callId: String): OfferVerdict {
     if (current == null || current.status.isOver) return OfferVerdict.RING
     val bothCalling = current.direction == CallDirection.OUTGOING &&
         current.peerId == senderId &&
-        !ourCallAnswered &&
+        !current.answered &&
         (current.status == CallStatus.CONNECTING || current.status == CallStatus.RINGING)
     return when {
         !bothCalling -> OfferVerdict.BUSY

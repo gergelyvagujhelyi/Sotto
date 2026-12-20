@@ -28,6 +28,13 @@ class CallHistoryTest {
     }
 
     @Test
+    fun `a peer that answered then timed out before us did not miss our call`() {
+        val state = callEventState(isOutgoing = true, wasConnected = false, endStatus = CallStatus.ENDED, answered = true)
+        assertEquals(MessageState.CALL_FAILED, state)
+        assertEquals(UiText.res(R.string.call_failed), callEventPreview(state, CallStatus.ENDED, wasConnected = false))
+    }
+
+    @Test
     fun `calls the other side didn't take stay unanswered`() {
         mapOf(
             CallStatus.ENDED to R.string.call_history_outgoing, // cancelled before they answered

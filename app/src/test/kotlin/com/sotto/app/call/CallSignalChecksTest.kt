@@ -447,6 +447,16 @@ class CallSignalChecksTest {
     }
 
     @Test
+    fun `the recipient timing out after an answer and a late ringing signal is not a missed call`() {
+        val made = callManager()
+        made.calling()
+        made.handleIncomingSignal(signal("call_answer", callId = OUR_CALL))
+        made.handleIncomingSignal(signal("call_ringing", callId = OUR_CALL))
+        made.handleIncomingSignal(signal("call_hangup", callId = OUR_CALL))
+        assertEquals(MessageState.CALL_FAILED.name, awaitRecorded(OUR_CALL)?.state)
+    }
+
+    @Test
     fun `a call of ours that nothing came back for tells the other phone it was missed`() {
         val made = callManager()
         made.calling()
