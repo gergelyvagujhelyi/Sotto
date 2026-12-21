@@ -124,7 +124,8 @@ class RefusedPhotoSendTest {
         chat.viewModelScope.cancel()
         blockedAnswer.complete(true)
 
-        assertEquals("Hej där", ReturnedCaptions.take("chat:conv-1"))
+        // With the field text it took, so a reopened chat whose saved field still holds "Hej" doesn't show it twice.
+        assertEquals(ReturnedCaptions.Returned("Hej där", setOf("Hej")), ReturnedCaptions.takeReturned("chat:conv-1"))
         // The user still hears why the photo didn't go.
         verify(exactly = 1) { Toast.makeText(any(), any<CharSequence>(), any()) }
     }

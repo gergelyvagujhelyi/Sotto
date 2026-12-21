@@ -50,29 +50,43 @@ class ReturnedCaptionsTest {
         assertNull(ReturnedCaptions.take("chat:a"))
     }
 
-    @Test
-    fun `a returned caption that holds the field's text replaces it`() = runTest(UnconfinedTestDispatcher()) {
-        // Android saved the field with "Hej" before the send took it into the caption.
-        val field = TextFieldState("Hej")
-        backgroundScope.launch { field.takeReturnedCaptions("chat:a") }
-        ReturnedCaptions.giveBack("chat:a", "Hej där", ReturnedCaptions.generation())
-        assertEquals("Hej där", field.text.toString())
+    /** The field holds [field]; a send that took [took] out of it gives back [caption]. What the field ends up with. */
+    private fun returnInto(field: String, caption: String, took: String = ""): String {
+        val state = TextFieldState(field)
+        runTest(UnconfinedTestDispatcher()) {
+            backgroundScope.launch { state.takeReturnedCaptions("chat:a") }
+            ReturnedCaptions.giveBack("chat:a", caption, ReturnedCaptions.generation(), took)
+        }
+        return state.text.toString()
     }
 
     @Test
-    fun `a returned caption goes in front of other text in the field`() = runTest(UnconfinedTestDispatcher()) {
-        val field = TextFieldState("Vi ses")
-        backgroundScope.launch { field.takeReturnedCaptions("chat:a") }
-        ReturnedCaptions.giveBack("chat:a", "Hej där", ReturnedCaptions.generation())
-        assertEquals("Hej där\nVi ses", field.text.toString())
+    fun `a field Android saved with the text the send took gets the caption in its place`() {
+        assertEquals("Hej där", returnInto(field = "Hej", caption = "Hej där", took = "Hej"))
     }
 
     @Test
-    fun `words typed since the send stay, even ones found inside the caption`() = runTest(UnconfinedTestDispatcher()) {
-        // "ok" is inside "Look at this", but it wasn't where the caption started.
-        val field = TextFieldState("ok")
-        backgroundScope.launch { field.takeReturnedCaptions("chat:a") }
-        ReturnedCaptions.giveBack("chat:a", "Look at this", ReturnedCaptions.generation())
-        assertEquals("Look at this\nok", field.text.toString())
+    fun `also when the caption was edited around that text`() {
+        assertEquals("Titta! Hej", returnInto(field = "Hej", caption = "Titta! Hej", took = "Hej"))
+    }
+
+    @Test
+    fun `words typed since the send stay after the caption`() {
+        assertEquals("Hej där\nVi ses", returnInto(field = "Vi ses", caption = "Hej där", took = "Hej"))
+    }
+
+    @Test
+    fun `words typed since stay even when the caption contains them`() {
+        // "ok" is inside "Look at this", but the send didn't take it out of the field.
+        assertEquals("Look at this\nok", returnInto(field = "ok", caption = "Look at this"))
+    }
+
+    @Test
+    fun `a wipe forgets what the sends took`() {
+        val generation = ReturnedCaptions.generation()
+        ReturnedCaptions.giveBack("chat:a", "Hej där", generation, "Hej")
+        ReturnedCaptions.clear()
+        ReturnedCaptions.giveBack("chat:a", "Hej", ReturnedCaptions.generation())
+        assertEquals(ReturnedCaptions.Returned("Hej", emptySet()), ReturnedCaptions.takeReturned("chat:a"))
     }
 }

@@ -237,7 +237,8 @@ class GroupChatViewModel @Inject constructor(
         // next picture's preview doesn't start with it too. The caption comes back if no photo took it.
         var captionSent = caption.isEmpty()
         val started = System.currentTimeMillis()
-        if (typed.isNotEmpty() && caption.contains(typed)) draft = ""
+        val took = tookDraft(typed, caption)
+        if (took.isNotEmpty()) draft = ""
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
         viewModelScope.launch(NonCancellable) {
@@ -279,7 +280,7 @@ class GroupChatViewModel @Inject constructor(
                 }
             } finally {
                 // Return it to the group, not this screen's field; Android may have closed the screen.
-                if (!captionSent) ReturnedCaptions.giveBack("group:$groupId", caption, returnedCaptionGeneration)
+                if (!captionSent) ReturnedCaptions.giveBack("group:$groupId", caption, returnedCaptionGeneration, took)
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }
