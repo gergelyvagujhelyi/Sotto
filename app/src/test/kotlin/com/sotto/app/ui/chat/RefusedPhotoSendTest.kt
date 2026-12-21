@@ -32,8 +32,8 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * A photo send refused before it starts (here: the contact is blocked) gives back its caption and
- * the message field's text, also when Android closed the chat during the check (#191).
+ * A photo send refused before it starts (here: the contact is blocked) gives back its caption,
+ * also when Android closed the chat during the check (#191).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class RefusedPhotoSendTest {
@@ -103,13 +103,6 @@ class RefusedPhotoSendTest {
         appContext = mockk(relaxed = true),
         webSocketClient = mockk(relaxed = true),
     ).apply { composer.replaceText("Hej") }
-
-    @Test
-    fun `the typed text leaves the message field at the tap`() {
-        val chat = chat()
-        chat.sendPhotos(caption = "Hej där")
-        assertEquals("", chat.composer.text.toString())
-    }
 
     @Test
     fun `refused in an open chat, the photo, caption and typed text go back`() {

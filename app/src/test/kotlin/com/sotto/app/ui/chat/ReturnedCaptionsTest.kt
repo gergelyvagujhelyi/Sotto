@@ -1,11 +1,17 @@
 package com.sotto.app.ui.chat
 
 import org.junit.After
+import androidx.compose.foundation.text.input.TextFieldState
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 /** Captions a photo send gave back wait for their own chat's message field (#191). */
+@OptIn(ExperimentalCoroutinesApi::class)
 class ReturnedCaptionsTest {
     @After
     fun forget() {
@@ -42,5 +48,22 @@ class ReturnedCaptionsTest {
         ReturnedCaptions.clear()
         ReturnedCaptions.giveBack("chat:a", "late caption", oldGeneration)
         assertNull(ReturnedCaptions.take("chat:a"))
+    }
+
+    @Test
+    fun `a returned caption that holds the field's text replaces it`() = runTest(UnconfinedTestDispatcher()) {
+        // Android saved the field with "Hej" before the send took it into the caption.
+        val field = TextFieldState("Hej")
+        backgroundScope.launch { field.takeReturnedCaptions("chat:a") }
+        ReturnedCaptions.giveBack("chat:a", "Hej där", ReturnedCaptions.generation())
+        assertEquals("Hej där", field.text.toString())
+    }
+
+    @Test
+    fun `a returned caption goes in front of other text in the field`() = runTest(UnconfinedTestDispatcher()) {
+        val field = TextFieldState("Vi ses")
+        backgroundScope.launch { field.takeReturnedCaptions("chat:a") }
+        ReturnedCaptions.giveBack("chat:a", "Hej där", ReturnedCaptions.generation())
+        assertEquals("Hej där\nVi ses", field.text.toString())
     }
 }
