@@ -79,6 +79,9 @@ internal suspend fun TextFieldState.takeReturnedCaptions(key: String) {
     }
 }
 
-/** The message field's [typed] text, if the photo preview's [caption] took it (it started with it): "" if not. */
+/**
+ * The message field's [typed] text, if the photo preview's [caption] took it (it started with it): "" if
+ * not. Taken means still there as whole words, so "Hej" is in "Titta! Hej" but "ok" isn't in "Look at this".
+ */
 internal fun tookDraft(typed: String, caption: String): String =
-    if (typed.isNotEmpty() && caption.contains(typed)) typed else ""
+    if (typed.isNotEmpty() && Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(typed) + "(?![\\p{L}\\p{N}])").containsMatchIn(caption)) typed else ""
