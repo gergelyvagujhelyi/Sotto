@@ -119,7 +119,7 @@ APP_RELEASE_CHECK_SECONDS: int = int(os.getenv("APP_RELEASE_CHECK_SECONDS", "300
 # The release workflow's Ed25519 public key (base64, 32 bytes): its "the app is out" call
 # must be signed with the private half (GitHub secret CI_RELEASE_KEY). Public, so the
 # official one is the default; empty turns the call off (the relay then only looks itself).
-CI_RELEASE_PUBLIC_KEY: str = os.getenv("CI_RELEASE_PUBLIC_KEY", "ihHC+n7ETJ/4NZzZETD4bfU4FbLCYS7NsexLVOhbHDE=")
+CI_RELEASE_PUBLIC_KEY: str = os.getenv("CI_RELEASE_PUBLIC_KEY", "oQyH3qF5ZoayzTkMFp5ke5YQnJaTQ++yoQHaNFTGhvI=")
 # Comma-separated list of trusted proxy IPs that may set X-Forwarded-For
 # Entries may be single IPs or CIDR ranges (e.g. the Docker network nginx
 # connects from: in compose, nginx is NOT 127.0.0.1).
