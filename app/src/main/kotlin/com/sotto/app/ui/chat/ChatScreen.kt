@@ -310,6 +310,12 @@ fun ChatScreen(
             viewModel.pollWhileVisible()
         }
     }
+    // A caption a photo send gave back goes into the message field while this chat is shown (#191).
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            viewModel.takeReturnedCaptions()
+        }
+    }
 
     // Show error snackbar
     LaunchedEffect(sendError) {

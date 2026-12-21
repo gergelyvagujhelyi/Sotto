@@ -85,6 +85,11 @@ class GroupChatViewModel @Inject constructor(
     /** The pictures in the photo preview. */
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
+    /** The screen runs this while it is resumed: a caption a photo send gave back (#191). */
+    suspend fun takeReturnedCaptions() {
+        composer.takeReturnedCaptions("group:$groupId")
+    }
+
     private val replyingToId: StateFlow<String?> = savedStateHandle.getStateFlow(KEY_REPLY_TO, null)
     val replyingTo: StateFlow<Message?> =
         combine(messages, replyingToId) { list, id ->
@@ -226,6 +231,7 @@ class GroupChatViewModel @Inject constructor(
             return
         }
         val photos = picked.take()
+        val returnedCaptionGeneration = ReturnedCaptions.generation()
         val album = if (photos.size > 1) MediaPayload.newAlbumId() else null
         // The composer's text went into the caption (the preview started with it): taken now, so the
         // next picture's preview doesn't start with it too. The caption comes back if no photo took it.
@@ -272,7 +278,8 @@ class GroupChatViewModel @Inject constructor(
                     if (groups.observeGroup(groupId).first()?.status?.canSend != true) break
                 }
             } finally {
-                if (!captionSent) composer.putInFront(caption)
+                // Return it to the group, not this screen's field; Android may have closed the screen.
+                if (!captionSent) ReturnedCaptions.giveBack("group:$groupId", caption, returnedCaptionGeneration)
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }

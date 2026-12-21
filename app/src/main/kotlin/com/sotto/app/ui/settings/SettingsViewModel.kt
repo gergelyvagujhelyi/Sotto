@@ -518,6 +518,8 @@ class SettingsViewModel @Inject constructor(
     /** [handOver]: first give every group the user runs to another member (ADR-32); else they freeze. */
     fun confirmWipe(handOver: Boolean = true) {
         _showWipeConfirmation.value = false
+        // Forget returned captions, including captions from sends still in progress (#191).
+        com.sotto.app.ui.chat.ReturnedCaptions.clear()
         performWipe {
             if (handOver) runCatching { groupRepository.handOverAll() }
             settingsRepository.wipeLocalData()
@@ -531,6 +533,7 @@ class SettingsViewModel @Inject constructor(
 
     fun forceWipeLocal() {
         _wipeError.value = null
+        com.sotto.app.ui.chat.ReturnedCaptions.clear()
         viewModelScope.launch {
             settingsRepository.wipeLocalOnly()
             _wipeCompleted.value = true

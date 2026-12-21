@@ -62,6 +62,11 @@ class ChatViewModel @Inject constructor(
     /** The pictures in the photo preview. */
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
+    /** The screen runs this while it is resumed: a caption a photo send gave back (#191). */
+    suspend fun takeReturnedCaptions() {
+        composer.takeReturnedCaptions("chat:$conversationId")
+    }
+
     /**
      * The message the composer replies to, by id (saved like the draft); null when none.
      * It goes away by itself if that message does (deleted, or disappeared).
@@ -415,18 +420,19 @@ class ChatViewModel @Inject constructor(
         }
         // Out of the preview at the tap, so neither Back nor leaving the chat takes them away.
         val photos = picked.take()
+        val returnedCaptionGeneration = ReturnedCaptions.generation()
         viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
             val blocked = whyNotSendable()
             if (blocked != null) {
                 picked.putBack(photos, caption)
                 picked.say(blocked.resolve(appContext))
             } else {
-                sendTaken(photos, hd, caption)
+                sendTaken(photos, hd, caption, returnedCaptionGeneration)
             }
         }
     }
 
-    private fun sendTaken(photos: List<android.net.Uri>, hd: Boolean, caption: String) {
+    private fun sendTaken(photos: List<android.net.Uri>, hd: Boolean, caption: String, returnedCaptionGeneration: Long) {
         val replyTo = replyingTo.value
         val typed = draft.trim()
         val album = if (photos.size > 1) com.sotto.app.domain.model.MediaPayload.newAlbumId() else null
@@ -482,7 +488,8 @@ class ChatViewModel @Inject constructor(
                 }
                 if (problem != null && _sendError.value == null) _sendError.value = problem
             } finally {
-                if (!captionSent) composer.putInFront(caption)
+                // Return it to the chat, not this screen's field; Android may have closed the screen.
+                if (!captionSent) ReturnedCaptions.giveBack("chat:$conversationId", caption, returnedCaptionGeneration)
                 com.sotto.app.media.PhotoShrinker.releasePicked(held)
                 album?.let(AlbumSends::end)
             }
