@@ -424,12 +424,12 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
             val blocked = whyNotSendable()
             if (blocked != null) {
-                if (picked.putBack(photos, caption)) {
-                    picked.say(blocked.resolve(appContext))
-                } else {
+                if (!picked.putBack(photos, caption)) {
                     // Android closed the chat meanwhile: the caption waits for it, as after a failed send (#191).
                     ReturnedCaptions.giveBack("chat:$conversationId", caption, returnedCaptionGeneration)
                 }
+                // A toast, so it's said also when the chat is gone.
+                picked.say(blocked.resolve(appContext))
             } else {
                 sendTaken(photos, hd, caption, returnedCaptionGeneration)
             }

@@ -48,15 +48,16 @@ object ReturnedCaptions {
 
 /**
  * Puts captions returned to [key] in front of this field's text; runs until cancelled. A caption that
- * already holds the field's text replaces it instead, so it doesn't show twice: the preview started
- * with that text, and Android can save the field before a send takes the text out of it.
+ * starts with the field's text replaces it instead, so it doesn't show twice: the preview's caption
+ * starts as the field's text, and Android can save the field before a send takes the text out of it.
+ * Only at the start: words typed since ("ok" while "Look at this" was being sent) stay.
  */
 internal suspend fun TextFieldState.takeReturnedCaptions(key: String) {
     ReturnedCaptions.held.collect { map ->
         if (key in map) {
             ReturnedCaptions.take(key)?.let { returned ->
                 val typed = text.toString().trim()
-                if (typed.isNotEmpty() && returned.contains(typed)) replaceText(returned) else putInFront(returned)
+                if (typed.isNotEmpty() && returned.startsWith(typed)) replaceText(returned) else putInFront(returned)
             }
         }
     }

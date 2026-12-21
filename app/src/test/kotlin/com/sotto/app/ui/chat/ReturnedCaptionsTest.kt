@@ -66,4 +66,13 @@ class ReturnedCaptionsTest {
         ReturnedCaptions.giveBack("chat:a", "Hej där", ReturnedCaptions.generation())
         assertEquals("Hej där\nVi ses", field.text.toString())
     }
+
+    @Test
+    fun `words typed since the send stay, even ones found inside the caption`() = runTest(UnconfinedTestDispatcher()) {
+        // "ok" is inside "Look at this", but it wasn't where the caption started.
+        val field = TextFieldState("ok")
+        backgroundScope.launch { field.takeReturnedCaptions("chat:a") }
+        ReturnedCaptions.giveBack("chat:a", "Look at this", ReturnedCaptions.generation())
+        assertEquals("Look at this\nok", field.text.toString())
+    }
 }

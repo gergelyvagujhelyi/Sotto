@@ -16,6 +16,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -124,5 +125,7 @@ class RefusedPhotoSendTest {
         blockedAnswer.complete(true)
 
         assertEquals("Hej där", ReturnedCaptions.take("chat:conv-1"))
+        // The user still hears why the photo didn't go.
+        verify(exactly = 1) { Toast.makeText(any(), any<CharSequence>(), any()) }
     }
 }
