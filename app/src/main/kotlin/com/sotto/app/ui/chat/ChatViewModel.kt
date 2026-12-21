@@ -421,11 +421,24 @@ class ChatViewModel @Inject constructor(
         // Out of the preview at the tap, so neither Back nor leaving the chat takes them away.
         val photos = picked.take()
         val returnedCaptionGeneration = ReturnedCaptions.generation()
+        // The composer's text went into the caption (the preview started with it): taken at the tap,
+        // as in a group chat, so the next picture's preview doesn't start with it too, and a screen
+        // Android saves during the check below doesn't keep it as well (it would come back twice
+        // with a returned caption). The caption comes back if no photo took it.
+        val typed = draft.trim()
+        val tookDraft = typed.isNotEmpty() && caption.contains(typed)
+        if (tookDraft) draft = ""
         viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
             val blocked = whyNotSendable()
             if (blocked != null) {
-                picked.putBack(photos, caption)
-                picked.say(blocked.resolve(appContext))
+                if (picked.putBack(photos, caption)) {
+                    // Back in the preview, and the field has its text again, as before the tap.
+                    if (tookDraft && draft.isEmpty()) draft = typed
+                    picked.say(blocked.resolve(appContext))
+                } else {
+                    // Android closed the chat meanwhile: the caption waits for it, as after a failed send (#191).
+                    ReturnedCaptions.giveBack("chat:$conversationId", caption, returnedCaptionGeneration)
+                }
             } else {
                 sendTaken(photos, hd, caption, returnedCaptionGeneration)
             }
@@ -434,13 +447,9 @@ class ChatViewModel @Inject constructor(
 
     private fun sendTaken(photos: List<android.net.Uri>, hd: Boolean, caption: String, returnedCaptionGeneration: Long) {
         val replyTo = replyingTo.value
-        val typed = draft.trim()
         val album = if (photos.size > 1) com.sotto.app.domain.model.MediaPayload.newAlbumId() else null
-        // The composer's text went into the caption (the preview started with it): taken now, so the
-        // next picture's preview doesn't start with it too. The caption comes back if no photo took it.
         var captionSent = caption.isEmpty()
         val started = System.currentTimeMillis()
-        if (typed.isNotEmpty() && caption.contains(typed)) draft = ""
         // Not cancelled when the user leaves the chat: the photos not handed over yet would be lost.
         album?.let(AlbumSends::start)
         viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
