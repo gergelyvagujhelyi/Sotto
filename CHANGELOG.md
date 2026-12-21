@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- (relay) **New key for the release workflow's "the app is out" call** — The key pair was replaced as a precaution; the relay now accepts only calls signed with the new key (GitHub secret `CI_RELEASE_KEY`). Nothing changes for phones.
+
 ## 0.7.64 — 2026-12-20
 
 - **More reliable call setup, timeouts, and TURN renewal** (#196) — Follow-up fixes for call setup and recovery:
