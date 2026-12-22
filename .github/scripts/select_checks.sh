@@ -62,8 +62,9 @@ if git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
       server/*) relay=true ;;
     esac
   done < "$paths"
-  # Skipped checks count as passed, so a pull request may skip them only if develop passed its own.
-  if [[ $GITHUB_EVENT_NAME == pull_request && $version_only == true && $app == false ]] &&
+  # Skipped checks count as passed, so a version change may skip them only if develop passed its
+  # own. The merge asks again: another pull request may have reached develop in between.
+  if [[ $version_only == true && ($app == false || $relay == false) ]] &&
     ! bash "$(dirname "$0")/develop_checked.sh"; then
     app=true release=true relay=true nginx=true turn=true
   fi
