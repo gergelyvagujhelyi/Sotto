@@ -55,14 +55,22 @@ class MediaStore @Inject constructor(
         Unit
     }
 
-    /** Removes the files of messages that are gone: [keep] is every message id that still has media. */
-    suspend fun sweep(keep: Set<String>) = withContext(Dispatchers.IO) {
+    /**
+     * Removes the files of messages that are gone: [keep] is every message id that still has media.
+     * The part of a file that came before its transfer stopped is kept for the download that goes on
+     * from it, as long as the relay's store may have the file; not for those in [gone].
+     */
+    suspend fun sweep(keep: Set<String>, gone: Set<String>) = withContext(Dispatchers.IO) {
         val staleTmp = System.currentTimeMillis() - 6 * 60 * 60 * 1000L
+        val storeLife = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000
         val fresh = System.currentTimeMillis() - 10 * 60 * 1000L
         dir.listFiles()?.forEach { file ->
             // A .tmp is a file being written (an encryption or download under way) until it's old.
             if (file.name.endsWith(".tmp")) {
-                if (file.lastModified() < staleTmp) file.delete()
+                val whole = file.name.removeSuffix(".tmp")
+                val id = whole.removeSuffix(HD_SUFFIX)
+                val awaited = id in keep && id !in gone && !File(dir, whole).exists() && file.lastModified() >= storeLife
+                if (file.lastModified() < staleTmp && !awaited) file.delete()
             } else if (file.name.removeSuffix(HD_SUFFIX) !in keep && file.lastModified() < fresh) {
                 // Files are written before their message's row: a new one may have no row yet.
                 file.delete()

@@ -289,7 +289,7 @@ class MessageRepositoryImpl @Inject constructor(
     private suspend fun sweepMedia() {
         runCatching { fileDrop.sweepOpened() }
         try {
-            mediaStore.sweep(messageDao.getMediaMessageIds().toHashSet())
+            mediaStore.sweep(messageDao.getMediaMessageIds().toHashSet(), gone = messageDao.getGoneFileIds().toHashSet())
         } catch (e: Exception) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Media sweep failed: ${e.message}")
         }
@@ -525,9 +525,9 @@ class MessageRepositoryImpl @Inject constructor(
     private fun isFinalRefusal(e: com.sotto.app.data.remote.ApiHttpException): Boolean =
         com.sotto.app.worker.TransferWorker.isFinal(e)
 
-    /** Our consent to a direct transfer: as [mayOfferDirect], on an unmetered network (Wi-Fi). */
+    /** Our consent to a direct transfer, which comes without a tap: as [mayOfferDirect], on unmetered Wi-Fi. */
     private suspend fun mayAcceptDirect(peer: String): Boolean =
-        mayOfferDirect(peer) && fileDrop.onUnmeteredNetwork()
+        mayOfferDirect(peer) && fileDrop.mayFetchByItself()
 
     private suspend fun stunServers(): List<String> =
         runCatching { apiService.getIceServers().iceServers.map { it.urls }.filter { it.startsWith("stun:") } }.getOrDefault(emptyList())
@@ -593,40 +593,46 @@ class MessageRepositoryImpl @Inject constructor(
     /**
      * The receiving side of a direct transfer, run in the background: offer a connection,
      * take the file over it, check every segment, and confirm. On any failure the sender
-     * hears NO and the file comes through the store instead.
+     * hears NO and the file comes through the store instead, once the user taps it. So it goes
+     * too when the phone leaves Wi-Fi, before this starts or while the file comes; what came is
+     * kept, and the download goes on from there.
      */
     override suspend fun receiveDirect(messageId: String) {
         val entity = messageDao.getById(messageId) ?: return
         if (entity.isOutgoing || entity.mediaState != com.sotto.app.domain.model.FileState.DIRECT.wire) return
         val peer = entity.senderId
         val key = entity.mediaKey ?: return
+        val expected = com.sotto.app.data.media.SegmentedCrypto.encryptedSize(com.sotto.app.data.media.Padme.padded(entity.mediaSize))
+        // All of it came, and only then this job was stopped: nothing more to fetch.
+        if (fileDrop.finishArrived(messageId, key, expected)) {
+            keepDirect(messageId, peer)
+            return
+        }
         val stun = stunServers()
         // A direct transfer that broke off (this job was stopped) isn't tried again: the
         // sender goes to the store, and the download there continues from what came.
-        if (stun.isEmpty() || fileDrop.hasPartial(messageId)) {
+        if (stun.isEmpty() || fileDrop.hasPartial(messageId) || !fileDrop.mayFetchByItself()) {
             runCatching { sendUnstored(peer, com.sotto.app.domain.model.DirectPayload.encode(messageId, com.sotto.app.domain.model.DirectPayload.Kind.NO)) }
             return
         }
-        val link = fileDrop.newDirectLink(stun)
+        val link = fileDrop.newAutomaticLink(stun)
         val answerWait = expectDirect(peer, messageId, ROLE_RECEIVER)
         try {
-            val offer = link.offer()
-            sendUnstored(peer, com.sotto.app.domain.model.DirectPayload.encode(messageId, com.sotto.app.domain.model.DirectPayload.Kind.OFFER, offer))
-            val reply = kotlinx.coroutines.withTimeout(DIRECT_ANSWER_WAIT_MS) { answerWait.await() }
-            if (reply.kind != com.sotto.app.domain.model.DirectPayload.Kind.ANSWER) return
-            link.acceptAnswer(reply.sdp)
-            link.awaitOpen(DIRECT_OPEN_MS)
-            val expected = com.sotto.app.data.media.SegmentedCrypto.encryptedSize(com.sotto.app.data.media.Padme.padded(entity.mediaSize))
-            fileDrop.receiveDirect(messageId, key, expected, link)
-            // Unsent while it came: it isn't kept, and the sender hears no DONE for it.
-            if (isUnsentNow(messageId)) {
-                runCatching { mediaStore.delete(messageId) }
-                runCatching { sendUnstored(peer, com.sotto.app.domain.model.DirectPayload.encode(messageId, com.sotto.app.domain.model.DirectPayload.Kind.NO)) }
-                return
+            val came = whileOnWifi { arrived ->
+                val offer = link.offer()
+                sendUnstored(peer, com.sotto.app.domain.model.DirectPayload.encode(messageId, com.sotto.app.domain.model.DirectPayload.Kind.OFFER, offer))
+                val reply = kotlinx.coroutines.withTimeout(DIRECT_ANSWER_WAIT_MS) { answerWait.await() }
+                if (reply.kind != com.sotto.app.domain.model.DirectPayload.Kind.ANSWER) return@whileOnWifi false
+                link.acceptAnswer(reply.sdp)
+                link.awaitOpen(DIRECT_OPEN_MS)
+                fileDrop.receiveDirect(messageId, key, expected, link, onArrived = arrived)
+                true
             }
-            messageDao.setMediaState(messageId, com.sotto.app.domain.model.FileState.READY.wire)
-            sendUnstored(peer, com.sotto.app.domain.model.DirectPayload.encode(messageId, com.sotto.app.domain.model.DirectPayload.Kind.DONE))
+            if (!came) return
+            keepDirect(messageId, peer)
         } catch (e: Exception) {
+            // Nothing more may come while the NO is on its way (it may have to go over mobile data).
+            link.close()
             // As on the sending side: only a stopped job is a stop; a wait that ran out is a NO.
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Direct receive failed: ${e.message}")
@@ -635,6 +641,30 @@ class MessageRepositoryImpl @Inject constructor(
             directWaits.remove(directKey(peer, messageId, ROLE_RECEIVER))
             link.close()
         }
+    }
+
+    /** A file that came directly in full: it's ready, and the sender hears DONE. */
+    private suspend fun keepDirect(messageId: String, peer: String) {
+        // Unsent while it came: it isn't kept, and the sender hears no DONE for it.
+        if (isUnsentNow(messageId)) {
+            runCatching { mediaStore.delete(messageId) }
+            runCatching { sendUnstored(peer, com.sotto.app.domain.model.DirectPayload.encode(messageId, com.sotto.app.domain.model.DirectPayload.Kind.NO)) }
+            return
+        }
+        messageDao.setMediaState(messageId, com.sotto.app.domain.model.FileState.READY.wire)
+        sendUnstored(peer, com.sotto.app.domain.model.DirectPayload.encode(messageId, com.sotto.app.domain.model.DirectPayload.Kind.DONE))
+    }
+
+    /**
+     * Runs [block], or fails it once the phone leaves Wi-Fi: a failure as any other, not a stopped
+     * job. The block calls what it is given once it needs the network no more; leaving is fine then.
+     */
+    private suspend fun <T> whileOnWifi(block: suspend (arrived: () -> Unit) -> T): T = kotlinx.coroutines.coroutineScope {
+        val watch = launch {
+            fileDrop.awaitLeftWifi()
+            throw java.io.IOException("The phone left Wi-Fi")
+        }
+        block { watch.cancel() }.also { watch.cancel() }
     }
 
     /** A handshake message from [sender]: handed to whoever waits for it, if it names a file of theirs. */

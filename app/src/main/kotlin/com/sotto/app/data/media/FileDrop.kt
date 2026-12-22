@@ -1,6 +1,7 @@
 package com.sotto.app.data.media
 
 import android.content.Context
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -179,6 +180,9 @@ class FileDrop @Inject constructor(
 
     fun newDirectLink(stunUrls: List<String>) = DirectLink(context, stunUrls, onMobileData())
 
+    /** For a file that comes by itself ([mayFetchByItself]): not over mobile data. A VPN hides what it goes over, so there [awaitLeftWifi] ends it. */
+    fun newAutomaticLink(stunUrls: List<String>) = DirectLink(context, stunUrls, onMobileData = false)
+
     /**
      * Mobile data is the network in use, also beneath a VPN; metered or not doesn't matter here.
      * It may be when Android can't tell (the network is just changing): it could be the only one.
@@ -188,10 +192,29 @@ class FileDrop @Inject constructor(
         PushConditions.networkNow(cm).first !in setOf(PushNetwork.WIFI, PushNetwork.OTHER)
     }.getOrDefault(true)
 
-    fun onUnmeteredNetwork(): Boolean = runCatching {
+    /** A file may come by itself, without a tap ([AutomaticFiles]). */
+    fun mayFetchByItself(): Boolean = automaticFiles() == AutomaticFiles.COME
+
+    /** Returns once the phone is on another network, where files don't come by themselves. */
+    suspend fun awaitLeftWifi() {
+        while (automaticFiles() != AutomaticFiles.STOP) kotlinx.coroutines.delay(NETWORK_CHECK_MS)
+    }
+
+    private fun automaticFiles(): AutomaticFiles = runCatching {
         val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
-        !cm.isActiveNetworkMetered
-    }.getOrDefault(false)
+        val (network, vpn) = PushConditions.networkNow(cm)
+        @Suppress("DEPRECATION") // the only way to see the networks beneath a VPN
+        val beneath = if (!vpn) emptyList() else cm.allNetworks.mapNotNull { cm.getNetworkCapabilities(it) }.filter {
+            !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+        AutomaticFiles.on(
+            network = network,
+            metered = cm.isActiveNetworkMetered,
+            vpn = vpn,
+            wifiWorks = beneath.any { it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) },
+            mobileWorks = beneath.any { it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) },
+        )
+    }.getOrDefault(AutomaticFiles.WAIT)
 
     /** Sends this message's encrypted file over [link]. */
     suspend fun sendDirect(name: String, link: DirectLink) {
@@ -208,9 +231,10 @@ class FileDrop @Inject constructor(
     /**
      * Takes the encrypted file over [link] into this message's file, checking every segment
      * first. If the connection breaks, what came is kept: it's the same encrypted file the
-     * store gets, so a download from there goes on from that point ([download]).
+     * store gets, so a download from there goes on from that point ([download]). [onArrived]:
+     * all of it is here, and the check that follows needs no network.
      */
-    suspend fun receiveDirect(name: String, key: ByteArray, expectedSize: Long, link: DirectLink) {
+    suspend fun receiveDirect(name: String, key: ByteArray, expectedSize: Long, link: DirectLink, onArrived: () -> Unit) {
         val out = fileFor(name)
         val tmp = File(out.parentFile, out.name + ".tmp")
         tmp.delete()
@@ -219,10 +243,13 @@ class FileDrop @Inject constructor(
             tmp.outputStream().buffered().use { output ->
                 link.receive(output, expectedSize) { done -> report(name, done.toFloat() / expectedSize) }
             }
+            onArrived()
             try {
                 withContext(Dispatchers.IO) {
                     tmp.inputStream().buffered().use { SegmentedCrypto.decrypt(it, NullOutput, key) }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e // stopped, not damaged: what came is kept
             } catch (e: Exception) {
                 tmp.delete() // damaged: nothing of it is worth resuming
                 throw e
@@ -342,6 +369,7 @@ class FileDrop @Inject constructor(
     suspend fun download(messageId: String, url: String, key: ByteArray, expectedSize: Long) = withContext(Dispatchers.IO) {
         val out = fileFor(messageId)
         val tmp = File(out.parentFile, out.name + ".tmp")
+        if (finishArrived(messageId, key, expectedSize)) return@withContext
         // What came down before a break is kept, and the download goes on from there.
         val have = tmp.length().takeIf { it in 1 until expectedSize } ?: 0L
         if (have == 0L) tmp.delete()
@@ -403,6 +431,21 @@ class FileDrop @Inject constructor(
         out
     }
 
+    /**
+     * Whether this message's file is here in full. One that came in full but whose check was
+     * stopped is checked now, without the network; a damaged one is removed.
+     */
+    suspend fun finishArrived(messageId: String, key: ByteArray, expectedSize: Long): Boolean = withContext(Dispatchers.IO) {
+        val out = fileFor(messageId)
+        if (out.isFile) return@withContext true
+        val tmp = File(out.parentFile, out.name + ".tmp")
+        if (tmp.length() != expectedSize) return@withContext false
+        val good = runCatching { tmp.inputStream().buffered().use { SegmentedCrypto.decrypt(it, NullOutput, key) } }.isSuccess
+        if (good && tmp.renameTo(out)) return@withContext true
+        tmp.delete()
+        false
+    }
+
     /** Part of this message's file came already (a download or direct transfer that broke off). */
     fun hasPartial(messageId: String): Boolean = runCatching {
         File(fileFor(messageId).parentFile, "$messageId.tmp").let { it.isFile && it.length() > 0 }
@@ -441,6 +484,8 @@ class FileDrop @Inject constructor(
     }
 
     companion object {
+        /** How often a file coming by itself looks whether the phone is still on Wi-Fi. */
+        private const val NETWORK_CHECK_MS = 1_000L
         const val OPEN_DIR = "open"
         private const val THUMB_SIDE = 320
         const val OPENED_MAX_AGE_MS = 60 * 60 * 1000L
