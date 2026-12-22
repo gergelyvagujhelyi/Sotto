@@ -4,7 +4,14 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.7.65 — 2026-12-22
+
 - **A photo's caption is kept when Android closes the chat during the send** (#191) — When a photo can't be sent, its caption goes back into the message field. If Android closed the chat's screen while the photo was being prepared (low memory, or "Don't keep activities") and Sotto kept running, the caption went into the closed screen's field and was lost. Now it is held by chat, in memory only, until that chat's message field takes it, also when the chat is opened again; a wipe forgets it. A send started before a wipe cannot restore its caption afterward. After Android ends the process it is still lost, as before (#189). The same holds for a send refused before it starts (the contact is blocked, or their keys changed) while the chat is closed. If Android saved the message field before the send took its text into the caption, the returned caption replaces that text instead of showing it twice; words typed since stay. Tried on a Note 9 (Android 13) with an unreadable picture, also with "Don't keep activities": the caption came back each time and nothing was sent.
+
+- **Newer SQLCipher, Ktor, KSP and AndroidX core** (#200, #201, #202) — The encrypted database on SQLCipher 4.22.0 (was 4.21.0), Ktor 3.6.3 (3.6.2), KSP 2.3.16 (2.3.15) and androidx core-ktx 1.20.0 (1.19.1), from the weekly update pull requests. On the Note 9 the new SQLCipher opened the existing chats as before.
+
+- (relay) **Newer relay packages** (#203) — FastAPI 0.168.3, uvicorn 0.58.0, google-auth 2.63.7, grpcio 1.86.1, urllib3 2.8.1, PyYAML 6.0.5 and six more, all patch or minor versions; the relay has run on them since 2026-12-21 23:33 UTC.
+
 - (relay) **New key for the release workflow's "the app is out" call** — The key pair was replaced as a precaution; the relay now accepts only calls signed with the new key (GitHub secret `CI_RELEASE_KEY`). Nothing changes for phones.
 
 ## 0.7.64 — 2026-12-20
