@@ -113,6 +113,56 @@ class RelayHttp2Test {
         assertNotEquals(swallowed.getHeader("Authorization"), second.getHeader("Authorization"))
     }
 
+    private fun iceServers() = MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json")
+        .setBody("""{"ice_servers":[{"urls":"turn:192.0.2.1:3478?transport=udp","username":"u","credential":"c"}]}""")
+
+    @Test
+    fun `a call whose first request is swallowed asks again on a fresh connection, and its offer goes on that one`() = runBlocking {
+        server.enqueue(delivered()) // opens the line's connection
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)) // swallowed, as on 2026-12-22
+        server.enqueue(iceServers()) // the second try
+        server.enqueue(delivered()) // the offer
+
+        api.sendCallSignal(signal("call_hangup"))
+        api.iceHedgeAfterMs = 300
+        val started = System.nanoTime()
+        assertEquals(listOf("turn:192.0.2.1:3478?transport=udp"), api.getIceServers().iceServers.map { it.urls })
+        val tookMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue("answered by the second try, not the 10 s timeout (took $tookMs ms)", tookMs < 5_000)
+        assertTrue(api.sendCallSignal(signal("call_offer")).delivered)
+
+        server.takeRequest(1, TimeUnit.SECONDS)!!
+        val swallowed = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val second = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val offer = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("/v1/calls/ice-servers", swallowed.path)
+        assertEquals("/v1/calls/ice-servers", second.path)
+        assertEquals("the second try opened a connection of its own", 0, second.sequenceNumber)
+        assertEquals("/v1/calls/signal", offer.path)
+        assertEquals("the offer went on the connection that answered", 1, offer.sequenceNumber)
+        assertNotEquals(swallowed.getHeader("Authorization"), second.getHeader("Authorization"))
+    }
+
+    @Test
+    fun `with no answer on either connection it fails in time for the call to go on`() = runBlocking {
+        repeat(2) { server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)) }
+        api.iceHedgeAfterMs = 200
+        api.iceGiveUpMs = 1_500
+        val started = System.nanoTime()
+        val failure = runCatching { api.getIceServers() }.exceptionOrNull()
+        val tookMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue("an ordinary failure, not a cancellation: $failure", failure is java.io.IOException)
+        assertTrue("took $tookMs ms", tookMs < 5_000)
+        assertEquals("asked on both", 2, server.requestCount)
+    }
+
+    @Test
+    fun `an answer in time is asked for once`() = runBlocking {
+        server.enqueue(iceServers())
+        api.getIceServers()
+        assertEquals(1, server.requestCount)
+    }
+
     @Test
     fun `a call's offer goes once, however long the relay takes`() = runBlocking {
         server.enqueue(delivered().setBodyDelay(1, TimeUnit.SECONDS)) // the relay pushing to a phone that isn't connected

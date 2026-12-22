@@ -110,7 +110,7 @@ class KtorApiService @Inject constructor(
 
     /** Fresh connections for a send whose first try seems swallowed: made when first needed, and anew once one takes over. */
     private var spare: Line? = null
-    /** Second tries running now (sendMessage, sendCallSignal). */
+    /** Second tries running now (sendMessage, sendCallSignal, getIceServers). */
     private var hedging = 0
     /** Lines a hedge replaced, closed once the requests still on them are over. */
     private val retiring = mutableListOf<Line>()
@@ -123,6 +123,12 @@ class KtorApiService @Inject constructor(
 
     /** The same for a call signal ([SIGNAL_HEDGE_AFTER_MS]); tests shorten it. */
     internal var signalHedgeAfterMs = SIGNAL_HEDGE_AFTER_MS
+
+    /** The same for a call's ICE servers ([ICE_HEDGE_AFTER_MS]); tests shorten it. */
+    internal var iceHedgeAfterMs = ICE_HEDGE_AFTER_MS
+
+    /** When both tries for the ICE servers are given up ([ICE_GIVE_UP_MS]); tests shorten it. */
+    internal var iceGiveUpMs = ICE_GIVE_UP_MS
 
     private fun buildClient(connections: okhttp3.ConnectionPool, calls: okhttp3.Dispatcher) = HttpClient(OkHttp) {
         engine {
@@ -279,6 +285,18 @@ class KtorApiService @Inject constructor(
          * Every signal is small (a few KB with its signatures). Not the call's offer: see sendCallSignal.
          */
         const val SIGNAL_HEDGE_AFTER_MS = 3_000L
+        /**
+         * Fetching a call's ICE servers, unanswered after this long, also goes on a fresh connection
+         * (getIceServers). The relay answers at once and nothing of the call goes out before it.
+         */
+        const val ICE_HEDGE_AFTER_MS = 2_000L
+        /**
+         * Both tries together, with their retries: a call waits on this. A connection that can't be
+         * opened is tried three times, 10 s each, longer than a call has to connect (30 s). A little
+         * over the engine's 10 s: the first try then times out by itself, which makes OkHttp check its
+         * connection before the offer goes on it, and has a moment to try again on a network just back.
+         */
+        const val ICE_GIVE_UP_MS = 13_000L
         /** A replaced line isn't closed before this (promote): its requests time out after 30 s without progress. */
         const val RETIRE_AFTER_MS = 60_000L
         /** How often a replaced line is checked for going quiet. */
@@ -520,15 +538,20 @@ class KtorApiService @Inject constructor(
         // count twice against the relay's limit on calls. A copy held back on the stalled line and
         // arriving after the hangup would also pass for a new offer the phone never answers.
         if (request.signalType == "call_offer") return postCallSignal(client, request)
+        return alsoOnFreshLine(signalHedgeAfterMs) { postCallSignal(it, request) }
+    }
+
+    /** [request], and once more on a fresh connection if it isn't answered after [afterMs]; the first answer counts. */
+    private suspend fun <T> alsoOnFreshLine(afterMs: Long, request: suspend (HttpClient) -> T): T {
         val first = line
         var second: Line? = null
         return hedged(
-            waitBeforeSecond = { kotlinx.coroutines.delay(signalHedgeAfterMs) },
-            first = { postCallSignal(first.http, request) },
+            waitBeforeSecond = { kotlinx.coroutines.delay(afterMs) },
+            first = { request(first.http) },
             second = {
                 onSpare { spare ->
                     second = spare
-                    postCallSignal(spare.http, request)
+                    request(spare.http)
                 }
             },
             // As for a message: later requests go on the connection that got through.
@@ -547,8 +570,16 @@ class KtorApiService @Inject constructor(
         return response.body()
     }
 
-    override suspend fun getIceServers(): IceServersResponse {
-        val response: HttpResponse = client.get("/v1/calls/ice-servers") {
+    // The first thing a call asks for. On a connection that had died without a word it waited out the
+    // 10 s timeout, "Relay unavailable" showed, and the offer after it went on the same connection
+    // (most likely so on 2026-12-22, when an offer never reached the relay). When the fresh one gets through, the offer goes on it.
+    override suspend fun getIceServers(): IceServersResponse =
+        // A plain failure, not a cancellation: a direct call goes on without the relay.
+        kotlinx.coroutines.withTimeoutOrNull(iceGiveUpMs) { alsoOnFreshLine(iceHedgeAfterMs) { fetchIceServers(it) } }
+            ?: throw java.io.IOException("Get ICE servers: no answer")
+
+    private suspend fun fetchIceServers(on: HttpClient): IceServersResponse {
+        val response: HttpResponse = on.get("/v1/calls/ice-servers") {
             header("Authorization", "Bearer ${authToken()}")
         }
         check(response.status.isSuccess()) { "Get ICE servers failed: ${response.status}" }
