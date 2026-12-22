@@ -9,8 +9,10 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces its running checks. Each push to develop keeps its own:
+# it checks only what that push changed, so the next one doesn't cover a cancelled run.
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
