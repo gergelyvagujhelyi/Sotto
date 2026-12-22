@@ -117,18 +117,22 @@ class PickedPictures(
         caption.replaceText("")
     }
 
-    /** [pictures], taken to send, were refused: back into the preview with their [text]. */
-    fun putBack(pictures: List<Uri>, text: String) {
+    /**
+     * [pictures], taken to send, were refused: back into the preview with their [text]. False if the
+     * chat was closed meanwhile: then the pictures are let go, and [text] is the caller's to keep.
+     */
+    fun putBack(pictures: List<Uri>, text: String): Boolean {
         if (!scope.coroutineContext.job.isActive) {
             // The chat was closed meanwhile: there is no preview to go back to.
             PhotoShrinker.releasePicked(pictures)
-            return
+            return false
         }
         val alone = uris.isEmpty()
         val all = pictures + uris
         show(all.take(MediaPayload.MAX_ALBUM))
         if (alone) caption.replaceText(text) else if (text.isNotBlank()) caption.putInFront(text)
         PhotoShrinker.releasePicked(all.drop(MediaPayload.MAX_ALBUM))
+        return true
     }
 
     private fun startCaption() = caption.replaceText(composer.text.toString().trim())
