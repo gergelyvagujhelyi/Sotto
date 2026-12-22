@@ -18,6 +18,9 @@ concurrency:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # a version-only release looks up develop's own checks
     outputs:
       app: ${{ steps.select.outputs.app }}
       release: ${{ steps.select.outputs.release }}
@@ -32,6 +35,7 @@ jobs:
       - id: select
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/select_checks.sh >> "$GITHUB_OUTPUT"
 
   app:

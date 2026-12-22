@@ -2,12 +2,13 @@
 # Compare the PR merge commit with its base, or the develop push with its previous tip.
 set -euo pipefail
 
-app=false release=false relay=false nginx=false turn=false
+app=false release=false relay=false nginx=false turn=false version_only=false
 
 # A file with the release's version numbers blanked out, as it is in commit $1.
+# A versionCode that wouldn't build (a leading zero, too long) stays, so the app is checked.
 without_version() {
   git show "$1:$2" | sed -E \
-    -e 's/^( *versionCode = )[0-9]+$/\1X/' \
+    -e 's/^( *versionCode = )[1-9][0-9]{0,8}$/\1X/' \
     -e 's/^( *versionName = )"[0-9.]+"$/\1X/' \
     -e 's/^(RELAY_VERSION = )"[0-9.]+"$/\1X/'
 }
@@ -38,6 +39,7 @@ if git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
   while IFS= read -r -d '' path; do
     if only_version_changed "$path"; then
       if ! versions_match; then relay=true; fi
+      version_only=true
       continue
     fi
     # A release that brings more than its version and notes gets the app's full checks.
@@ -45,7 +47,7 @@ if git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
       app=true release=true
     fi
     case "$path" in
-      .github/workflows/checks.yml|.github/scripts/select_checks.sh|.gitattributes)
+      .github/workflows/checks.yml|.github/scripts/select_checks.sh|.github/scripts/develop_checked.sh|.gitattributes)
         app=true release=true relay=true nginx=true turn=true ;;
       app/build.gradle.kts) app=true release=true relay=true ;;
       gradle/*|gradlew*|*.gradle.kts|gradle.properties|app/*.pro|app/src/release/*|.github/scripts/placeholder_google_services.sh)
@@ -60,6 +62,11 @@ if git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
       server/*) relay=true ;;
     esac
   done < "$paths"
+  # Skipped checks count as passed, so a pull request may skip them only if develop passed its own.
+  if [[ $GITHUB_EVENT_NAME == pull_request && $version_only == true && $app == false ]] &&
+    ! bash "$(dirname "$0")/develop_checked.sh"; then
+    app=true release=true relay=true nginx=true turn=true
+  fi
 else
   app=true release=true relay=true nginx=true turn=true
 fi
