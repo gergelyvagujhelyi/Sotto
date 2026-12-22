@@ -37,6 +37,7 @@ class DirectLink(context: Context, stunUrls: List<String>, onMobileData: Boolean
     private val pc: PeerConnection
     private val gathered = CompletableDeferred<Unit>()
     private val opened = CompletableDeferred<Unit>()
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     private val incoming = Channel<ByteArray>(Channel.UNLIMITED)
     @Volatile private var channel: DataChannel? = null
     private val candidates = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -184,7 +185,9 @@ class DirectLink(context: Context, stunUrls: List<String>, onMobileData: Boolean
         }
     }
 
+    /** Ends the connection; again does nothing. */
     fun close() {
+        if (!closed.compareAndSet(false, true)) return
         runCatching { channel?.close() }
         runCatching { pc.dispose() }
     }

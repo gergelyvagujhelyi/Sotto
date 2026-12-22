@@ -154,6 +154,10 @@ class DirectFileTransferTest {
         coEvery { apiService.getIceServers() } returns IceServersResponse(listOf(IceServerDto("stun:stun.example:3478")))
         coEvery { apiService.reserveAttachment(any()) } returns AttachmentReserveResponse(id = storeId, uploadUrl = "https://store/up")
         every { fileDrop.newDirectLink(any()) } returns link
+        every { fileDrop.newAutomaticLink(any()) } returns link
+        // On Wi-Fi, and staying there.
+        every { fileDrop.mayFetchByItself() } returns true
+        coEvery { fileDrop.awaitLeftWifi() } coAnswers { awaitCancellation() }
         every { fileDrop.fileFor(any()) } returns File.createTempFile("sotto", ".bin").apply { deleteOnExit() }
         every { fileDrop.hasPartial(any()) } returns false
         coEvery { link.answer(any()) } returns "answer-sdp"
@@ -360,7 +364,95 @@ class DirectFileTransferTest {
 
         coVerify { link.acceptAnswer("answer-sdp") }
         assertTrue(sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.NO)))
-        coVerify(exactly = 0) { fileDrop.receiveDirect(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { fileDrop.receiveDirect(any(), any(), any(), any(), any()) }
+    }
+
+    /** The contact's phone answers the OFFER, so r1 starts coming. */
+    private fun TestScope.theContactAnswers() {
+        coEvery { link.offer() } coAnswers {
+            backgroundScope.launch { receive("a1", DirectPayload.encode("r1", DirectPayload.Kind.ANSWER, "answer-sdp")) }
+            "offer-sdp"
+        }
+    }
+
+    @Test
+    fun `a file that comes on Wi-Fi is kept, and the sender hears DONE`() = runTest {
+        rows["r1"] = incoming
+        theContactAnswers()
+
+        repo.receiveDirect("r1")
+
+        assertEquals("ready", rows["r1"]?.mediaState)
+        assertTrue(sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.DONE)))
+        verify(exactly = 0) { fileDrop.newDirectLink(any()) } // that one may use mobile data
+    }
+
+    @Test
+    fun `leaving Wi-Fi stops a file on its way, and the sender hears NO`() = runTest {
+        rows["r1"] = incoming
+        theContactAnswers()
+        var stopped = false
+        coEvery { fileDrop.receiveDirect(any(), any(), any(), any(), any()) } coAnswers {
+            try { awaitCancellation() } finally { stopped = true }
+        }
+        coEvery { fileDrop.awaitLeftWifi() } coAnswers { kotlinx.coroutines.delay(5_000) }
+
+        repo.receiveDirect("r1") // ends normally: its job isn't run again on mobile data
+
+        assertTrue(stopped)
+        assertTrue("the sender hears NO: $sent", sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.NO)))
+        assertTrue(sent.none { it == DirectPayload.encode("r1", DirectPayload.Kind.DONE) })
+        assertEquals("direct", rows["r1"]?.mediaState) // until the sender says it is in the store
+        verify { link.close() }
+    }
+
+    @Test
+    fun `leaving Wi-Fi while a file that is all here is checked doesn't lose it`() = runTest {
+        rows["r1"] = incoming
+        theContactAnswers()
+        coEvery { fileDrop.receiveDirect(any(), any(), any(), any(), any()) } coAnswers {
+            arg<() -> Unit>(4)()
+            kotlinx.coroutines.delay(10_000)
+        }
+        coEvery { fileDrop.awaitLeftWifi() } coAnswers { kotlinx.coroutines.delay(5_000) }
+
+        repo.receiveDirect("r1")
+
+        assertEquals("ready", rows["r1"]?.mediaState)
+        assertTrue(sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.DONE)))
+    }
+
+    @Test
+    fun `a file that came in full before its job was stopped is kept when the job runs again, on any network`() = runTest {
+        rows["r1"] = incoming
+        coEvery { fileDrop.finishArrived("r1", any(), any()) } returns true
+        every { fileDrop.mayFetchByItself() } returns false
+
+        repo.receiveDirect("r1")
+
+        assertEquals("ready", rows["r1"]?.mediaState)
+        assertEquals(listOf(DirectPayload.encode("r1", DirectPayload.Kind.DONE)), sent.toList())
+    }
+
+    @Test
+    fun `a file still waiting its turn when the phone leaves Wi-Fi never starts`() = runTest {
+        rows["r1"] = incoming
+        every { fileDrop.mayFetchByItself() } returns false
+
+        repo.receiveDirect("r1")
+
+        assertEquals(listOf(DirectPayload.encode("r1", DirectPayload.Kind.NO)), sent.toList())
+        verify(exactly = 0) { fileDrop.newAutomaticLink(any()) }
+    }
+
+    @Test
+    fun `once in the store, a file that was stopped waits for a tap`() = runTest {
+        rows["r1"] = incoming
+
+        receive("u1", FileUpdatePayload.encode("r1", storeId))
+
+        assertEquals("remote", rows["r1"]?.mediaState)
+        verify(exactly = 0) { transfers.download(any()) }
     }
 
     @Test
@@ -410,7 +502,7 @@ class DirectFileTransferTest {
         )
         coEvery { messageDao.insert(any()) } answers { rows[firstArg<MessageEntity>().id] = firstArg() }
         // Not on Wi-Fi: the answer is NO, so the sender puts it in the store at once.
-        coEvery { fileDrop.onUnmeteredNetwork() } returns false
+        coEvery { fileDrop.mayFetchByItself() } returns false
         coEvery { notifications.showMessageNotification(any(), any(), any(), any(), any(), any(), any()) } throws IllegalStateException("no notification service")
 
         runCatching { receive("r9", FilePayload.encode("", ByteArray(32), "Kvitto.pdf", "application/pdf", 10, "", direct = true)) }

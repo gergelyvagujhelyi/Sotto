@@ -491,6 +491,10 @@ interface MessageDao {
     @Query("SELECT id FROM messages WHERE mediaKind IS NOT NULL")
     suspend fun getMediaMessageIds(): List<String>
 
+    /** Every message whose file or HD copy can't be had any more. */
+    @Query("SELECT id FROM messages WHERE mediaState = 'gone'")
+    suspend fun getGoneFileIds(): List<String>
+
     @Query("UPDATE messages SET mediaKind = :kind, mediaMime = :mime, mediaKey = :key, mediaDurationMs = :durationMs, mediaWidth = :width, mediaHeight = :height WHERE id = :messageId")
     suspend fun setMedia(messageId: String, kind: String, mime: String, key: ByteArray, durationMs: Long, width: Int, height: Int)
 
