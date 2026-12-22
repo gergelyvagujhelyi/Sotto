@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Calls watch the default network to reconnect after a switch (Wi-Fi <-> mobile). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- During a call on Wi-Fi, WebRTC keeps a path over mobile data ready, so the call can move to
+         it when the Wi-Fi goes. Without this, Android refuses its request for mobile data. Granted
+         at install. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <!-- Keep Wi-Fi's direct links (TDLS) off with the other phone during a direct call (TdlsGuard):
          reading whether the phone has TDLS, and turning it off. Both granted at install. -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />

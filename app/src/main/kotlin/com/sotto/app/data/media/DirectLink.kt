@@ -29,8 +29,11 @@ import kotlin.coroutines.suspendCoroutine
  * each side sends its description once, with every candidate in it, so the handshake is
  * two messages. The bytes sent are the file's encrypted form, so the receiver checks them
  * exactly as a download from the store.
+ *
+ * [onMobileData]: mobile data is the network the phone uses. If not (it's on Wi-Fi), the file
+ * never takes mobile data, which Android may keep connected beside the Wi-Fi.
  */
-class DirectLink(context: Context, stunUrls: List<String>) {
+class DirectLink(context: Context, stunUrls: List<String>, onMobileData: Boolean) {
     private val pc: PeerConnection
     private val gathered = CompletableDeferred<Unit>()
     private val opened = CompletableDeferred<Unit>()
@@ -39,7 +42,7 @@ class DirectLink(context: Context, stunUrls: List<String>) {
     private val candidates = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     init {
-        val factory = sharedFactory(context)
+        val factory = sharedFactory(context, ignoredNetworks(onMobileData))
         val config = PeerConnection.RTCConfiguration(stunUrls.map { PeerConnection.IceServer.builder(it).createIceServer() }).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             // Keeps gathering as networks appear: a factory that just started may not have
@@ -228,26 +231,48 @@ class DirectLink(context: Context, stunUrls: List<String>) {
         })
     }
 
-    private companion object {
-        const val CHUNK = 64 * 1024
-        const val MAX_QUEUED = 1024L * 1024
-        const val GATHER_TIMEOUT_MS = 8_000L
-        const val SETTLE_MS = 1_500L
+    internal companion object {
+        private const val CHUNK = 64 * 1024
+        private const val MAX_QUEUED = 1024L * 1024
+        private const val GATHER_TIMEOUT_MS = 8_000L
+        private const val SETTLE_MS = 1_500L
 
-        @Volatile private var factory: PeerConnectionFactory? = null
+        /** WebRTC may name a mobile network by its generation as well. */
+        private val MOBILE_ADAPTERS = listOf(
+            PeerConnection.AdapterType.CELLULAR,
+            PeerConnection.AdapterType.CELLULAR_2G,
+            PeerConnection.AdapterType.CELLULAR_3G,
+            PeerConnection.AdapterType.CELLULAR_4G,
+            PeerConnection.AdapterType.CELLULAR_5G,
+        )
 
-        /** One factory for the process: it watches the networks, so it must have had time to find them. */
-        fun sharedFactory(context: Context): PeerConnectionFactory =
-            factory ?: synchronized(this) {
-                factory ?: run {
-                    WebRtcEngine.initOnce(context)
-                    PeerConnectionFactory.builder().createPeerConnectionFactory().also { factory = it }
-                }
+        private val factories = mutableMapOf<Int, PeerConnectionFactory>()
+
+        /**
+         * The kinds of network a transfer leaves alone. The app may use mobile data beside Wi-Fi
+         * since it holds CHANGE_NETWORK_STATE (for calls); a file on Wi-Fi mustn't. Loopback
+         * always: WebRTC skips it by default, but giving it a mask replaces that default.
+         */
+        fun ignoredNetworks(onMobileData: Boolean): Int {
+            val loopback: Int = PeerConnection.AdapterType.LOOPBACK.bitMask
+            return if (onMobileData) loopback else MOBILE_ADAPTERS.fold(loopback) { mask, type -> mask or type.bitMask }
+        }
+
+        /**
+         * One factory for the process per set of [ignored] networks: it watches the networks, so
+         * it must have had time to find them.
+         */
+        private fun sharedFactory(context: Context, ignored: Int): PeerConnectionFactory = synchronized(factories) {
+            factories.getOrPut(ignored) {
+                WebRtcEngine.initOnce(context)
+                val options = PeerConnectionFactory.Options().apply { networkIgnoreMask = ignored }
+                PeerConnectionFactory.builder().setOptions(options).createPeerConnectionFactory()
             }
-        const val CHUNK_TIMEOUT_MS = 20_000L
+        }
+        private const val CHUNK_TIMEOUT_MS = 20_000L
         /** How long the send queue may stand still before the direct way counts as failed. */
-        const val STALL_MS = 30_000L
+        private const val STALL_MS = 30_000L
         /** The longest the last queued bytes may take to go out. */
-        const val DRAIN_MS = 60_000L
+        private const val DRAIN_MS = 60_000L
     }
 }

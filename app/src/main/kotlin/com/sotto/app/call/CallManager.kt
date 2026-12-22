@@ -13,6 +13,8 @@ import android.util.Log
 import com.sotto.app.BuildConfig
 import com.sotto.app.R
 import com.sotto.app.connection.DefaultNetworkMonitor
+import com.sotto.app.connection.PushConditions
+import com.sotto.app.connection.PushNetwork
 import com.sotto.app.crypto.KeyManager
 import com.sotto.app.crypto.PqcProvider
 import com.sotto.app.crypto.lengthPrefixed
@@ -299,14 +301,25 @@ class CallManager @Inject constructor(
         var toneJob: Job? = null
         /** After our own network changed: ends the suspicion once ICE says connected and the other phone is heard (watchForRecovery). */
         var recoveryJob: Job? = null
+        /** Says the network is gone, unless another one takes over at once (watchNetwork). */
+        var networkGoneJob: Job? = null
+        /**
+         * After a move to mobile data: looks whether the call carries on, and restarts ICE if not
+         * (onOwnNetworkChange). While it runs, nothing else asks for a restart unless ICE reports a loss.
+         */
+        var carryOnJob: Job? = null
+        /** The network the phone was on when last looked: at the start, and at each change. */
+        var network = PushNetwork.UNKNOWN
 
         fun cancel() {
-            for (job in listOf(lossJob, showLossJob, listenJob, networkJob, restartTimer, retransmitJob, requestJob, credentialJob, directCheckJob, pairLogJob, audioLogJob, directLossLogJob, sessionJob, toneJob, recoveryJob, peerWatchJob)) {
+            for (job in listOf(lossJob, showLossJob, listenJob, networkJob, restartTimer, retransmitJob, requestJob, credentialJob, directCheckJob, pairLogJob, audioLogJob, directLossLogJob, sessionJob, toneJob, recoveryJob, peerWatchJob, networkGoneJob, carryOnJob)) {
                 job?.cancel()
             }
             showLossJob = null
             listenJob = null
             recoveryJob = null
+            networkGoneJob = null
+            carryOnJob = null
             peerWatchJob = null
             audioLogJob = null
             directLossLogJob = null
@@ -1725,9 +1738,17 @@ class CallManager @Inject constructor(
         callLink.turnLifetimeSec = turnLifetime(iceServers)
 
         logInfo("ICE servers: ${iceServers.size}, relay only: $relayOnly")
+        // Under a VPN on Wi-Fi, no mobile path beside it: it would go around the VPN (one that lets
+        // apps do so), and show the other phone the mobile address in a direct call. Set for the
+        // whole call: WebRTC can't change it later (SECURITY.md says what that leaves).
+        val (network, vpn) = networkOnceKnown()
+        callLink.network = network
+        val aroundVpn = vpn && network != PushNetwork.MOBILE
+        if (aroundVpn) logInfo("VPN on: no mobile path kept ready")
+        check(link === callLink) { "Call ended while reading the network" }
         val voiceProcessing = startCallAudio(callIdAtStart, peerId)
         check(link === callLink) { "Call ended during audio setup" }
-        val engine = WebRtcEngine(context, voiceProcessing)
+        val engine = WebRtcEngine(context, voiceProcessing, ignoreMobileData = aroundVpn)
         logInfo("Voice processing: ${engine.voiceProcessingDescription}")
         webRtcEngine = engine
         if (_callState.value?.callId != callIdAtStart || endCallGuard.get()) {
@@ -2025,17 +2046,33 @@ class CallManager @Inject constructor(
             networkMonitor.defaultNetwork.takeWhile { link === callLink }.collect { network ->
                 val event = tracker.update(network)
                 if (event == NetworkEvent.NONE) return@collect
+                val before = callLink.network
+                if (event != NetworkEvent.LOST) callLink.network = networkNow().first
                 val state = _callState.value
                 val connected = state != null && state.callId == callLink.callId &&
                     state.status == CallStatus.CONNECTED && state.connectedAt != null
                 if (event == NetworkEvent.LOST) {
-                    // No network at all: nothing can arrive, so say it now. A check left from an
-                    // earlier change mustn't call that fine on ICE's word, which is out of date.
+                    // A check left from an earlier change mustn't call this fine on ICE's word,
+                    // which is out of date.
                     logInfo("Network lost during the call")
                     callLink.recoveryJob?.cancel()
-                    if (connected) onConnectionLost(callLink, "network lost", certain = true)
+                    callLink.carryOnJob?.cancel()
+                    // No network at all: say it. But leaving Wi-Fi with
+                    // mobile data ready, Android reports the loss a tenth of a second before the
+                    // new network, and the call may carry on over that one.
+                    if (connected) {
+                        callLink.networkGoneJob?.cancel()
+                        callLink.networkGoneJob = scope.launch {
+                            kotlinx.coroutines.delay(NETWORK_GONE_AFTER_MS)
+                            // The call has its own mobile network: it can carry on before Android
+                            // names that the default. If it stops later, ICE reports it.
+                            if (mobilePathReady() && audioStillArrives(HEARD_AFTER_MOVE_MS) { audioBytesNow()?.second }) return@launch
+                            if (link === callLink) onConnectionLost(callLink, "network lost", certain = true)
+                        }
+                    }
                     return@collect
                 }
+                callLink.networkGoneJob?.cancel()
                 logInfo("Network ${if (event == NetworkEvent.SWITCHED) "changed" else "back"} during the call: reconnecting to the relay")
                 webSocketClient.ensureConnected(urgent = true)
                 // A loss that was certain while there was no network is a suspicion again.
@@ -2047,7 +2084,7 @@ class CallManager @Inject constructor(
                     // only if the other phone's audio stops ([ConnectionLoss]).
                     onConnectionLost(callLink, if (event == NetworkEvent.SWITCHED) "network changed" else "network back")
                     watchForRecovery(callLink)
-                    onOwnNetworkChange(callLink)
+                    onOwnNetworkChange(callLink, leftWifi = before == PushNetwork.WIFI)
                 } else {
                     callLink.setupRestartNeeded = true
                     recoverSetup(callLink)
@@ -2244,8 +2281,66 @@ class CallManager @Inject constructor(
         }
     }
 
-    /** Established call: the caller restarts, the callee asks until the connection returns. */
-    private fun onOwnNetworkChange(callLink: CallLink) {
+    /**
+     * Established call, and this phone moved to another network: restart ICE, unless it moved from
+     * Wi-Fi to mobile data and the call carries on there, over the path kept ready beside Wi-Fi.
+     *
+     * A restart would silence such a call (2026-12-22, about 3 s in a test call): ICE
+     * moves to a new path on the same network, and the other phone sends nothing over it before
+     * it has the restart's offer, which waits for the relay to be reachable again. If the call
+     * goes quiet after all, the restart comes then, from here or from ICE's report.
+     *
+     * A move to Wi-Fi always restarts: the mobile path stays up meanwhile, and the call should
+     * leave mobile data. So does a call ICE had already reported lost before the move (that
+     * report's own restart went over the old network), one with no working mobile path, and one
+     * under a VPN, whose old path may be outside it.
+     */
+    private fun onOwnNetworkChange(callLink: CallLink, leftWifi: Boolean) {
+        callLink.carryOnJob?.cancel()
+        if (!leftWifi || networkNow() != PushNetwork.MOBILE to false || callLink.loss.lostByIce) {
+            restartForNetworkChange(callLink)
+            return
+        }
+        // The caller picks the path (ICE's controlling side). A caller that moved is heard at once
+        // on the new one; when the callee moved, the caller first has to miss it on the old one.
+        val heardWithinMs = if (callLink.isCaller) HEARD_AFTER_MOVE_MS else HEARD_AFTER_CALLEE_MOVE_MS
+        callLink.carryOnJob = scope.launch {
+            if (mobilePathReady() && audioStillArrives(heardWithinMs) { audioBytesNow()?.second }) {
+                if (link !== callLink) return@launch
+                // One already under way is still finished (watchSessions): the phones must agree on it.
+                logInfo("The call carries on over mobile data: no new ICE restart")
+                kotlinx.coroutines.delay(CARRY_ON_CHECK_MS)
+                // Heard since (watchForRecovery), or ICE reported a loss, which restarts by itself.
+                if (!callLink.loss.suspected || callLink.loss.lostByIce) return@launch
+            }
+            if (link === callLink) restartForNetworkChange(callLink)
+        }
+    }
+
+    /** The network the phone is on (beneath a VPN), and whether a VPN is on. */
+    private fun networkNow(): Pair<PushNetwork, Boolean> = runCatching {
+        PushConditions.networkNow(context.getSystemService(ConnectivityManager::class.java))
+    }.getOrDefault(PushNetwork.UNKNOWN to false)
+
+    /** [networkNow], asked again for up to a second while Android can't tell (a VPN or network just changing). */
+    private suspend fun networkOnceKnown(): Pair<PushNetwork, Boolean> {
+        repeat(NETWORK_READS) {
+            val now = networkNow()
+            if (now.first != PushNetwork.UNKNOWN && now.first != PushNetwork.NONE) return now
+            kotlinx.coroutines.delay(NETWORK_READ_EVERY_MS)
+        }
+        return networkNow()
+    }
+
+    private suspend fun mobilePathReady(): Boolean {
+        val engine = webRtcEngine ?: return false
+        val pairs = kotlinx.coroutines.CompletableDeferred<List<CandidatePairState>>()
+        engine.candidatePairs { pairs.complete(it) }
+        return kotlinx.coroutines.withTimeoutOrNull(MOBILE_PATH_READ_MS) { mobilePathReady(pairs.await()) } ?: false
+    }
+
+    /** The caller restarts, the callee asks until the connection returns. */
+    private fun restartForNetworkChange(callLink: CallLink) {
         if (callLink.isCaller) {
             scheduleRestart(callLink, "network change")
             return
@@ -2318,7 +2413,7 @@ class CallManager @Inject constructor(
                     if (callLink.restarts.isPending) {
                         resendRestartOffer(callLink, state.peerId, callLink.restarts.currentGen)
                     }
-                } else if (callLink.loss.suspected) {
+                } else if (callLink.loss.suspected && (callLink.carryOnJob?.isActive != true || callLink.loss.lostByIce)) {
                     sendRestartRequest(callLink, state.peerId)
                 }
             }
@@ -2343,6 +2438,8 @@ class CallManager @Inject constructor(
             if (delayMs > 0) kotlinx.coroutines.delay(delayMs)
             if (link !== callLink) return@launch
             if (onlyIfLost && !callLink.loss.suspected) return@launch
+            // Set for a loss that is over, and the phone moved to mobile data since: that check decides.
+            if (onlyIfLost && callLink.carryOnJob?.isActive == true && !callLink.loss.lostByIce) return@launch
             // Its own coroutine: replacing the timer must not cancel a restart under way.
             scope.launch { performRestart(callLink, reason) }
         }
@@ -3214,6 +3311,19 @@ class CallManager @Inject constructor(
         /** After our network changed: when to first ask whether the call carried on (ICE connected, audio arriving). */
         private const val RECOVERY_CHECK_DELAY_MS = 1_500L
         private const val RECOVERY_POLL_MS = 500L
+        /** With no network for this long, the connection is lost for certain. */
+        private const val NETWORK_GONE_AFTER_MS = 500L
+        /** At a call's start: how often, and how many times, to ask again which network the phone is on. */
+        private const val NETWORK_READ_EVERY_MS = 200L
+        private const val NETWORK_READS = 5
+        /** How long to wait for the stats that tell whether a mobile path is ready. */
+        private const val MOBILE_PATH_READ_MS = 300L
+        /** After a move to mobile data: how long to listen for the other phone before restarting ICE. */
+        private const val HEARD_AFTER_MOVE_MS = 700L
+        /** The same on the callee: longer than the caller takes to miss it (WebRtcEngine's receiving timeout, 1 s). */
+        private const val HEARD_AFTER_CALLEE_MOVE_MS = 1_800L
+        /** After a call was heard to carry on over mobile data: when to look whether it still does. */
+        private const val CARRY_ON_CHECK_MS = 3_000L
         /** After this many asks without an answer, the check after a network change takes ICE's word. */
         private const val RECOVERY_ASKS_UNANSWERED = 3
         /** How often the timer for an ICE loss looks again, should it come a moment early. */

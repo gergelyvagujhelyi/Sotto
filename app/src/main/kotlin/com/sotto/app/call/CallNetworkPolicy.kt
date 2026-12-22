@@ -1,6 +1,8 @@
 package com.sotto.app.call
 
 import com.sotto.app.data.remote.dto.IceServerDto
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 // Pure decisions about how a call connects, kept free of Android and WebRTC classes so
 // they can be unit tested on the JVM.
@@ -70,6 +72,31 @@ internal class NetworkChangeTracker {
     }
 }
 
+/**
+ * After the phone moved to another network: whether the other phone's audio still arrives, so the
+ * call carries on over a path that survived the move. [read] gives the audio bytes received so
+ * far, null when unknown. They must grow twice: what came in just before the old network went can
+ * still be counted a moment later. Looks every [everyMs] and answers as soon as it is heard; not
+ * heard [withinMs] after the start, however long a reading takes, it counts as gone.
+ */
+internal suspend fun audioStillArrives(
+    withinMs: Long,
+    everyMs: Long = 100,
+    read: suspend () -> Long?,
+): Boolean = withTimeoutOrNull(withinMs) {
+    var last: Long? = null
+    var grew = 0
+    while (grew < 2) {
+        val now = read()
+        if (now != null) {
+            if (last?.let { now > it } == true) grew++
+            last = now
+        }
+        if (grew < 2) delay(everyMs)
+    }
+    true
+} ?: false
+
 /** "candidate:1 1 udp 2122260223 192.0.2.4 51000 typ host …" -> "host". */
 internal fun candidateType(sdp: String): String? = Regex("""\btyp (\w+)""").find(sdp)?.groupValues?.get(1)
 
@@ -101,7 +128,13 @@ internal data class CandidatePairState(
     /** Media and data packets sent and received over the pair. */
     val packetsSent: Long = 0,
     val packetsReceived: Long = 0,
+    /** What this phone's end of the pair runs over: "wifi", "cellular", "vpn" …; null when unknown. */
+    val localNetwork: String? = null,
 )
+
+/** A checked path over mobile data: the one kept ready beside Wi-Fi, or already in use. */
+internal fun mobilePathReady(pairs: List<CandidatePairState>): Boolean =
+    pairs.any { it.localNetwork == "cellular" && it.state == "succeeded" }
 
 /** The pair goes through the relay: it isn't a direct path between the phones. */
 private fun CandidatePairState.isRelayed(turnHosts: Set<String>): Boolean =

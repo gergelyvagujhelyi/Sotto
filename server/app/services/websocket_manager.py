@@ -88,8 +88,9 @@ _DELIVERED_COPY_TTL = 30  # seconds
 _ANSWER_COPY_TTL = _PENDING_SIGNAL_TTL
 # Those copies are kept apart from the buffer (AnswerCopies): at most this many per caller (a
 # call's answer and its candidates, ~5 to 10 KB each with their signatures), this many bytes per
-# callee (a few calls at once), and this many in all.
-_ANSWER_COPIES_PER_USER = 12
+# callee (a few calls at once), and this many in all. 20 since calls keep a mobile path ready
+# beside Wi-Fi: a phone on both sent 9 candidates with its answer (2026-12-22, all IPv4).
+_ANSWER_COPIES_PER_USER = 20
 _ANSWER_COPY_BYTES_PER_SENDER = 256 * 1024
 _MAX_ANSWER_COPY_BYTES = 8 * 1024 * 1024
 # An offer that waited here longer than this is over even without its hangup: no caller calls

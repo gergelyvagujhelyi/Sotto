@@ -3,6 +3,7 @@ package com.sotto.app.call
 import android.content.Context
 import android.util.Log
 import com.sotto.app.BuildConfig
+import com.sotto.app.data.media.DirectLink
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
@@ -47,7 +48,12 @@ enum class VoiceProcessing {
     WEBRTC,
 }
 
-class WebRtcEngine(context: Context, private val voiceProcessing: VoiceProcessing = VoiceProcessing.PHONE) {
+/** [ignoreMobileData]: the call never uses mobile data, not even as a path kept ready. */
+class WebRtcEngine(
+    context: Context,
+    private val voiceProcessing: VoiceProcessing = VoiceProcessing.PHONE,
+    ignoreMobileData: Boolean = false,
+) {
 
     private val eglBase = EglBase.create()
 
@@ -99,6 +105,11 @@ class WebRtcEngine(context: Context, private val voiceProcessing: VoiceProcessin
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
             // The incoming voice goes through the leveler before it plays (ADR-23).
             .apply { CallAudioProcessing.factory?.let { setAudioProcessingFactory(it) } }
+            .apply {
+                if (ignoreMobileData) {
+                    setOptions(PeerConnectionFactory.Options().apply { networkIgnoreMask = DirectLink.ignoredNetworks(onMobileData = false) })
+                }
+            }
             .createPeerConnectionFactory()
     }
 
@@ -314,6 +325,7 @@ class WebRtcEngine(context: Context, private val voiceProcessing: VoiceProcessin
                         responsesSent = count("responsesSent"),
                         packetsSent = count("packetsSent"),
                         packetsReceived = count("packetsReceived"),
+                        localNetwork = local?.members?.get("networkType") as? String,
                     )
                 })
             })
