@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Calling on a connection that has just died** (#210) — The first thing a call does is ask the relay for its connection details. If that isn't answered after 2 seconds, the phone now asks again on a fresh connection, and the call goes on over whichever answered. Before, it waited 10 seconds, showed "Relay unavailable — call may not connect", and then sent the call over the same dead connection, so the other phone might never ring (most likely what happened to a call on 2026-12-22). The warning still shows when neither has answered after 13 seconds.
+
 - **A call moves from Wi-Fi to mobile data much faster** (#208) — During a Wi-Fi call the phone now keeps a path over mobile data ready, and the call moves to it when the Wi-Fi goes. Before, Sotto couldn't use mobile data until Android itself left the Wi-Fi, so a call on a dying Wi-Fi stayed silent until then.
   - Measured on the Note 9 on 2026-12-22, one test call per line, with the Wi-Fi dead for 12 seconds before Android left it: 12.9 s of silence with 0.7.65; 1.8 s when the Note 9 had called, and 1.7 s plus a dip of 0.6 s when it was called. Going back to Wi-Fi made no gap.
   - When Android leaves the Wi-Fi and the other phone is still heard over mobile data, the call's path is no longer rebuilt (an ICE restart): that cost about 2 s of silence in a test. It is rebuilt if the sound stops after all. Such a call may stay on the relay instead of going direct again until its next rebuild, for example back on Wi-Fi.
