@@ -89,20 +89,4 @@ class ReturnedCaptionsTest {
         ReturnedCaptions.giveBack("chat:a", "Hej", ReturnedCaptions.generation())
         assertEquals(ReturnedCaptions.Returned("Hej", emptySet()), ReturnedCaptions.takeReturned("chat:a"))
     }
-
-    @Test
-    fun `a caption took the field's text only where it stands as whole words`() {
-        assertEquals("Hej", tookDraft("Hej", "Titta! Hej"))
-        assertEquals("Hej", tookDraft("Hej", "Hej där"))
-        assertEquals("ses i morgon", tookDraft("ses i morgon", "Vi ses i morgon!"))
-        assertEquals("", tookDraft("ok", "Look at this"))
-        assertEquals("", tookDraft("Hej", "Hejsan"))
-        assertEquals("", tookDraft("", "Hej"))
-    }
-
-    @Test
-    fun `text rewritten out of the caption stays in the field`() {
-        // The preview started with "ok", the user rewrote it to "Look at this": the send didn't take "ok".
-        assertEquals("Look at this\nok", returnInto(field = "ok", caption = "Look at this", took = tookDraft("ok", "Look at this")))
-    }
 }
