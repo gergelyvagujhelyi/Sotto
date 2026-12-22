@@ -466,6 +466,54 @@ class DirectFileTransferTest {
         assertEquals("ready", rows["r1"]?.mediaState)
     }
 
+    // ── A GIF from the store, which nobody tapped ───────────────────────────
+
+    private fun gif() = incoming.copy(id = "g1", mediaKind = "photo", mediaState = "downloading", attachmentId = storeId, hdKey = ByteArray(32))
+
+    @Test
+    fun `a GIF coming by itself waits for a tap when an attempt starts off Wi-Fi`() = runTest {
+        rows["g1"] = gif()
+        every { fileDrop.hasFile(any()) } returns false
+        every { fileDrop.mayFetchByItself() } returns false
+
+        repo.downloadFile("g1", automatic = true)
+
+        assertEquals("remote", rows["g1"]?.mediaState)
+        coVerify(exactly = 0) { apiService.attachmentDownload(any()) }
+    }
+
+    @Test
+    fun `a download asked for while the one before is ending is queued once that has ended`() = runTest {
+        rows["r1"] = incoming.copy(mediaState = "remote", attachmentId = storeId)
+        coEvery { conversationDao.getByContactId("peer") } returns com.sotto.app.data.local.entity.ConversationEntity(
+            id = "c", contactId = "peer", contactDisplayName = "Astrid", lastMessagePreview = null,
+            lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true, isApproved = true,
+        )
+        var ending = 3
+        every { transfers.isQueued("r1", false) } answers { ending-- > 0 }
+        var endingWhenQueued = Int.MAX_VALUE
+        every { transfers.download("r1", any()) } answers { endingWhenQueued = ending }
+
+        // Real time: the wait looks at the job off the test's own clock.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { repo.requestDownload("r1") }
+
+        assertTrue("queued only after the job had ended", endingWhenQueued < 0)
+        assertEquals("downloading", rows["r1"]?.mediaState)
+    }
+
+    @Test
+    fun `a tapped GIF comes on any network`() = runTest {
+        rows["g1"] = gif()
+        every { fileDrop.hasFile(any()) } returns false
+        every { fileDrop.mayFetchByItself() } returns false
+        coEvery { apiService.attachmentDownload(storeId) } returns null // gone, which is enough to see it was asked for
+
+        repo.downloadFile("g1", automatic = false)
+
+        coVerify { apiService.attachmentDownload(storeId) }
+        assertEquals("gone", rows["g1"]?.mediaState)
+    }
+
     // ── After a restart ─────────────────────────────────────────────────────
 
     @Test

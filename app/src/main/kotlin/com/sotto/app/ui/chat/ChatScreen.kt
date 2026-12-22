@@ -407,6 +407,8 @@ fun ChatScreen(
         // They stay in the preview until they really go: after a "no" to the warning, too.
         onSendPhotos = { hd, caption -> gated { viewModel.sendPhotos(hd, caption) } },
         loadHd = viewModel::loadHd,
+        awaitMayFetchByItself = viewModel::awaitMayFetchByItself,
+        onFetchByItself = viewModel::fetchByItself,
         blockedIds = blockedIds,
         onSendFile = { uri -> gated { viewModel.sendFile(uri) } },
         checkMediaAllowed = viewModel::checkMediaAllowed,
@@ -591,6 +593,10 @@ fun ChatContent(
     onSendVoice: (com.sotto.app.media.VoiceRecording) -> Unit = {},
     onSendPhotos: (hd: Boolean, caption: String) -> Unit = { _, _ -> },
     loadHd: suspend (String) -> ByteArray? = { null },
+    /** Returns once a GIF may come by itself (on Wi-Fi). */
+    awaitMayFetchByItself: suspend () -> Unit = { kotlinx.coroutines.awaitCancellation() },
+    /** Fetch this GIF, which nobody tapped. */
+    onFetchByItself: (Message) -> Unit = {},
     /** Everyone blocked, null while that isn't known yet: whose GIFs don't come down by themselves. */
     blockedIds: Set<String>? = emptySet(),
     onSendFile: (android.net.Uri) -> Unit = {},
@@ -629,6 +635,7 @@ fun ChatContent(
         ChatMedia(
             loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = { fileTap.value(it) },
             fileProgress = progressState, loadHd = loadHd, blockedIds = blocked,
+            awaitMayFetchByItself = awaitMayFetchByItself, onFetchByItself = onFetchByItself,
         )
     }
     viewingPhoto?.let { id ->

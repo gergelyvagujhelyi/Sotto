@@ -195,6 +195,11 @@ class FileDrop @Inject constructor(
     /** A file may come by itself, without a tap ([AutomaticFiles]). */
     fun mayFetchByItself(): Boolean = automaticFiles() == AutomaticFiles.COME
 
+    /** Returns once something may come by itself ([mayFetchByItself]): at once, or when the phone is on Wi-Fi again. */
+    suspend fun awaitMayFetchByItself() {
+        while (!mayFetchByItself()) kotlinx.coroutines.delay(WIFI_BACK_CHECK_MS)
+    }
+
     /** Returns once the phone is on another network, where files don't come by themselves. */
     suspend fun awaitLeftWifi() {
         while (automaticFiles() != AutomaticFiles.STOP) kotlinx.coroutines.delay(NETWORK_CHECK_MS)
@@ -486,6 +491,8 @@ class FileDrop @Inject constructor(
     companion object {
         /** How often a file coming by itself looks whether the phone is still on Wi-Fi. */
         private const val NETWORK_CHECK_MS = 1_000L
+        /** How often a GIF on screen looks whether it may come by itself now. */
+        private const val WIFI_BACK_CHECK_MS = 5_000L
         const val OPEN_DIR = "open"
         private const val THUMB_SIDE = 320
         const val OPENED_MAX_AGE_MS = 60 * 60 * 1000L

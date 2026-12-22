@@ -394,6 +394,16 @@ class GroupChatViewModel @Inject constructor(
 
     suspend fun loadHd(messageId: String): ByteArray? = messageRepository.loadHd(messageId)
 
+    /** Returns once a GIF may come by itself (on Wi-Fi). */
+    suspend fun awaitMayFetchByItself() = messageRepository.awaitMayFetchByItself()
+
+    /** A GIF the chat shows, not tapped: it comes only while the phone is on Wi-Fi. */
+    fun fetchByItself(message: Message) {
+        viewModelScope.launch {
+            runCatching { messageRepository.requestDownload(message.id, automatic = true) }
+        }
+    }
+
     fun accept() {
         viewModelScope.launch { runCatching { groups.acceptInvitation(groupId) } }
     }

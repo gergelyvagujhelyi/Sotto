@@ -49,6 +49,7 @@ class TransferWorker @AssistedInject constructor(
     private val messageId get() = inputData.getString(KEY_MESSAGE).orEmpty()
     private val upload get() = inputData.getBoolean(KEY_UP, true)
     private val direct get() = inputData.getBoolean(KEY_DIRECT, false)
+    private val automatic get() = inputData.getBoolean(KEY_AUTOMATIC, false)
 
     override suspend fun doWork(): Result = coroutineScope {
         if (messageId.isEmpty()) return@coroutineScope Result.failure()
@@ -71,7 +72,7 @@ class TransferWorker @AssistedInject constructor(
                 // over the relay socket, which stays open meanwhile (ActiveTransfers).
                 direct -> activeTransfers.during { messageRepository.receiveDirect(messageId) }
                 upload -> activeTransfers.during { messageRepository.finishSend(messageId) }
-                else -> messageRepository.downloadFile(messageId)
+                else -> messageRepository.downloadFile(messageId, automatic)
             }
             Result.success()
         } catch (e: Exception) {
@@ -81,7 +82,8 @@ class TransferWorker @AssistedInject constructor(
             Log.w(TAG, "Transfer failed (attempt ${runAttemptCount + 1}): ${e.message}")
             // The relay said no for good (no storage, too large, allowance used up): no retries.
             // A direct transfer that failed has said so; the store is the fallback, not a retry.
-            val final = direct || (e is com.sotto.app.data.remote.ApiHttpException && isFinal(e))
+            // One nobody tapped gets one try: waiting to try again, it would keep a tap from starting it.
+            val final = direct || automatic || (e is com.sotto.app.data.remote.ApiHttpException && isFinal(e))
             if (!final && runAttemptCount < MAX_RETRIES) {
                 Result.retry()
             } else {
@@ -123,6 +125,7 @@ class TransferWorker @AssistedInject constructor(
         private const val KEY_MESSAGE = "message"
         private const val KEY_UP = "up"
         private const val KEY_DIRECT = "direct"
+        private const val KEY_AUTOMATIC = "automatic"
         private const val CHANNEL = "file_transfers"
         private const val NOTIFICATION_BASE = 0x0F000
         private const val MAX_RETRIES = 4
@@ -143,7 +146,8 @@ class FileTransfers @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     fun upload(messageId: String) = enqueue(messageId, up = true)
-    fun download(messageId: String) = enqueue(messageId, up = false)
+    /** [automatic]: nobody tapped it, so it first checks that it may still come by itself, and isn't tried again. */
+    fun download(messageId: String, automatic: Boolean = false) = enqueue(messageId, up = false, automatic = automatic)
 
     /** Stops this message's upload, queued or running (its file got there another way). */
     fun cancelUpload(messageId: String) {
@@ -153,9 +157,9 @@ class FileTransfers @Inject constructor(
     /** Takes a file offered phone to phone (a direct transfer). */
     fun receiveDirect(messageId: String) = enqueue(messageId, up = false, direct = true)
 
-    private fun enqueue(messageId: String, up: Boolean, direct: Boolean = false) {
+    private fun enqueue(messageId: String, up: Boolean, direct: Boolean = false, automatic: Boolean = false) {
         val request = OneTimeWorkRequestBuilder<TransferWorker>()
-            .setInputData(workDataOf("message" to messageId, "up" to up, "direct" to direct))
+            .setInputData(workDataOf("message" to messageId, "up" to up, "direct" to direct, "automatic" to automatic))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()

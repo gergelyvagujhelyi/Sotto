@@ -378,6 +378,16 @@ class ChatViewModel @Inject constructor(
     /** An HD photo's full-size copy, once it's on this phone. */
     suspend fun loadHd(messageId: String): ByteArray? = messageRepository.loadHd(messageId)
 
+    /** Returns once a GIF may come by itself (on Wi-Fi). */
+    suspend fun awaitMayFetchByItself() = messageRepository.awaitMayFetchByItself()
+
+    /** A GIF the chat shows, not tapped: it comes only while the phone is on Wi-Fi. */
+    fun fetchByItself(message: Message) {
+        viewModelScope.launch {
+            runCatching { messageRepository.requestDownload(message.id, automatic = true) }
+        }
+    }
+
     /** Sends a recorded voice message, replying to the message being replied to, if any. */
     fun sendVoice(recording: com.sotto.app.media.VoiceRecording) {
         mediaRefusal()?.let {
