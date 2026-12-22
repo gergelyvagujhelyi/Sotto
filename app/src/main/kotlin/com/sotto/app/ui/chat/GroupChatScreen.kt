@@ -169,6 +169,8 @@ fun GroupChatScreen(
         onSendVoice = viewModel::sendVoice,
         onSendPhotos = viewModel::sendPhotos,
         loadHd = viewModel::loadHd,
+        awaitMayFetchByItself = viewModel::awaitMayFetchByItself,
+        onFetchByItself = viewModel::fetchByItself,
         blockedIds = blockedIds,
         onSendFile = viewModel::sendFile,
         checkMediaAllowed = { status == GroupStatus.ACTIVE },

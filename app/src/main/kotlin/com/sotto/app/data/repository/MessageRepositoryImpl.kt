@@ -363,6 +363,8 @@ class MessageRepositoryImpl @Inject constructor(
     private fun usesStore(entity: MessageEntity): Boolean =
         entity.mediaKind == MediaKind.FILE.wire || (entity.mediaKind == MediaKind.PHOTO.wire && entity.hdKey != null)
 
+    override suspend fun awaitMayFetchByItself() = fileDrop.awaitMayFetchByItself()
+
     override suspend fun loadHd(messageId: String): ByteArray? {
         val entity = messageDao.getById(messageId) ?: return null
         val key = entity.hdKey ?: return null
@@ -795,15 +797,23 @@ class MessageRepositoryImpl @Inject constructor(
         transfers.upload(messageId)
     }
 
-    override suspend fun requestDownload(messageId: String) {
+    override suspend fun requestDownload(messageId: String, automatic: Boolean) {
         val entity = messageDao.getById(messageId) ?: return
         if (!usesStore(entity) || entity.isOutgoing) return
         // Nothing comes down from someone whose message request isn't accepted. In a group, its
         // members' files were taken in by joining it.
         if (entity.groupId == null && conversationDao.getByContactId(entity.senderId)?.isApproved != true) return
         if (entity.mediaState != com.sotto.app.domain.model.FileState.REMOTE.wire) return
+        // A download that gave up says so just before its job ends, and a new one queued before then
+        // would be dropped: it would show as downloading with nothing behind it.
+        val ended = kotlinx.coroutines.withTimeoutOrNull(DOWNLOAD_ENDS_MS) {
+            while (kotlinx.coroutines.withContext(Dispatchers.IO) { transfers.isQueued(messageId, up = false) }) kotlinx.coroutines.delay(50)
+        }
+        // Said, not swallowed: the chat shows that the download didn't start.
+        if (ended == null) throw java.io.IOException("The download before hasn't ended")
+        if (messageDao.getById(messageId)?.mediaState != com.sotto.app.domain.model.FileState.REMOTE.wire) return
         messageDao.setMediaState(messageId, com.sotto.app.domain.model.FileState.DOWNLOADING.wire)
-        transfers.download(messageId)
+        transfers.download(messageId, automatic)
     }
 
     override suspend fun markDownloadFailed(messageId: String) {
@@ -813,7 +823,7 @@ class MessageRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun downloadFile(messageId: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+    override suspend fun downloadFile(messageId: String, automatic: Boolean) = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
         val entity = messageDao.getById(messageId) ?: return@withContext
         if (!usesStore(entity) || entity.isOutgoing) return@withContext
         val id = entity.attachmentId ?: return@withContext
@@ -822,6 +832,11 @@ class MessageRepositoryImpl @Inject constructor(
         if (fileDrop.hasFile(name)) {
             messageDao.setMediaState(messageId, com.sotto.app.domain.model.FileState.READY.wire)
             tellGot(entity)
+            return@withContext
+        }
+        // Nobody tapped it, and the phone left Wi-Fi before this attempt: it waits for a tap.
+        if (automatic && !fileDrop.mayFetchByItself()) {
+            markDownloadFailed(messageId)
             return@withContext
         }
         val download = apiService.attachmentDownload(id)
@@ -2280,6 +2295,8 @@ class MessageRepositoryImpl @Inject constructor(
         /** How long the sender waits for the contact's phone to offer a direct connection. */
         private const val DIRECT_OFFER_WAIT_MS = 45_000L
         private const val DIRECT_ANSWER_WAIT_MS = 30_000L
+        /** How long a new download waits for the job of the one before to end. */
+        private const val DOWNLOAD_ENDS_MS = 10_000L
         private const val DIRECT_OPEN_MS = 20_000L
         private const val DIRECT_DONE_MS = 60_000L
         /**

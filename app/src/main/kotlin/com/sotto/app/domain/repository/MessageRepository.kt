@@ -23,6 +23,9 @@ interface MessageRepository {
     /** An HD photo's full-size copy, decrypted into memory; null until it's on this phone. */
     suspend fun loadHd(messageId: String): ByteArray? = null
 
+    /** Returns once media may come by itself, without a tap: on unmetered Wi-Fi (or a cable), not on mobile data. */
+    suspend fun awaitMayFetchByItself(): Unit = kotlinx.coroutines.awaitCancellation()
+
     /**
      * React to [message] with [emoji] (null takes the reaction back), and tell its chat's
      * contact. Shown at once; undone if it can't be sent.
@@ -65,10 +68,10 @@ interface MessageRepository {
     ): Message
 
     /** Downloads a file a contact sent; its state says how it went (READY, or GONE). */
-    suspend fun downloadFile(messageId: String)
+    suspend fun downloadFile(messageId: String, automatic: Boolean = false)
 
     /** Queues a file's (or HD copy's) download in the background. */
-    suspend fun requestDownload(messageId: String) = downloadFile(messageId)
+    suspend fun requestDownload(messageId: String, automatic: Boolean = false) = downloadFile(messageId, automatic)
 
     /** The background part of sending a message with a file: upload it, then send the message. */
     suspend fun finishSend(messageId: String) {}

@@ -86,6 +86,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -110,6 +111,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.repeatOnLifecycle
 import com.sotto.app.R
 import com.sotto.app.domain.model.MediaKind
 import com.sotto.app.domain.model.Message
@@ -137,6 +139,10 @@ class ChatMedia(
     val loadHd: suspend (messageId: String) -> ByteArray? = { null },
     /** Whose GIFs don't come down by themselves; null while that isn't known ([fetchesGifsOf]). */
     val blockedIds: State<Set<String>?> = androidx.compose.runtime.mutableStateOf(null),
+    /** Returns once a GIF may come by itself: on Wi-Fi, not on mobile data. */
+    val awaitMayFetchByItself: suspend () -> Unit = { kotlinx.coroutines.awaitCancellation() },
+    /** Fetch this GIF, which nobody tapped: it stops trying once the phone leaves Wi-Fi. */
+    val onFetchByItself: (Message) -> Unit = {},
 )
 
 val LocalChatMedia = staticCompositionLocalOf<ChatMedia?> { null }
@@ -500,7 +506,7 @@ private fun rememberPhoto(messageId: String, maxSide: Int, hd: Boolean = false):
 
 private val failedPhotos = java.util.Collections.synchronizedSet(HashSet<String>())
 
-/** Moving pictures up to this size come down by themselves and play in the chat; a larger one waits for a tap. */
+/** Moving pictures up to this size come down by themselves on Wi-Fi and play in the chat; a larger one waits for a tap. */
 private const val MOVING_AUTO_BYTES = 5L * 1024 * 1024
 
 /** Those asked for by themselves since the app started: one that failed waits for a tap. */
@@ -510,19 +516,36 @@ private val movingAsked = java.util.Collections.synchronizedSet(HashSet<String>(
 private val Message.hdHere: Boolean
     get() = media?.hd == true && (isOutgoing || media.fileState == com.sotto.app.domain.model.FileState.READY)
 
-/** [message]'s moving picture, playing; null when it isn't one, or it isn't here yet. Fetches a small one. */
+/**
+ * [message]'s moving picture, playing; null when it isn't one, or it isn't here yet. Fetches a small
+ * one: only on Wi-Fi (also once the phone is back on it), or on any network when the user opened it:
+ * [opened] is true until that has asked for it, once each time it's opened.
+ */
 @Composable
-private fun rememberMoving(message: Message?, wanted: Boolean = true): androidx.compose.ui.graphics.painter.Painter? {
+private fun rememberMoving(message: Message?, wanted: Boolean = true, opened: androidx.compose.runtime.MutableState<Boolean>? = null): androidx.compose.ui.graphics.painter.Painter? {
     val host = LocalChatMedia.current
     val media = message?.media
     val moving = host != null && media?.moving == true && wanted
     if (moving && media.hd && playsMovingPictures) {
         val fetch = fetchesGifsOf(message.senderId, host.blockedIds.value)
-        LaunchedEffect(message.id, media.fileState, fetch) {
-            if (fetch && !message.isOutgoing && media.fileState == com.sotto.app.domain.model.FileState.REMOTE &&
-                media.size <= MOVING_AUTO_BYTES && movingAsked.add(message.id)
+        val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(message.id, media.fileState, fetch, opened) {
+            if (!fetch || message.isOutgoing || media.fileState != com.sotto.app.domain.model.FileState.REMOTE ||
+                media.size > MOVING_AUTO_BYTES
             ) {
-                host.onFile(message)
+                return@LaunchedEffect
+            }
+            if (opened != null) {
+                if (opened.value) {
+                    opened.value = false
+                    host.onFile(message)
+                }
+            } else if (message.id !in movingAsked) {
+                // Waits for Wi-Fi only while the chat is on screen.
+                lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                    host.awaitMayFetchByItself()
+                    if (movingAsked.add(message.id)) host.onFetchByItself(message)
+                }
             }
         }
     }
@@ -665,6 +688,9 @@ private fun AlbumTile(message: Message, modifier: Modifier) {
  */
 @Composable
 fun PhotoViewer(photos: List<Message>, startId: String, onShown: (String) -> Unit, onDismiss: () -> Unit) {
+    // [startId] follows the photo shown (onShown); this one is what the user tapped in the chat.
+    val tappedId = rememberSaveable { startId }
+    val opened = rememberSaveable { mutableStateOf(true) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         // The tapped photo alone when it isn't in the list (it went meanwhile): as before albums.
         val start = photos.indexOfFirst { it.id == startId }
@@ -676,7 +702,7 @@ fun PhotoViewer(photos: List<Message>, startId: String, onShown: (String) -> Uni
         }
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(pager, Modifier.fillMaxSize(), key = { ids[it] }) { page ->
-                ViewerPage(ids[page], photos.getOrNull(page)?.takeIf { start >= 0 })
+                ViewerPage(ids[page], photos.getOrNull(page)?.takeIf { start >= 0 }, opened = opened.takeIf { ids[page] == tappedId })
             }
             IconButton(
                 onClick = onDismiss,
@@ -708,14 +734,14 @@ private const val DOUBLE_TAP_ZOOM = 2.5f
 
 /** One photo of the viewer: its own zoom, and the HD copy's button. */
 @Composable
-private fun ViewerPage(messageId: String, message: Message?) {
+private fun ViewerPage(messageId: String, message: Message?, opened: androidx.compose.runtime.MutableState<Boolean>?) {
     val host = LocalChatMedia.current
     val media = message?.media
     // An HD photo's full-size copy is shown once it's on this phone; until then the normal one.
     val hdHere = message?.hdHere == true
     val normal by rememberPhoto(messageId, maxSide = 2048)
     // A moving picture's full-size copy is the moving one; until it plays, its still is shown.
-    val moving = rememberMoving(message)
+    val moving = rememberMoving(message, opened = opened)
     val full by rememberPhoto(messageId, maxSide = 4096, hd = hdHere && media?.moving != true)
     val photo = if (hdHere) full ?: normal else normal
     var scale by remember { mutableFloatStateOf(1f) }
