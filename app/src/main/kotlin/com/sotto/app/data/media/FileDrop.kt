@@ -5,6 +5,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.graphics.scale
+import com.sotto.app.connection.PushConditions
+import com.sotto.app.connection.PushNetwork
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -175,7 +177,16 @@ class FileDrop @Inject constructor(
         }.getOrNull()
     }
 
-    fun newDirectLink(stunUrls: List<String>) = DirectLink(context, stunUrls)
+    fun newDirectLink(stunUrls: List<String>) = DirectLink(context, stunUrls, onMobileData())
+
+    /**
+     * Mobile data is the network in use, also beneath a VPN; metered or not doesn't matter here.
+     * It may be when Android can't tell (the network is just changing): it could be the only one.
+     */
+    private fun onMobileData(): Boolean = runCatching {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+        PushConditions.networkNow(cm).first !in setOf(PushNetwork.WIFI, PushNetwork.OTHER)
+    }.getOrDefault(true)
 
     fun onUnmeteredNetwork(): Boolean = runCatching {
         val cm = context.getSystemService(android.net.ConnectivityManager::class.java)

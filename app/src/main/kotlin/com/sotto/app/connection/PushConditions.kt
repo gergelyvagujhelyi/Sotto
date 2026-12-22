@@ -124,7 +124,7 @@ data class PushConditions(
          * names no transport of its own, like a firewall app's) the Wi-Fi or mobile data beneath.
          * No default network: [PushNetwork.NONE].
          */
-        private fun networkNow(connectivity: ConnectivityManager): Pair<PushNetwork, Boolean> {
+        internal fun networkNow(connectivity: ConnectivityManager): Pair<PushNetwork, Boolean> {
             val active = connectivity.activeNetwork ?: return PushNetwork.NONE to false
             val caps = connectivity.getNetworkCapabilities(active) ?: return PushNetwork.UNKNOWN to false
             val vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
