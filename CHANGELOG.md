@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-22
+
 - **Calling on a connection that has just died** (#210) — The first thing a call does is ask the relay for its connection details. If that isn't answered after 2 seconds, the phone now asks again on a fresh connection, and the call goes on over whichever answered. Before, it waited 10 seconds, showed "Relay unavailable — call may not connect", and then sent the call over the same dead connection, so the other phone might never ring (most likely what happened to a call on 2026-12-22). The warning still shows when neither has answered after 13 seconds.
 
 - **Files that come by themselves stop when you leave Wi-Fi** (#209) — A file (or a photo sent as a file) from a trusted contact comes straight to your phone on Wi-Fi, without a tap. When the phone leaves that Wi-Fi, a file on its way now stops, and those still waiting don't start. Each goes to the relay's store instead and shows "Tap to download"; what had already come is kept, and the download goes on from there. They no longer come by themselves on a mobile plan Android counts as unlimited either. With a VPN on, a file may still come over mobile data for a few seconds, until Android reports the change; and on a Wi-Fi Android considers without internet, files wait for a tap. A download you started with a tap goes on as before. Ordinary photos aren't affected: they are part of the message, at most 140 KB each.
