@@ -91,6 +91,8 @@ margin of 3.
 
 The last row only closes when prekeys become required. Even then it is never weaker than today.
 
+The newest `created` a contact remembers belongs to one fingerprint: when the keys change, it starts over.
+
 If the phone's clock is wrong, `created` is wrong too. A new set always gets a time later than the last.
 
 ## Older versions
@@ -115,7 +117,8 @@ sessions without them, in both directions. Sessions already running stay.
   `created` is later than the stored one (409 if not) and at most a day ahead of the relay's clock. The
   same set again is fine. 10 uploads an hour per account.
 - `GET /v1/identity/{id}/keys` returns an optional `prekeys` object.
-- `PUT /v1/identity/me/keys` accepts the new set. A rotation by an old app deletes the old row.
+- `PUT /v1/identity/me/keys` accepts the new set, whatever its date: a thief's set dated ahead mustn't
+  stop the owner from changing keys. A rotation by an old app deletes the old row.
 - The relay learns one new thing: when a phone last replaced its prekeys. It already knows when the
   account was last active.
 

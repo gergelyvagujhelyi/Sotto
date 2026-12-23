@@ -73,26 +73,30 @@ def check_set(prekeys: PrekeySet, user_id: str, fingerprint: bytes, ed25519_key,
         raise HTTPException(status_code=400, detail="prekeys.pqc_signature is invalid")
 
 
-async def store_set(db: AsyncSession, user_id: str, prekeys: PrekeySet) -> None:
+async def store_set(db: AsyncSession, user_id: str, prekeys: PrekeySet, *, new_keys: bool = False) -> None:
     """Replace the account's set with a newer one; the caller commits.
 
     The caller holds the identity row's lock, so uploads and rotations take turns. The stored
-    set sent again (its reply got lost) changes nothing. An older one, or another one with the
-    same date, is refused with 409: contacts would refuse it too.
+    set sent again (its reply got lost) is fine. An older one, or another one with the same
+    date, is refused with 409: contacts would refuse it too.
+
+    [new_keys]: the set comes with a key rotation and replaces the stored one whatever its date.
+    Whoever stole the old keys may have published a set dated ahead, which must not stop the
+    owner from rotating them away. Contacts start over with the dates when the keys change.
     """
     stored = await db.get(Prekeys, user_id, populate_existing=True)
     if stored is None:
         stored = Prekeys(user_id=user_id)
         db.add(stored)
-    elif (
-        stored.prekey_id == prekeys.prekey_id
-        and stored.created_ms == prekeys.created_ms
-        and stored.x25519_key == prekeys.x25519_key
-        and stored.mlkem_key == prekeys.mlkem_key
-    ):
-        return
-    elif prekeys.created_ms <= stored.created_ms or prekeys.prekey_id == stored.prekey_id:
-        raise HTTPException(status_code=409, detail="prekeys_not_newer")
+    elif not new_keys:
+        same = (
+            stored.prekey_id == prekeys.prekey_id
+            and stored.created_ms == prekeys.created_ms
+            and stored.x25519_key == prekeys.x25519_key
+            and stored.mlkem_key == prekeys.mlkem_key
+        )
+        if not same and (prekeys.created_ms <= stored.created_ms or prekeys.prekey_id == stored.prekey_id):
+            raise HTTPException(status_code=409, detail="prekeys_not_newer")
     stored.prekey_id = prekeys.prekey_id
     stored.created_ms = prekeys.created_ms
     stored.x25519_key = prekeys.x25519_key

@@ -139,14 +139,17 @@ async def fetch_key_bundle(
     db: AsyncSession = Depends(get_db),
 ) -> KeyBundleResponse:
     """Fetch a user's public key bundle for session establishment."""
-    result = await db.execute(
-        select(Identity).where(Identity.user_id == user_id)
-    )
-    identity = result.scalar_one_or_none()
-    if identity is None:
+    # One statement: with two, a key rotation between them would pair one key set's
+    # prekeys with the other's keys.
+    row = (await db.execute(
+        select(Identity, Prekeys)
+        .outerjoin(Prekeys, Prekeys.user_id == Identity.user_id)
+        .where(Identity.user_id == user_id)
+    )).one_or_none()
+    if row is None:
         raise HTTPException(status_code=404, detail="User not found")
+    identity, prekeys = row
 
-    prekeys = await db.get(Prekeys, user_id)
     return KeyBundleResponse(
         user_id=identity.user_id,
         public_signing_key=identity.public_signing_key,
@@ -412,7 +415,7 @@ async def rotate_keys(
             request.public_identity_key, request.public_signing_key,
             new_pqc_encapsulation_key, new_pqc_signing_key,
         )
-        await prekey_sets.store_set(db, x_user_id, request.prekeys)
+        await prekey_sets.store_set(db, x_user_id, request.prekeys, new_keys=True)
     else:
         await db.execute(delete(Prekeys).where(Prekeys.user_id == x_user_id))
 

@@ -156,8 +156,9 @@ async def test_the_same_set_sent_again_is_fine(client: AsyncClient):
     await publish(client, account, body)
 
     assert (await publish(client, account, body)).status_code == 200
-    assert (await publish(client, account, account.sign(body))).status_code == 200
-    assert (await published(client, account))["prekey_id"] == body["prekey_id"]
+    again = account.sign(body)
+    assert (await publish(client, account, again)).status_code == 200
+    assert await published(client, account) == again
 
 
 @pytest.mark.asyncio
@@ -329,18 +330,39 @@ async def test_a_rotation_without_a_set_leaves_none(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bad", ["signed by the old keys", "not newer"])
-async def test_a_rotation_with_a_bad_set_changes_nothing(client: AsyncClient, bad):
+async def test_a_set_dated_ahead_does_not_stop_a_rotation(client: AsyncClient):
+    """Whoever stole the keys published it; rotating is how the owner shuts them out."""
+    old = await sign_up(client)
+    now = int(time.time() * 1000)
+    await publish(client, old, old.prekeys(created_ms=now + 23 * 60 * 60 * 1000))
+    new = Account(user_id=old.user_id)
+    mine = new.prekeys(created_ms=now)
+
+    assert (await rotate(client, old, new, mine)).status_code == 200
+    assert await published(client, new) == mine
+
+
+@pytest.mark.asyncio
+async def test_a_rotation_can_sign_the_same_prekeys_anew(client: AsyncClient):
     old = await sign_up(client)
     first = old.prekeys()
     await publish(client, old, first)
     new = Account(user_id=old.user_id)
-    if bad == "not newer":
-        prekeys, status = new.prekeys(created_ms=first["created_ms"]), 409
-    else:
-        prekeys, status = old.prekeys(created_ms=first["created_ms"] + 1), 400
+    resigned = new.sign(first)
 
-    assert (await rotate(client, old, new, prekeys)).status_code == status
+    assert (await rotate(client, old, new, resigned)).status_code == 200
+    assert await published(client, new) == resigned
+
+
+@pytest.mark.asyncio
+async def test_a_rotation_with_a_set_the_new_keys_did_not_sign_changes_nothing(client: AsyncClient):
+    old = await sign_up(client)
+    first = old.prekeys()
+    await publish(client, old, first)
+    new = Account(user_id=old.user_id)
+    prekeys = old.prekeys(created_ms=first["created_ms"] + 1)
+
+    assert (await rotate(client, old, new, prekeys)).status_code == 400
 
     bundle = (await client.get(f"/v1/identity/{old.user_id}/keys")).json()
     assert bundle["public_signing_key"] == old.signing_b64
