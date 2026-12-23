@@ -4,6 +4,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Relay: old keys stop working completely after a key change** (relay only) — Deleting an account now checks the keys again once the account is locked, so someone with stolen keys can't delete it with a request sent just before the owner's key change went through. The relay also refuses a key change that keeps any of the four old keys; the app always makes four new ones.
 - **Relay: phones can publish prekeys** (relay only) — The relay can now keep one set of temporary keys per account, signed by the account's own keys, and hands it out with them. Later, the app will start new chats from these instead of only from the long-term keys, so that recordings of a chat's first messages can't be opened with keys stolen from a phone much later. No app uses it yet, so nothing changes for now. The designs for this, for a post-quantum ratchet and for one-time call keys are in `docs/`.
 
 ## 0.8.1 — 2026-12-23

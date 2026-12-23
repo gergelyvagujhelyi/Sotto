@@ -8,8 +8,9 @@ import base64
 import hashlib
 import logging
 import secrets
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +19,10 @@ from app import config
 from app.auth import (
     _extract_mldsa_raw_pk,
     _verify_mldsa_signature,
+    check_token,
+    extract_ed25519_raw_pk,
     extract_mlkem_raw_pk,
+    extract_x25519_raw_pk,
     key_lookup_auth,
     verify_auth_token,
 )
@@ -200,6 +204,7 @@ async def resolve_share_code(
 async def delete_identity(
     x_user_id: str = Depends(verify_auth_token),
     db: AsyncSession = Depends(get_db),
+    authorization: Annotated[Optional[str], Header()] = None,
 ) -> dict:
     """Delete the authenticated user's identity and all associated data.
 
@@ -215,12 +220,22 @@ async def delete_identity(
     # lock (FOR UPDATE), so this waits for it to commit, and the delete below
     # then also removes the message it inserted. Locked from the first read, or a key
     # rotation in between would leave its new share code unretired.
-    old_code = (await db.execute(
-        select(Identity.share_code).where(Identity.user_id == x_user_id).with_for_update()
-    )).scalar_one_or_none()
-    result = await db.execute(delete(Identity).where(Identity.user_id == x_user_id))
-    if result.rowcount == 0:
+    row = (await db.execute(
+        select(Identity.share_code, Identity.public_signing_key, Identity.pqc_signing_key)
+        .where(Identity.user_id == x_user_id).with_for_update()
+    )).one_or_none()
+    if row is None:
         raise HTTPException(status_code=404, detail="User not found")
+    old_code, signing_key, pqc_signing_key = row
+    # Checked again now that the row is locked: a rotation may have replaced the keys since
+    # sign-in, and whoever holds the old ones must not delete the account. (No token: called
+    # by hand on the server.)
+    if authorization is not None:
+        try:
+            check_token(authorization.removeprefix("Bearer "), signing_key, pqc_signing_key or "")
+        except ValueError:
+            raise HTTPException(status_code=401, detail="Authentication failed")
+    await db.execute(delete(Identity).where(Identity.user_id == x_user_id))
     await _retire(db, old_code)
     await db.execute(delete(Prekeys).where(Prekeys.user_id == x_user_id))
     await db.execute(delete(PendingMessage).where(PendingMessage.recipient_id == x_user_id))
@@ -392,7 +407,8 @@ async def rotate_keys(
         raise HTTPException(status_code=400, detail="Rotation endorsement must reference the current key set")
     # Not a rotation: it would retire the share code in use, and could put back an older
     # prekey set, which contacts refuse while the fingerprint is the same.
-    if new_fp == old_fp:
+    # Keeping even one could keep a stolen key in use.
+    if new_fp == old_fp or _keeps_a_key(identity, request):
         raise HTTPException(status_code=400, detail="A key rotation must bring new keys")
     payload = rotation_payload(x_user_id, old_fp, new_fp)
     try:
@@ -514,6 +530,23 @@ def _same_keys(identity: Identity, request: BootstrapRequest) -> bool:
         and identity.public_identity_key == request.public_identity_key
         and identity.pqc_encapsulation_key == request.pqc_encapsulation_key
         and identity.pqc_signing_key == request.pqc_signing_key
+    )
+
+
+def _keeps_a_key(identity: Identity, request: KeyRotationRequest) -> bool:
+    """Whether any of the four keys is the account's current one, in either encoding."""
+    def raw(value: str, extract) -> bytes:
+        key = base64.b64decode(value)
+        return extract(key) or key
+
+    return any(
+        raw(getattr(identity, name) or "", extract) == raw(getattr(request, name), extract)
+        for name, extract in (
+            ("public_identity_key", extract_x25519_raw_pk),
+            ("public_signing_key", extract_ed25519_raw_pk),
+            ("pqc_encapsulation_key", extract_mlkem_raw_pk),
+            ("pqc_signing_key", _extract_mldsa_raw_pk),
+        )
     )
 
 

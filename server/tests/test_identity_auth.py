@@ -1,6 +1,7 @@
 """Tests for authenticated identity endpoints: deletion and key rotation."""
 
 import base64
+import os
 
 import pytest
 from httpx import AsyncClient
@@ -180,7 +181,7 @@ def _rotation(user: dict, **pqc) -> tuple:
     new_private_key, new_pub_key_b64 = generate_ed25519_keypair()
     body = {
         "public_signing_key": new_pub_key_b64,
-        "public_identity_key": user["identity_key_b64"],
+        "public_identity_key": base64.b64encode(os.urandom(32)).decode(),
         "new_key_proof": base64.b64encode(new_private_key.sign(new_pub_key_b64.encode("utf-8"))).decode(),
         **_new_pqc_fields(new_private_key),
         **pqc,
@@ -277,7 +278,7 @@ async def test_rotation_gives_an_account_without_a_stored_mlkem_key_one(client: 
     new_private_key, new_pub_key_b64 = generate_ed25519_keypair()
     body = {
         "public_signing_key": new_pub_key_b64,
-        "public_identity_key": user["identity_key_b64"],
+        "public_identity_key": base64.b64encode(os.urandom(32)).decode(),
         "new_key_proof": base64.b64encode(new_private_key.sign(new_pub_key_b64.encode("utf-8"))).decode(),
         **_new_pqc_fields(new_private_key),
     }

@@ -115,6 +115,14 @@ def extract_x25519_raw_pk(key_bytes: bytes) -> Optional[bytes]:
     return _extract_raw_pk(key_bytes, _X25519_RAW_PK_LEN, _X25519_SPKI_HEADER)
 
 
+_ED25519_SPKI_HEADER = bytes.fromhex("302a300506032b6570032100")
+
+
+def extract_ed25519_raw_pk(key_bytes: bytes) -> Optional[bytes]:
+    """Raw Ed25519 public key from X509/SPKI DER or raw encoding, else None."""
+    return _extract_raw_pk(key_bytes, 32, _ED25519_SPKI_HEADER)
+
+
 def _extract_mldsa_raw_pk(key_bytes: bytes) -> Optional[bytes]:
     """Extract raw ML-DSA-65 public key from X509/SPKI DER or raw encoding."""
     return _extract_raw_pk(key_bytes, _MLDSA65_RAW_PK_LEN, _MLDSA65_SPKI_HEADER)
@@ -152,6 +160,22 @@ def verify_token(
     Both signatures are required: ``pqc_signing_key_b64`` is the account's stored
     ML-DSA-65 key, and an empty one (an account without it) fails.
     Raises ``ValueError`` on any verification failure.
+    """
+    user_id, timestamp_ms, now_ms = check_token(token, public_key_b64, pqc_signing_key_b64)
+    # Only once the signatures verify: forged tokens must not fill the table.
+    if config.AUTH_SINGLE_USE_TOKENS:
+        _use_once(user_id, timestamp_ms, now_ms)
+    return user_id
+
+
+def check_token(
+    token: str,
+    public_key_b64: str,
+    pqc_signing_key_b64: str,
+) -> tuple[str, int, int]:
+    """[verify_token] without using the token up: (user id, its timestamp, now).
+
+    For checking a token again within its own request, against keys read under a lock.
     """
     parts = token.split(".")
     if len(parts) != 4:
@@ -208,11 +232,7 @@ def verify_token(
     pqc_sig = base64.b64decode(pqc_sig_b64)
     if not _verify_mldsa_signature(raw_pk, signed_payload, pqc_sig):
         raise ValueError("Invalid ML-DSA-65 signature")
-
-    # Only once the signatures verify: forged tokens must not fill the table.
-    if config.AUTH_SINGLE_USE_TOKENS:
-        _use_once(user_id, timestamp_ms, now_ms)
-    return user_id
+    return user_id, timestamp_ms, now_ms
 
 
 async def key_lookup_auth(
