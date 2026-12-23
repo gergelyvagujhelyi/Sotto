@@ -75,6 +75,7 @@ class GroupKeys @Inject constructor(
             // A group-only pin the admin replaced: sessions bound to the old keys go.
             cryptoEngine.deleteSession(userId)
         }
+        keyVerifier.checkPrekeysOf(keys, bundle)
         adopt(keys, name.ifBlank { pinned?.displayName ?: userId.take(8) })
         return GroupKeyState.OK
     }
@@ -116,6 +117,8 @@ class GroupKeys @Inject constructor(
                 displayName = name.ifBlank { keys.userId.take(8) },
                 groupOnly = true,
                 pqcEstablished = existing?.pqcEstablished == true,
+                // Survives a key change, or the relay could hide the new prekeys right after one.
+                publishesPrekeys = keys.prekeys != null || existing?.publishesPrekeys == true,
             ),
         )
     }

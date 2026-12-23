@@ -1141,6 +1141,7 @@ class MessageRepositoryImpl @Inject constructor(
             nonce = envelope.nonce,
             signature = Base64.encodeToString(keyManager.sign(sigPayload), Base64.NO_WRAP),
             pqcSignature = signWithMlDsa(sigPayload),
+            usesPrekeys = com.sotto.app.crypto.ratchet.usesPrekeys(envelope.nonce),
         )
     }
 

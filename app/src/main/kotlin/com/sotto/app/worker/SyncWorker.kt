@@ -20,6 +20,7 @@ class SyncWorker @AssistedInject constructor(
     private val messageRepository: MessageRepository,
     private val messageDao: MessageDao,
     private val keyManager: KeyManager,
+    private val prekeyManager: com.sotto.app.crypto.PrekeyManager,
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
@@ -37,6 +38,13 @@ class SyncWorker @AssistedInject constructor(
             } else {
                 Result.failure()
             }
+        }
+        // A look once a day, a new set once a week. The next run tries again.
+        try {
+            prekeyManager.refresh()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
         }
         learnDatabaseKey()
         return result

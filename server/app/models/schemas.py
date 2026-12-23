@@ -70,6 +70,8 @@ class KeyRotationRequest(BaseModel):
     rotation_pqc_signature: str = Field("", max_length=4608, description="ML-DSA-65 signature by the OLD PQC signing key over the rotation payload (always required)")
     # Prekeys signed by the NEW keys. Without them (older apps) the account's old set is deleted.
     prekeys: Optional[PrekeySet] = None
+    # The phone's Firebase installation ID. With ``prekeys`` it replaces the account's push target.
+    fid: Optional[str] = Field(None, min_length=1, max_length=256, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class SendMessageRequest(BaseModel):

@@ -26,7 +26,7 @@ Status: proposal, 2026-12-23. Nothing here is built.
   ciphertext travels with the offer, so that long-term key opens it later.
 
 `deriveCallKey` and `deriveMediaKey` then mix in the call id, which the relay sees. That separates
-calls from each other; it isn't forward secrecy, though the comment on `deriveCallKey` says so.
+calls from each other; it isn't forward secrecy.
 
 | Attacker has | Sotto's layer | DTLS-SRTP underneath |
 |---|---|---|
@@ -151,8 +151,7 @@ both calling at once, and an answer that arrives late.
 0. **Check and correct (small, worth doing now).** Log `tlsVersion` and `dtlsCipher` from WebRTC's
    stats in Diagnostics. DTLS 1.3 is needed for the post-quantum exchange but doesn't prove it: the
    stats have no field for the group, so proof takes a packet capture of a test call's handshake.
-   Correct the comments on `deriveCallKey` ("forward secrecy") and on the call signal encryption
-   ("per-call ephemeral key") in `CallManager.kt`. SECURITY.md is already right.
+   The comments in `CallManager.kt` and SECURITY.md are already right.
 1. **Derivation and tests**, not connected to calls yet.
 2. **Prove the key replacement** on two phones.
 3. **Offer and answer**, with today's key for older apps. Release.

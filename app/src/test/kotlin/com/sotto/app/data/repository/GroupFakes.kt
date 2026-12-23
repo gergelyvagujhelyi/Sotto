@@ -135,16 +135,21 @@ class FakeGroupDao : GroupDao {
     override suspend fun getByStates(states: List<String>, limit: Int) = outbox.values.filter { it.state in states }.sortedBy { it.createdAt }.take(limit)
     override suspend fun findByRelayIds(recipientId: String, relayIds: List<String>) =
         outbox.values.filter { it.recipientId == recipientId && it.relayId in relayIds }
-    override suspend fun setSealed(id: String, ciphertext: ByteArray, nonce: ByteArray, signature: String, pqcSignature: String, now: Long) {
-        outbox[id]?.let { outbox[id] = it.copy(ciphertext = ciphertext, nonce = nonce, signature = signature, pqcSignature = pqcSignature, packet = null, state = "sealed", updatedAt = now) }
+    override suspend fun setSealed(id: String, ciphertext: ByteArray, nonce: ByteArray, signature: String, pqcSignature: String, keepPacket: Boolean, now: Long) {
+        open(id)?.let { outbox[id] = it.copy(ciphertext = ciphertext, nonce = nonce, signature = signature, pqcSignature = pqcSignature, packet = it.packet.takeIf { keepPacket }, state = "sealed", sealedAt = now, updatedAt = now) }
     }
     override suspend fun setSent(id: String, now: Long) {
-        outbox[id]?.let { outbox[id] = it.copy(state = "sent", ciphertext = null, nonce = null, signature = null, pqcSignature = null, packet = null, lastError = null, updatedAt = now) }
+        open(id)?.let { outbox[id] = it.copy(state = "sent", ciphertext = null, nonce = null, signature = null, pqcSignature = null, packet = null, lastError = null, updatedAt = now) }
     }
     override suspend fun setFailed(id: String, state: String, error: String?, now: Long) {
-        outbox[id]?.let { outbox[id] = it.copy(state = state, attempts = it.attempts + 1, lastError = error, updatedAt = now) }
+        open(id)?.let { outbox[id] = it.copy(state = state, attempts = it.attempts + 1, lastError = error, updatedAt = now) }
     }
-    override suspend fun setState(id: String, state: String, now: Long) { outbox[id]?.let { outbox[id] = it.copy(state = state, updatedAt = now) } }
+    override suspend fun setArrived(id: String, state: String, now: Long) {
+        setSent(id, now)
+        outbox[id]?.let { outbox[id] = it.copy(state = state) }
+    }
+    private fun open(id: String) = outbox[id]?.takeIf { it.state != "delivered" && it.state != "read" }
+    override suspend fun setState(id: String, state: String, now: Long) { open(id)?.let { outbox[id] = it.copy(state = state, updatedAt = now) } }
     override suspend fun deleteCopiesForGroup(groupId: String) { outbox.values.removeAll { it.groupId == groupId } }
     override suspend fun deleteCopiesForMessage(messageId: String) { outbox.values.removeAll { it.messageId == messageId } }
     override suspend fun pruneControlCopies(before: Long) {

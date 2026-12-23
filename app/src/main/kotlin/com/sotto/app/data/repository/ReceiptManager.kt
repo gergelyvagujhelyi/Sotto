@@ -168,6 +168,18 @@ class ReceiptManager @Inject constructor(
         }
     }
 
+    /**
+     * Learns which of our messages the relay has delivered so far. False if it couldn't be asked
+     * for all of them. The relay drops a receipt nobody fetched for 30 days.
+     */
+    suspend fun fetchDeliveries(): Boolean = fetchMutex.withLock {
+        repeat(MAX_PAGES) {
+            val full = fetchDeliveryPage() ?: return false
+            if (!full) return true
+        }
+        false
+    }
+
     /** One page of delivery receipts; null on a network error, otherwise whether the page was full. */
     private suspend fun fetchDeliveryPage(): Boolean? {
         val me = keyManager.getUserId() ?: return null

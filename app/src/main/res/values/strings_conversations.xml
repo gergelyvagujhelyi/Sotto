@@ -27,4 +27,7 @@
     <!-- Time of a chat's last message before today (java.time patterns, names in chat_date_locale). -->
     <string name="conversations_date_this_year">dd MMM</string>
     <string name="conversations_date_other_year">dd/MM/yyyy</string>
+    <string name="conversations_keys_title">Someone else may have your keys</string>
+    <string name="conversations_keys_body">The relay held chat keys for your account that this phone didn\'t make. To shut them out, tap Get new keys in Settings.</string>
+    <string name="conversations_keys_dismiss">Dismiss</string>
 </resources>

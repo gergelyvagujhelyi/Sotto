@@ -53,7 +53,7 @@ internal class ScratchDb : AutoCloseable {
             val name = field["columnName"]!!.jsonPrimitive.content
             when {
                 name in given -> given[name]
-                !field["notNull"]!!.jsonPrimitive.boolean -> null
+                !(field["notNull"]?.jsonPrimitive?.boolean == true) -> null
                 else -> when (field["affinity"]!!.jsonPrimitive.content) {
                     "INTEGER" -> 0
                     "REAL" -> 0.0

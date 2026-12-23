@@ -22,6 +22,13 @@ interface ContactDao {
     @Query("UPDATE contacts SET keyFingerprint = :fingerprint, pqcSigningKey = :pqcSigningKey WHERE userId = :userId")
     suspend fun backfillKeys(userId: String, fingerprint: String, pqcSigningKey: ByteArray)
 
+    /** This contact's prekeys made at [created] were seen, while they're pinned to [fingerprint] (ContactKeyVerifier). */
+    @Query(
+        "UPDATE contacts SET publishesPrekeys = 1, prekeysCreated = MAX(prekeysCreated, :created) " +
+            "WHERE userId = :userId AND keyFingerprint = :fingerprint"
+    )
+    suspend fun prekeysSeen(userId: String, fingerprint: String, created: Long)
+
     /** The user now knows them as a contact (added them, or accepted their request). */
     @Query("UPDATE contacts SET groupOnly = 0 WHERE userId = :userId")
     suspend fun clearGroupOnly(userId: String)

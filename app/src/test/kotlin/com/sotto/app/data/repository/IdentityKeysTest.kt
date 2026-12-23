@@ -13,6 +13,7 @@ import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import org.junit.After
 import org.junit.Before
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -25,17 +26,25 @@ class IdentityKeysTest {
     private val keyManager = mockk<KeyManager>(relaxed = true)
     private val apiService = mockk<ApiService>(relaxed = true)
     private val contactDao = mockk<com.sotto.app.data.local.dao.ContactDao>(relaxed = true)
+    private val cryptoEngine = mockk<com.sotto.app.domain.repository.CryptoEngine>(relaxed = true)
+    private val pqcProvider = mockk<com.sotto.app.crypto.PqcProvider>(relaxed = true)
+    private val resets = mockk<com.sotto.app.crypto.SessionResetSender>(relaxed = true)
+    private val keyVerifier = mockk<com.sotto.app.crypto.ContactKeyVerifier>(relaxed = true)
+    private val prekeyManager = mockk<com.sotto.app.crypto.PrekeyManager>(relaxed = true)
+    private val push = mockk<com.sotto.app.domain.repository.PushTokenRepository>(relaxed = true)
     private val repo = IdentityRepositoryImpl(
-        cryptoEngine = mockk(relaxed = true),
-        pqcProvider = mockk(relaxed = true),
+        cryptoEngine = cryptoEngine,
+        pqcProvider = pqcProvider,
         keyManager = keyManager,
         apiService = apiService,
         contactDao = contactDao,
         conversationDao = mockk(relaxed = true),
         messageDao = mockk(relaxed = true),
-        sessionResetSender = mockk(relaxed = true),
-        keyVerifier = mockk(relaxed = true),
+        sessionResetSender = resets,
+        keyVerifier = keyVerifier,
         contactNames = mockk(relaxed = true),
+        prekeyManager = prekeyManager,
+        pushTokenRepository = push,
     )
 
     @Before
@@ -149,5 +158,116 @@ class IdentityKeysTest {
 
         coVerify { apiService.fetchKeyBundle("me", true) }
         io.mockk.verify { keyManager.markRotationConfirmedByServer() }
+    }
+
+    private lateinit var newPair: KeyPair
+
+    /** A key change up to the point where the new prekeys are made. */
+    private fun stubRotation(): () -> Boolean {
+        com.sotto.app.crypto.installBouncyCastle()
+        val signing = com.sotto.app.crypto.AndroidClassicalKeyAgreement().generateSigningKeyPair()
+        var staged = false
+        stubIdentity(KeyPair(ByteArray(32) { 1 }, ByteArray(48) { 2 }, ByteArray(32) { 3 }, ByteArray(32) { 4 }))
+        every { keyManager.getUserId() } returns "me"
+        every { keyManager.getMlDsaPrivateKey() } answers { ByteArray(8) }
+        every { keyManager.sign(any()) } returns ByteArray(64)
+        every { keyManager.hasStagedKeys() } answers { staged }
+        every { keyManager.stageIdentityKeyPair(any()) } answers { staged = true }
+        every { keyManager.clearStagedKeys() } answers { staged = false }
+        every { keyManager.promoteStagedKeys() } answers { staged = false }
+        newPair = KeyPair(signing.first, signing.second, ByteArray(32) { 8 }, ByteArray(32) { 9 })
+        coEvery { cryptoEngine.generateIdentity() } returns newPair
+        val pqc = com.sotto.app.crypto.BouncyCastlePqcProvider()
+        every { pqcProvider.generateKemKeyPair() } returns pqc.generateKemKeyPair()
+        every { pqcProvider.generateSigningKeyPair() } returns pqc.generateSigningKeyPair()
+        every { pqcProvider.sign(any(), any()) } returns ByteArray(8)
+        coEvery { contactDao.getAllWithKeys() } returns listOf(mockk(relaxed = true) { every { userId } returns "peer" })
+        return { staged }
+    }
+
+    @Test
+    fun `contacts hear of new keys while the renewal still hangs`() = runTest {
+        stubRotation()
+        val hang = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { prekeyManager.refresh() } coAnswers { hang.await() }
+        var told = false
+        coEvery { resets.send("peer", any(), any()) } coAnswers { told = true }
+        coEvery { push.installationId() } returns "this-phone"
+        val change = launch { repo.rotateIdentityKeys() }
+        testScheduler.runCurrent()
+        coVerify { apiService.rotateKeys(match { it.fid == "this-phone" && it.prekeys != null }) }
+        assertTrue(told)
+        assertTrue("the renewal is still waited for", change.isActive)
+        assertTrue(newPair.privateKeysWiped())
+        hang.complete(Unit)
+        change.join()
+    }
+
+    @Test
+    fun `a key change goes on when the screen is left while it waits`() = runTest {
+        val staged = stubRotation()
+        val wait = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { prekeyManager.makeForNewKeys(any(), any(), any(), any()) } coAnswers { wait.await(); mockk(relaxed = true) }
+        val change = launch { repo.rotateIdentityKeys() }
+        testScheduler.runCurrent()
+        assertTrue(staged())
+        change.cancel()
+        wait.complete(Unit)
+        change.join()
+        coVerify(exactly = 1) { apiService.rotateKeys(any()) }
+        assertEquals(false, staged())
+    }
+
+    @Test
+    fun `a key change that fails before it's sent leaves nothing staged`() = runTest {
+        val staged = stubRotation()
+        coEvery { prekeyManager.makeForNewKeys(any(), any(), any(), any()) } throws java.io.IOException("full")
+        try {
+            repo.rotateIdentityKeys()
+            fail("Should have thrown")
+        } catch (_: java.io.IOException) {
+        }
+        assertEquals(false, staged())
+        coVerify(exactly = 0) { apiService.rotateKeys(any()) }
+    }
+
+    @Test
+    fun `a name that arrives while someone is being added stays`() = runTest {
+        val enc = Base64.getEncoder()
+        val keys = com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(1184) { 5 }, ByteArray(1952) { 6 })
+        every { keyManager.getUserId() } returns "me"
+        coEvery { apiService.resolveShareCode(keys.shareCode) } returns ResolveShareCodeResponse(
+            userId = "peer", publicSigningKey = enc.encodeToString(keys.publicSigningKey),
+            publicIdentityKey = enc.encodeToString(keys.publicIdentityKey), pqcEncapsulationKey = enc.encodeToString(keys.pqcEncapsulationKey),
+            pqcSigningKey = enc.encodeToString(keys.pqcSigningKey),
+        )
+        var row: com.sotto.app.data.local.entity.ContactEntity? = null
+        coEvery { contactDao.getByUserId("peer") } answers { row }
+        coEvery { contactDao.upsert(any()) } answers { row = firstArg() }
+        coEvery { cryptoEngine.ensureSession(any()) } returns com.sotto.app.domain.repository.SessionInfo(true)
+        coEvery { keyVerifier.fetchPrekeys(any()) } answers {
+            // Their first message comes in while we wait for the relay.
+            row = keys.toNewContact(verified = false).copy(displayName = "Freja", profileName = "Freja")
+            true
+        }
+        repo.addContact(keys.shareCode)
+        assertEquals("Freja", row!!.displayName)
+        assertEquals("Freja", row!!.profileName)
+        assertTrue(row!!.verified)
+        assertTrue(row!!.pqcEstablished)
+    }
+
+    @Test
+    fun `the push ID is registered once more after a key change, also when its answer was lost`() = runTest {
+        stubRotation()
+        coEvery { push.installationId() } returns "this-phone"
+        repo.rotateIdentityKeys()
+        coVerify(exactly = 1) { push.registerAgain() }
+
+        // Settled at the next start: the relay had taken it.
+        every { keyManager.hasStagedKeys() } returns true
+        every { keyManager.isRotationConfirmedByServer() } returns true
+        repo.resolvePendingRotation()
+        coVerify(exactly = 2) { push.registerAgain() }
     }
 }

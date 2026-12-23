@@ -23,7 +23,22 @@ class VerifiedKeys(
     val fingerprintHex: String = KeyFingerprint.toHex(fingerprint)
     val shareCode: String = KeyFingerprint.shareCode(fingerprint)
 
-    fun toPeerKeys() = PeerKeys(userId, publicIdentityKey, pqcEncapsulationKey)
+    /** This peer's prekeys, once checked against these keys ([ContactKeyVerifier]). */
+    var prekeys: PublicPrekeys? = null
+        internal set
+
+    /**
+     * Why no new session may start from what the relay handed out, if so. The keys themselves are
+     * fine (for calls, for checking signatures), and the next lookup may be too.
+     */
+    var prekeysRefused: String? = null
+        internal set
+
+    /** For starting or continuing a session. Throws if the relay withheld or changed the peer's prekeys. */
+    fun toPeerKeys(): PeerKeys {
+        prekeysRefused?.let { throw IllegalStateException("No session with ${userId.take(8)} for now: $it") }
+        return PeerKeys(userId, publicIdentityKey, pqcEncapsulationKey, prekeys)
+    }
 
     fun toNewContact(verified: Boolean) = ContactEntity(
         userId = userId,
@@ -33,6 +48,8 @@ class VerifiedKeys(
         pqcSigningKey = pqcSigningKey,
         verified = verified,
         keyFingerprint = fingerprintHex,
+        publishesPrekeys = prekeys != null,
+        prekeysCreated = prekeys?.createdMs ?: 0,
     )
 
     companion object {
@@ -134,7 +151,10 @@ class ContactKeyVerifier @Inject constructor(
             bundle.pqcEncapsulationKey, bundle.pqcSigningKey,
         ) ?: return KeyCheck.Mismatch("Malformed key bundle")
 
-        val contact = contactDao.getByUserId(userId) ?: return KeyCheck.Unknown(keys)
+        val contact = contactDao.getByUserId(userId) ?: run {
+            checkPrekeys(bundle, keys, publishes = false, newest = 0)
+            return KeyCheck.Unknown(keys)
+        }
 
         if (matchesStored(contact, keys)) {
             val updated = if (contact.keyFingerprint == null || contact.pqcSigningKey.isEmpty()) {
@@ -146,7 +166,8 @@ class ContactKeyVerifier @Inject constructor(
                 contactDao.backfillKeys(contact.userId, keys.fingerprintHex, keys.pqcSigningKey)
                 contact.copy(keyFingerprint = keys.fingerprintHex, pqcSigningKey = keys.pqcSigningKey)
             } else contact
-            return KeyCheck.Known(keys, updated, rotated = false)
+            checkPrekeys(bundle, keys, contact.publishesPrekeys, contact.prekeysCreated)
+            return KeyCheck.Known(keys, rememberPrekeys(updated, keys), rotated = false)
         }
 
         if (isEndorsedRotation(contact, bundle, keys)) {
@@ -155,14 +176,65 @@ class ContactKeyVerifier @Inject constructor(
                 publicSigningKey = keys.publicSigningKey,
                 pqcSigningKey = keys.pqcSigningKey,
                 keyFingerprint = keys.fingerprintHex,
+                // The dates belong to the old keys: whoever stole those may have dated a set ahead.
+                prekeysCreated = 0,
             )
             contactDao.upsert(updated)
             // Sessions were bound to the old identity key; never reuse them.
             cryptoEngine.deleteSession(userId)
-            return KeyCheck.Known(keys, updated, rotated = true)
+            checkPrekeys(bundle, keys, contact.publishesPrekeys, newest = 0)
+            return KeyCheck.Known(keys, rememberPrekeys(updated, keys), rotated = true)
         }
 
         return KeyCheck.Mismatch("Keys changed without an endorsement from the previous keys")
+    }
+
+    /**
+     * Fetches the prekeys that go with [keys], which were confirmed another way (a share code).
+     * False if the relay couldn't be asked or now has other keys for this user: no session can
+     * be started from [keys] then.
+     */
+    suspend fun fetchPrekeys(keys: VerifiedKeys): Boolean {
+        val bundle = try {
+            apiService.fetchKeyBundle(keys.userId)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        } ?: return false
+        val now = VerifiedKeys.parse(
+            bundle.userId, bundle.publicIdentityKey, bundle.publicSigningKey, bundle.pqcEncapsulationKey, bundle.pqcSigningKey,
+        )
+        if (now == null || now.userId != keys.userId || now.fingerprintHex != keys.fingerprintHex) return false
+        checkPrekeysOf(keys, bundle)
+        return keys.prekeysRefused == null
+    }
+
+    /** Checks the prekeys in [bundle], the one [keys] are from, against what we know of this contact. */
+    suspend fun checkPrekeysOf(keys: VerifiedKeys, bundle: KeyBundleDto) {
+        val contact = contactDao.getByUserId(keys.userId)
+        val sameKeys = contact?.keyFingerprint == keys.fingerprintHex
+        checkPrekeys(bundle, keys, contact?.publishesPrekeys == true, if (sameKeys) contact.prekeysCreated else 0)
+    }
+
+    /** Puts the bundle's prekeys in [keys], or why they can't be used (docs/prekeys.md, "What the relay could try"). */
+    private fun checkPrekeys(bundle: KeyBundleDto, keys: VerifiedKeys, publishes: Boolean, newest: Long) {
+        val dto = bundle.prekeys
+        val prekeys = dto?.let { PublicPrekeys.verify(it, keys, classicalKeyAgreement, pqcProvider) }
+        keys.prekeysRefused = when {
+            dto == null -> if (publishes) "the relay sent none of their prekeys" else null
+            prekeys == null -> "their prekeys aren't signed by their keys"
+            prekeys.createdMs < newest -> "the relay sent old prekeys"
+            else -> null
+        }
+        keys.prekeysRefused?.let { com.sotto.app.util.Diag.i("ContactKeyVerifier", "Prekeys refused: $it") }
+        keys.prekeys = prekeys.takeIf { keys.prekeysRefused == null }
+    }
+
+    private suspend fun rememberPrekeys(contact: ContactEntity, keys: VerifiedKeys): ContactEntity {
+        val created = keys.prekeys?.createdMs ?: return contact
+        if (contact.publishesPrekeys && contact.prekeysCreated >= created) return contact
+        contactDao.prekeysSeen(contact.userId, keys.fingerprintHex, created)
+        return contact.copy(publishesPrekeys = true, prekeysCreated = maxOf(contact.prekeysCreated, created))
     }
 
     private fun matchesStored(contact: ContactEntity, keys: VerifiedKeys): Boolean {

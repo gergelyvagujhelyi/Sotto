@@ -1,6 +1,7 @@
 # Rotating prekeys for first messages: design
 
-Status, 2026-12-23: the relay part is built (step 1 below); no app uses it yet. First of three steps; the
+Status, 2026-12-23: the relay part is live (step 1 below), except for `fid` in a key change, which
+comes with the app part (steps 2 and 3, built, not released). First of three steps; the
 [post-quantum ratchet](post-quantum-ratchet.md) and [fresh call keys](fresh-call-keys.md) follow.
 
 ## Summary
@@ -11,7 +12,7 @@ Status, 2026-12-23: the relay part is built (step 1 below); no app uses it yet. 
   open them, once that prekey is deleted.
 - It follows Signal's PQXDH, without one-time prekeys (see "Left out").
 - It needs a relay change: one table, one endpoint, one optional field in the key bundle.
-- Chats already running don't change. This matters for new and reset chats, and for the one-time
+- Chats that have been answered don't change; one still unanswered may start again from a prekey. This matters for new and reset chats, and for the one-time
   session change the ratchet needs.
 
 ## Today
@@ -33,20 +34,34 @@ bytes as sent, encoding included. `server/tests/fixtures/prekey_payload.json` ha
 
 The fingerprint ties the set to the account's keys, the ones people verify in person.
 
-**Replacing**, at app start and in the periodic sync, when the current set is 7 days old:
+**Replacing**, at app start and in the periodic sync, when the current set is 7 days old (or at once if its
+private keys can't be read):
 
 1. Make the new set and store its private keys.
 2. Upload it. If the reply is lost, upload the same set again.
-3. Once the relay confirms, note the time on the old set. Delete its private keys 40 days after that.
+3. Once the relay confirms, note the time on the old set. Delete its private keys 40 days after that,
+   but only right after the relay has accepted an upload (the current set goes again if no new one is
+   due): it refuses a phone whose clock is wrong, and a wrong date must not delete keys too early.
+
+**Looking at our own bundle**, at each app start and once a day: the app compares the set the relay hands
+out with its own. Only one signed by the account's keys counts.
+
+- **One it made and the current one:** nothing to do.
+- **None, or an earlier one:** the relay lost the current set; it goes again.
+- **A later one it didn't make:** someone else may have the account's keys. A card above the chat list
+  says so and leads to Settings, where they can get new ones. The app's own next set goes out at once,
+  dated after the other one.
 
 If the relay refuses the set, sending it again doesn't help:
 
 - **400, dated in the future:** the phone's clock was more than a day ahead when it made the set. Nobody
   has seen that set, so the app drops it and makes one with the right time, later than the last set the
-  relay accepted. The same goes for a set in a key change.
-- **409, not newer:** the app fetches its own bundle. If the stored set is one it made, it dates the next
-  one after it. If not, someone else may have the account's keys: the app warns the owner and offers to
-  change them.
+  relay accepted. A key change always makes its own set.
+- **409, not newer:** the relay holds a later set. If the app was sending an earlier set of its own again, it
+  makes a new one at once, dated after the relay's. If that is refused too, the next run looks again.
+
+A set the relay had taken is kept when it's refused later: others may have used it. So is one that got no
+answer the first time and a 409 later. Its 40 days start then.
 
 The 40 days count from the replacement, not from when the set was made. A phone that is switched off
 for three months doesn't replace its set, so it still has the private keys for messages waiting for it.
@@ -76,7 +91,7 @@ A: DoubleRatchet.initAlice(SK, SPK_B)      B: DoubleRatchet.initBob(SK, SPK_B pa
 `SPK_B` is also B's first ratchet key, in place of the identity key. `EK_A`'s private key is wiped as
 soon as `SK` exists.
 
-`SessionInit` gets two optional fields, `prekeyId` and `ephemeralKey`; `kemCiphertext` then belongs to
+`SessionInit` gets three optional fields: `prekeyId` and `ephemeralKey`, or `noPrekeys` if none were offered; `kemCiphertext` then belongs to
 `PQSPK_B`. The init is still sent with every message until B replies. The header
 then takes about 2,200 characters as sent (its JSON goes in base64 once more); the relay allows 4,096.
 
@@ -87,11 +102,15 @@ opens all stay as they are.
 
 A's session can wait a long time for B's first reply, with every message still pointing at the prekey it
 began with. If B never got the early ones, a later one could name a prekey B has deleted. So: **before
-sending in an unanswered session older than 7 days, A looks up B's prekeys again.** If they changed, A
-starts a new session. If the lookup fails, A sends nothing yet and tries again, as for a new session.
+sending in an unanswered session, A looks up B's prekeys again if the last look was over 7 days ago.** If
+they changed, A starts a new session. If the lookup fails, A sends nothing yet and tries again, as for a new session.
 
 That gives the 40 days: at most 7 days on a replaced prekey, plus 30 days waiting on the relay, plus a
-margin of 3.
+margin of 3. A group message's copies are sealed once and may wait in the outbox. One sealed for prekeys
+is therefore sealed again when it is sent more than 2 days later, once the app has asked the relay which
+messages arrived: one that did isn't sent again. The relay keeps those receipts for 30 days and at most
+1,000 per account, so without one a copy that arrived can go out twice. The recipient ignores a message it
+still has; a reaction, or a message deleted there meanwhile, would show again.
 
 ## What the relay could try
 
@@ -100,9 +119,10 @@ margin of 3.
 | Swaps the prekeys | Refused: the signatures don't match |
 | Hands out an old set | A remembers the newest `created` it has seen per contact and refuses older ones. For a new contact the message may not open, which is only disruption |
 | Hides the prekeys of a contact A has seen them from | A refuses to start without them |
-| Hides the prekeys of a **new** contact | A starts the way it does today. A's init says "no prekeys were offered" (signed), and B, knowing it published some, notes it in Diagnostics |
+| Hides the prekeys of a **new** contact | A starts the way it does today. A's init says "no prekeys were offered" (signed), and B, knowing it published some, notes it in Diagnostics (as a possibility: the chat may have begun before B had any) |
+| Refuses a set, keeps it and hands it out later | The owner may see the warning about someone else's keys although nobody has them. A false alarm. First messages sent to that set can't be opened, as if the relay had dropped them |
 
-The last row only closes when prekeys become required. Even then it is never weaker than today.
+The row about a new contact only closes when prekeys become required. Even then it is never weaker than today.
 
 The newest `created` a contact remembers belongs to one fingerprint: when the keys change, it starts over.
 That this contact publishes prekeys is remembered apart from it and survives a key change, or the relay
@@ -135,6 +155,7 @@ sessions without them, in both directions. Sessions already running stay.
 - `GET /v1/identity/{id}/keys` returns an optional `prekeys` object.
 - `PUT /v1/identity/me/keys` accepts the new set even if it isn't newer than the stored one: a thief's
   set dated ahead mustn't stop the owner from changing keys. The one-day limit still applies. A rotation by an old app deletes the old row.
+  With a set, the request's `fid` (or none) replaces the account's push target.
 - The relay learns one new thing: when a phone last replaced its prekeys. It already knows when the
   account was last active. **Other people learn it too**: whoever can look up the account's keys sees
   `created`, so about once a week a moment the phone was on, and that it has been off if the set is much
@@ -143,13 +164,14 @@ sessions without them, in both directions. Sessions already running stay.
 
 ## App
 
-- `PrekeyStore`: private keys in the existing `SecretStore`, one file per key, wiped after use.
+- `KeyManager`: keeps the private keys in a `SecretStore`, two files per set, wiped after use.
 - `PrekeyManager`: replace, upload, delete; one run at a time, and never during a key rotation.
 - `ContactKeyVerifier`: checks the prekeys and puts them in `VerifiedKeys` / `PeerKeys`.
-- `RatchetSessionManager`: session v3 beside v2; the session record keeps the prekey id and when the
-  session was made (record format 2).
+- `RatchetSessionManager`: session v3 beside v2; the session record keeps the prekey id and when
+  the peer's prekeys were last looked up (record format 2).
 - `ContactEntity`: newest `created` seen, and whether this contact has ever published prekeys, which
   makes them required (database migration).
+- A key change also carries the phone's push registration, so the relay replaces both at once.
 - SECURITY.md, in the same PR, and the comments in `CallManager.kt` that promise too much (docs/fresh-call-keys.md, step 0).
 
 ## What it doesn't do

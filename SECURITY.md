@@ -14,8 +14,27 @@ SK = HKDF-SHA256(
 Alice: DoubleRatchet.initAlice(SK, IK_Bob)   — fresh ephemeral ratchet key
 Bob:   DoubleRatchet.initBob(SK, IK_Bob)     — identity key acts as initial ratchet key
 ```
+That is how a session with a contact whose app publishes no prekeys starts. Otherwise it starts from
+their prekeys (docs/prekeys.md), an X25519 key `SPK` and an ML-KEM-768 key `PQSPK` that their phone
+replaces every week, signed by both their long-term signing keys, and a one-time key `EK` of Alice's:
+```
+SK = HKDF-SHA256(
+    IKM  = X25519(IK_Alice, SPK_Bob) || X25519(EK_Alice, IK_Bob) || X25519(EK_Alice, SPK_Bob)
+           || ML-KEM-768 shared secret (Alice encapsulates to PQSPK_Bob),
+    salt = "Sotto-v3-session",
+    info = "prekey-establishment" || LP(IK_Alice) || LP(IK_Bob) || LP(EK_Alice) || LP(SPK_Bob) || LP(PQSPK_Bob) || LP(prekey id),
+    length = 32
+)
+Alice: DoubleRatchet.initAlice(SK, SPK_Bob)     Bob: DoubleRatchet.initBob(SK, SPK_Bob pair)
+```
+The private half of a replaced set is deleted about 40 days later. From then on, Bob's long-term keys alone no
+longer open first messages that someone recorded. Prekeys that are changed, older than ones already seen,
+or missing for a contact known to publish them stop a new session. For a *new* contact the relay can still
+hide them; the session then starts from the long-term keys, as above.
+
 Every message Alice sends carries a `SessionInit` (random 128-bit session tag + ML-KEM
-ciphertext) inside the authenticated ratchet header until Bob replies, so a lost first
+ciphertext; from prekeys also the prekey id and `EK_Alice`, otherwise a mark that none were
+offered) inside the authenticated ratchet header until Bob replies, so a lost first
 message does not break the session. From Bob's first reply on, every turn performs a DH
 ratchet step with fresh ephemeral X25519 keys. If both sides initiate simultaneously, the
 session created by the peer with the lower identity key wins and both converge on it;
@@ -76,7 +95,7 @@ messages from the losing session are still decrypted.
 - User ID (random, no PII)
 - Public key bundle
 - Push target: the Firebase installation ID (an FCM token from apps before 0.5.5), which can be correlated with the device's Google account (see limitations)
-- Prekeys (docs/prekeys.md), once an app publishes them; no released app does yet: temporary public keys signed by the account's own, and so when its phone last replaced them. Anyone who can look up the account's keys sees that time too (members only with `KEY_LOOKUP_AUTH`)
+- Prekeys (docs/prekeys.md): temporary public keys signed by the account's own, and so when its phone last replaced them. Anyone who can look up the account's keys sees that time too (members only with `KEY_LOOKUP_AUTH`)
 - Encrypted message envelopes in transit (deleted after delivery ACK, or purged after 30 days if undelivered)
 - Timing of message submission and retrieval
 - Who invited whom (since 0.5.17): each invite records the member who created it and the account that used it, until 30 days after its use
@@ -162,7 +181,7 @@ Call signaling messages (offer, answer, ICE candidates) are signed with Ed25519.
 When a signed message or call signal arrives from an unknown sender, the client fetches the sender's key bundle from the server before verification (trust on first use; see Key Authenticity). If the sender cannot be resolved, the signal is silently dropped. For call signals, the fetched contact is kept in memory during verification and only persisted to the database after the signature is confirmed valid (v0.3.8).
 
 ### PQC Negotiation & Downgrade Protection (v0.3.4+)
-- **Initiator encapsulates**: Whoever starts a session encapsulates to the peer's (fingerprint-verified) ML-KEM key; the responder decapsulates the ciphertext carried in `SessionInit`.
+- **Initiator encapsulates**: Whoever starts a session encapsulates to the ML-KEM key in the peer's signed prekeys, or to their (fingerprint-verified) long-term one if they publish none; the responder decapsulates the ciphertext carried in `SessionInit`.
 - **Responder-side enforcement**: A client that publishes an ML-KEM key rejects any new session from a peer that lacks an ML-KEM ciphertext.
 - **PQC downgrade rejection**: If a contact was previously established as a hybrid PQ session, any subsequent classical-only session establishment is rejected. This prevents a MITM from silently stripping PQC protection.
 
@@ -340,7 +359,7 @@ The name itself is public, because Certificate Transparency logs list every cert
 - **Invitations** only from accepted, unblocked contacts who are the roster's admin; nothing from the group arrives before the user accepts, and declined groups drop everything later.
 - **Vouched members** (ADR-33): a member who isn't the user's contact is pinned only when the relay's keys for them match the fingerprint the admin vouched for, as a contact row marked group-only that's never shown or offered a chat. The screen says how they're verified, by the user or by the admin. Members whose keys don't match get and give nothing in the group.
 - **Removal can't reach an offline phone.** It learns once it's back; until then it keeps its old roster and keeps sending (the admin's group info shows which members the latest change reached). A removed member keeps what they had received.
-- **Copies aren't sent twice or re-encrypted.** Each copy is kept sealed (in the SQLCipher database) from before it leaves until the relay has it, under its own client id; a retry, also after the app was killed, sends exactly those bytes. Receipts mark only the copy they name.
+- **A retry sends the same bytes.** Each copy is kept sealed (in the SQLCipher database) from before it leaves until the relay has it, under its own client id; a retry, also after the app was killed, sends exactly those bytes. The one exception is a copy sealed for a member's prekeys more than 2 days ago: those keys don't last, so it is sealed again, under its id, unless the relay has a delivery receipt for it. Until such a copy is sent, its content is kept beside it in the same encrypted database (docs/prekeys.md says when one could still arrive twice). Receipts mark only the copy they name.
 - **Blocking**: a blocked member's group messages are dropped like their 1:1 ones, and they get no copies. The admin can't add someone blocked.
 - **No group calls.**
 - **A group file's reservation can test account ids** (#52). `POST /v1/attachments` with `recipient_ids` answers 404 if any of up to 31 named accounts doesn't exist, so a member can learn whether 31 ids exist in one request, where a send tells it for one. Accepted as it is: only members of the relay can ask, ids are random (guessing blindly finds nothing; it only helps someone checking ids they already have), the 404 doesn't say which id is missing, and reservations are limited to 20 a minute per account, failed ones included.
@@ -384,7 +403,7 @@ The name itself is public, because Certificate Transparency logs list every cert
 - [x] Call frame encryption — AES-GCM via WebRTC FrameCryptor, HKDF-derived keys with per-call salt
 - [x] Key material zeroization — signing keys, shared secrets, chain material wiped after use
 - [x] Mandatory message signatures — unsigned messages rejected unconditionally
-- [x] Group chats — pairwise copies, admin-signed rosters with growing epochs and signed handovers, membership checked on every packet, an outbox that never re-encrypts a sent copy
+- [x] Group chats — pairwise copies, admin-signed rosters with growing epochs and signed handovers, membership checked on every packet, an outbox that sends the same bytes again, except a copy sealed for prekeys more than 2 days ago
 - [x] Nginx security headers — HSTS, CSP, X-Frame-Options, nosniff, Referrer-Policy
 - [x] Server TOCTOU protection — row-level locking on message queue depth check
 - [x] Ratchet header validation — bounds checking on untrusted messageNumber/previousChainLength

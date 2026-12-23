@@ -32,4 +32,22 @@ data class SessionInit(
     val sessionTag: String,
     /** ML-KEM-768 ciphertext encapsulated to the responder (base64), if hybrid PQ. */
     val kemCiphertext: String? = null,
+    /**
+     * The responder's prekeys the session starts from (docs/prekeys.md); [kemCiphertext] then
+     * belongs to them, not to its long-term key. Null: started from the long-term keys only.
+     */
+    val prekeyId: String? = null,
+    /** The initiator's one-time X25519 key (X.509 encoded, base64), with [prekeyId]. */
+    val ephemeralKey: String? = null,
+    /**
+     * True if the initiator knows of prekeys but the relay offered none. A responder that has
+     * published some then knows the relay hid them.
+     */
+    val noPrekeys: Boolean? = null,
 )
+
+private val headerJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+/** Whether a message with this header (an envelope's nonce) starts its session from prekeys. */
+internal fun usesPrekeys(header: ByteArray): Boolean =
+    headerJson.decodeFromString<RatchetHeader>(String(header, Charsets.UTF_8)).init?.prekeyId != null

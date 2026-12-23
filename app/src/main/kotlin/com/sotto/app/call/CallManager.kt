@@ -3031,9 +3031,9 @@ class CallManager @Inject constructor(
     }
 
     /**
-     * Derive a per-call ephemeral key from the session key and callId.
-     * This provides call-level forward secrecy: compromise of one call's
-     * key does not expose signals from other calls.
+     * Derive this call's own key from the session key and callId, so one call's
+     * key doesn't open another call's signals. No forward secrecy: the session key
+     * comes from long-term keys, and the relay sees the callId (docs/fresh-call-keys.md).
      */
     private fun deriveCallKey(sessionKey: ByteArray, callId: String): ByteArray {
         return shake256Kdf(
@@ -3066,7 +3066,7 @@ class CallManager @Inject constructor(
     }
 
     /**
-     * Encrypt call signals using AES-256-GCM with a per-call ephemeral key
+     * Encrypt call signals using AES-256-GCM with the call's own key,
      * derived from the session key and callId. This bypasses the Double Ratchet
      * to avoid advancing the message chain — call signals are ephemeral and
      * may be lost/reordered.

@@ -10,7 +10,9 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from httpx import AsyncClient
+from sqlalchemy import select
 
+from app.models.db import Identity
 from app.routers.identity import compute_fingerprint
 from app.services.prekeys import prekey_payload
 from tests.auth_helpers import (
@@ -22,6 +24,7 @@ from tests.auth_helpers import (
     pqc_keys_for,
     pqc_rotation_fields,
 )
+from tests.conftest import test_session
 from tests.rotation_helpers import endorse
 
 X25519_SPKI = bytes.fromhex("302a300506032b656e032100")
@@ -101,7 +104,7 @@ async def published(client: AsyncClient, account: Account):
     return resp.json()["prekeys"]
 
 
-async def rotate(client: AsyncClient, old: Account, new: Account, prekeys: dict | None = None):
+async def rotate(client: AsyncClient, old: Account, new: Account, prekeys: dict | None = None, fid: str | None = None):
     body = {
         "public_signing_key": new.signing_b64,
         "public_identity_key": new.identity_b64,
@@ -110,6 +113,8 @@ async def rotate(client: AsyncClient, old: Account, new: Account, prekeys: dict 
     }
     if prekeys is not None:
         body["prekeys"] = prekeys
+    if fid is not None:
+        body["fid"] = fid
     return await client.put("/v1/identity/me/keys", headers=old.auth(), json=endorse(
         body,
         user_id=old.user_id,
@@ -441,3 +446,22 @@ def test_the_migration_makes_the_models_table(tmp_path, monkeypatch):
 
     command.downgrade(cfg, "014")
     assert "prekeys" not in sa.inspect(sa.create_engine(f"sqlite:///{db}")).get_table_names()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prekeys, fid, expected", [
+    (True, "n" * 22, "n" * 22), (True, None, None), (False, None, "c" * 22),
+])
+async def test_a_rotation_with_prekeys_says_where_pushes_go(client: AsyncClient, prekeys, fid, expected):
+    """An app from before prekeys doesn't say, so its registration stays."""
+    old = await sign_up(client)
+    registered = await client.post("/v1/push/register", json={"fid": "c" * 22}, headers=old.auth())
+    assert registered.status_code == 200, registered.text
+    new = Account(user_id=old.user_id)
+
+    response = await rotate(client, old, new, new.prekeys() if prekeys else None, fid=fid)
+    assert response.status_code == 200, response.text
+
+    async with test_session() as db:
+        stored = (await db.execute(select(Identity.fcm_fid).where(Identity.user_id == old.user_id))).scalar_one()
+    assert stored == expected

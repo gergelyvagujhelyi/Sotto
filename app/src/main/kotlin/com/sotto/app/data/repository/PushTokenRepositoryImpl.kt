@@ -32,7 +32,11 @@ class PushTokenRepositoryImpl @Inject constructor(
     private val relayConfig: com.sotto.app.connection.RelayConfig,
 ) : PushTokenRepository {
 
+    /** What the relay confirmed. */
     private val installationIdKey = stringPreferencesKey("fcm_fid")
+
+    /** The newest one Firebase gave us, whether or not the relay's answer to it arrived. */
+    private val latestIdKey = stringPreferencesKey("fcm_fid_latest")
 
     override suspend fun syncPushRegistration() {
         // Without an identity the server can't authenticate the registration;
@@ -71,13 +75,35 @@ class PushTokenRepositoryImpl @Inject constructor(
         val userId = keyManager.getUserId() ?: return
         registerLock.withLock {
             if (registered.isRegistered(userId, installationId)) return
-            try {
-                apiService.registerPushToken(PushTokenRequest(fid = installationId))
-                context.pushDataStore.edit { it[installationIdKey] = installationId }
-                registered.remember(userId, installationId)
-            } catch (e: Exception) {
-                Log.w(TAG, "Push registration failed, will retry on next app start: ${e.message}")
-            }
+            send(userId, installationId)
+        }
+    }
+
+    /** Under [registerLock]. */
+    private suspend fun send(userId: String, installationId: String) {
+        try {
+            context.pushDataStore.edit { it[latestIdKey] = installationId }
+            apiService.registerPushToken(PushTokenRequest(fid = installationId))
+            context.pushDataStore.edit { it[installationIdKey] = installationId }
+            registered.remember(userId, installationId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Push registration failed, will retry on next app start: ${e.message}")
+        }
+    }
+
+    override suspend fun installationId(): String? {
+        if (!relayConfig.canPush) return null
+        val stored = context.pushDataStore.data.first()
+        return stored[latestIdKey] ?: stored[installationIdKey]
+    }
+
+    override suspend fun registerAgain() {
+        val userId = keyManager.getUserId() ?: return
+        registerLock.withLock {
+            registered.forget()
+            installationId()?.let { send(userId, it) }
         }
     }
 

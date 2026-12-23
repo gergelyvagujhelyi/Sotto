@@ -211,6 +211,15 @@ class SecretStoreTest {
     }
 
     @Test
+    fun `deleting takes along what a write that was cut off left`() {
+        store().write("a_mlkem", identity)
+        File(dir, "a_mlkem.tmp").writeBytes(ByteArray(5))
+        File(dir, "b_mlkem.tmp").writeBytes(ByteArray(5))
+        store().delete("a_mlkem", "b_mlkem")
+        assertEquals(emptyList<String>(), dir.list()!!.toList())
+    }
+
+    @Test
     fun `a name that isn't a plain file name is refused`() {
         for (bad in listOf("../priv_sign", "a/b", "", "x.tmp")) {
             try {

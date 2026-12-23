@@ -76,8 +76,8 @@ import javax.inject.Singleton
  * Sending: a group message is stored once (under [GroupIds.rowId], the same on every member's
  * phone), then a copy of its packet goes to each active member, each copy sealed on that
  * member's own pairwise session ([GroupTransport]) and kept sealed in `group_outbox` until the
- * relay has it. A retry sends the same sealed bytes under the same client id; only copies that
- * failed go again.
+ * relay has it. A retry sends the same sealed bytes under the same client id (one sealed for
+ * prekeys days ago is sealed again, see deliverClaimed); only copies that failed go again.
  *
  * Receiving: [receive] gets every group packet after its envelope's signature checked out and
  * it decrypted, before anything one-to-one happens with it. Content is taken only from active
@@ -542,7 +542,17 @@ class GroupRepositoryImpl @Inject constructor(
             return
         }
         try {
-            if (copy.state == COPY_QUEUED) {
+            // Sealed for prekeys that go after a while: sealed again, for the current ones.
+            val outdated = copy.state == COPY_SEALED && copy.packet != null && kotlin.math.abs(env.now() - copy.sealedAt) > SEAL_KEEP_MS
+            if (outdated) {
+                // Unless it got there and only the relay's answer was lost: sealed anew it would be
+                // opened again, and a reaction notified twice. One still waiting at the relay is
+                // no problem, as it keeps one copy per id.
+                if (!receipts.get().fetchDeliveries()) throw java.io.IOException("Couldn't ask what was delivered")
+                copy = groupDao.getCopy(copy.id) ?: return
+                if (copy.state != COPY_SEALED) return
+            }
+            if (copy.state == COPY_QUEUED || outdated) {
                 val member = groupDao.getMember(copy.groupId, copy.recipientId)
                 if (member != null && member.keyState != GroupKeyState.OK.wire) {
                     // Keys not pinned (yet) or not the vouched ones: try once more, else this copy waits.
@@ -555,9 +565,10 @@ class GroupRepositoryImpl @Inject constructor(
                 }
                 val packet = copy.packet ?: throw IllegalStateException("Copy without a packet")
                 val sealed = transport.get().seal(copy.recipientId, packet)
-                // Kept before it leaves: from here a retry must send exactly these bytes.
-                groupDao.setSealed(copy.id, sealed.ciphertext, sealed.nonce, sealed.signature, sealed.pqcSignature, env.now())
+                // Kept before it leaves: from here a retry sends exactly these bytes.
+                groupDao.setSealed(copy.id, sealed.ciphertext, sealed.nonce, sealed.signature, sealed.pqcSignature, keepPacket = sealed.usesPrekeys, env.now())
                 copy = groupDao.getCopy(copy.id) ?: return
+                if (copy.state != COPY_SEALED) return
             }
             val sealed = GroupTransport.Sealed(
                 copy.ciphertext ?: throw IllegalStateException("Sealed copy without bytes"),
@@ -631,7 +642,7 @@ class GroupRepositoryImpl @Inject constructor(
             return@withContext
         }
         for (copy in copies.filter { it.state == COPY_FAILED }) {
-            // Sealed before it failed: the same bytes go again. Never sealed: it's sealed now.
+            // Sealed before it failed: the same bytes go again (see deliverClaimed). Never sealed: it's sealed now.
             groupDao.setState(copy.id, if (copy.ciphertext != null) COPY_SEALED else COPY_QUEUED, env.now())
         }
         messageDao.updateState(messageId, MessageState.SENDING.name)
@@ -1597,7 +1608,7 @@ class GroupRepositoryImpl @Inject constructor(
             for (copy in groupDao.findByRelayIds(recipientId, chunk)) {
                 val rank = COPY_RANK[copy.state] ?: 0
                 if (rank >= (COPY_RANK[state] ?: 0)) continue
-                groupDao.setState(copy.id, state, now)
+                groupDao.setArrived(copy.id, state, now)
                 copy.messageId?.let { touched += it }
             }
         }
@@ -1714,6 +1725,13 @@ class GroupRepositoryImpl @Inject constructor(
         const val MEMBER_GONE = "gone"
         const val COPY_QUEUED = "queued"
         const val COPY_SEALED = "sealed"
+
+        /**
+         * How long a copy sealed for prekeys is sent as it is. A recipient keeps replaced
+         * prekeys 40 days: 7 until the sender looks them up again, 30 on the relay, and this from
+         * the margin of 3.
+         */
+        const val SEAL_KEEP_MS = 2L * 24 * 60 * 60 * 1000
         const val COPY_SENT = "sent"
         const val COPY_DELIVERED = "delivered"
         const val COPY_READ = "read"

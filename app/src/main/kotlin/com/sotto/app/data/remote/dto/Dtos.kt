@@ -86,6 +86,19 @@ data class KeyBundleDto(
     val rotationSignature: String = "",
     /** ML-DSA-65 signature by the PREVIOUS PQC signing key over the rotation payload (base64). */
     val rotationPqcSignature: String = "",
+    /** The account's prekeys, if it has published any (docs/prekeys.md). Unverified. */
+    val prekeys: PrekeysDto? = null,
+)
+
+/** One signed set of prekeys, as published and as handed out (keys and signatures in base64). */
+@Serializable
+data class PrekeysDto(
+    val prekeyId: String,
+    val createdMs: Long,
+    val x25519Key: String,
+    val mlkemKey: String,
+    val signature: String,
+    val pqcSignature: String,
 )
 
 @Serializable
@@ -206,6 +219,10 @@ data class KeyRotationRequest(
     val rotationPrevFingerprint: String = "",
     val rotationSignature: String = "",
     val rotationPqcSignature: String = "",
+    /** The account's prekeys signed by the new keys; without them the relay deletes the old set. */
+    val prekeys: PrekeysDto? = null,
+    /** This phone's Firebase installation ID: with [prekeys], the account's only push target from now on. */
+    val fid: String? = null,
 )
 
 @Serializable
