@@ -92,6 +92,8 @@ margin of 3.
 The last row only closes when prekeys become required. Even then it is never weaker than today.
 
 The newest `created` a contact remembers belongs to one fingerprint: when the keys change, it starts over.
+That this contact publishes prekeys is remembered apart from it and survives a key change, or the relay
+could hide the new set right after one.
 
 If the phone's clock is wrong, `created` is wrong too. A new set always gets a time later than the last.
 
@@ -120,7 +122,10 @@ sessions without them, in both directions. Sessions already running stay.
 - `PUT /v1/identity/me/keys` accepts the new set, whatever its date: a thief's set dated ahead mustn't
   stop the owner from changing keys. A rotation by an old app deletes the old row.
 - The relay learns one new thing: when a phone last replaced its prekeys. It already knows when the
-  account was last active.
+  account was last active. **Other people learn it too**: whoever can look up the account's keys sees
+  `created`, so about once a week a moment the phone was on, and that it has been off if the set is much
+  older than 7 days. With `KEY_LOOKUP_AUTH` that is the relay's members, otherwise anyone who has the
+  user id. Accepted: contacts need the date to refuse old sets.
 
 ## App
 
@@ -129,7 +134,8 @@ sessions without them, in both directions. Sessions already running stay.
 - `ContactKeyVerifier`: checks the prekeys and puts them in `VerifiedKeys` / `PeerKeys`.
 - `RatchetSessionManager`: session v3 beside v2; the session record keeps the prekey id and when the
   session was made (record format 2).
-- `ContactEntity`: newest `created` seen (database migration). Set means prekeys are required.
+- `ContactEntity`: newest `created` seen, and whether this contact has ever published prekeys, which
+  makes them required (database migration).
 - SECURITY.md, in the same PR, including the wrong lines about call keys.
 
 ## What it doesn't do
