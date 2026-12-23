@@ -1,0 +1,173 @@
+# Rotating prekeys for first messages: design
+
+Status, 2026-12-23: the relay part is built (step 1 below); no app uses it yet. First of three steps; the
+[post-quantum ratchet](post-quantum-ratchet.md) and [fresh call keys](fresh-call-keys.md) follow.
+
+## Summary
+
+- Each phone publishes a temporary key pair, replaces it weekly, and deletes the private half about
+  40 days after replacing it. New chats start from it instead of only from the long-term keys.
+- Then someone who recorded a chat's first messages and later steals the phone's long-term keys can't
+  open them, once that prekey is deleted.
+- It follows Signal's PQXDH, without one-time prekeys (see "Left out").
+- It needs a relay change: one table, one endpoint, one optional field in the key bundle.
+- Chats already running don't change. This matters for new and reset chats, and for the one-time
+  session change the ratchet needs.
+
+## Today
+
+`SK = HKDF(X25519(IK_A, IK_B) || ML-KEM to B's long-term key)`, and B's identity key is also the first
+ratchet key. Until B's first reply, B's long-term keys are therefore enough to open every message A sent.
+
+## Keys and publishing
+
+A prekey set is `(id, created, SPK, PQSPK)`: a random 64-bit id, the time, an X25519 key and an
+ML-KEM-768 key. Both long-term signing keys, Ed25519 and ML-DSA-65, sign:
+
+```
+LP("Sotto-prekey-v1") || LP(user id) || LP(fingerprint) || LP(id) || LP(created) || LP(SPK) || LP(PQSPK)
+```
+
+The id is 16 lowercase hex characters, `created` 8 bytes big-endian (epoch ms), and the keys are the
+bytes as sent, encoding included. `server/tests/fixtures/prekey_payload.json` has an example for both sides.
+
+The fingerprint ties the set to the account's keys, the ones people verify in person.
+
+**Replacing**, at app start and in the periodic sync, when the current set is 7 days old:
+
+1. Make the new set and store its private keys.
+2. Upload it. If the reply is lost, upload the same set again.
+3. Once the relay confirms, note the time on the old set. Delete its private keys 40 days after that.
+
+The 40 days count from the replacement, not from when the set was made. A phone that is switched off
+for three months doesn't replace its set, so it still has the private keys for messages waiting for it.
+
+**Changing long-term keys** (`rotateIdentityKeys`): the request carries a new set signed by the new
+keys, and the relay replaces both in one transaction. Otherwise the bundle would hold prekeys that
+don't match its keys.
+
+## Starting a chat
+
+A looks up B's bundle as today (`ContactKeyVerifier`), checks both signatures on the prekeys against the
+keys it trusts for B, and makes a one-time X25519 pair `EK`.
+
+```
+SK = HKDF-SHA256(
+  ikm  = X25519(IK_A, SPK_B) || X25519(EK_A, IK_B) || X25519(EK_A, SPK_B) || ML-KEM secret to PQSPK_B,
+  salt = "Sotto-v3-session",
+  info = "prekey-establishment" || LP(IK_A) || LP(IK_B) || LP(EK_A) || LP(SPK_B) || LP(PQSPK_B) || LP(prekey id),
+  length = 32)
+A: DoubleRatchet.initAlice(SK, SPK_B)      B: DoubleRatchet.initBob(SK, SPK_B pair)
+```
+
+`SPK_B` is also B's first ratchet key, in place of the identity key. `EK_A`'s private key is wiped as
+soon as `SK` exists.
+
+`SessionInit` gets two optional fields, `prekeyId` and `ephemeralKey`; `kemCiphertext` then belongs to
+`PQSPK_B`. The init is still sent with every message until B replies. It takes about 1.6 KB, and the
+relay allows 4 KB for the header.
+
+Session tags, replay checks, both starting at once, and the rule that nothing is kept unless the message
+opens all stay as they are.
+
+### A chat nobody has answered
+
+A's session can wait a long time for B's first reply, with every message still pointing at the prekey it
+began with. If B never got the early ones, a later one could name a prekey B has deleted. So: **before
+sending in an unanswered session older than 7 days, A looks up B's prekeys again.** If they changed, A
+starts a new session. If the lookup fails, A sends nothing yet and tries again, as for a new session.
+
+That gives the 40 days: at most 7 days on a replaced prekey, plus 30 days waiting on the relay, plus a
+margin of 3.
+
+## What the relay could try
+
+| The relay... | Result |
+|---|---|
+| Swaps the prekeys | Refused: the signatures don't match |
+| Hands out an old set | A remembers the newest `created` it has seen per contact and refuses older ones. For a new contact the message may not open, which is only disruption |
+| Hides the prekeys of a contact A has seen them from | A refuses to start without them |
+| Hides the prekeys of a **new** contact | A starts the way it does today. A's init says "no prekeys were offered" (signed), and B, knowing it published some, notes it in Diagnostics |
+
+The last row only closes when prekeys become required. Even then it is never weaker than today.
+
+If the phone's clock is wrong, `created` is wrong too. A new set always gets a time later than the last.
+
+## Older versions
+
+| Starts the chat | Other phone | Result |
+|---|---|---|
+| new | new | prekeys |
+| new | old, publishes none | as today |
+| old | new | as today, accepted until prekeys are required |
+
+The relay has to be updated before the app. An old app ignores the new bundle field. After updating,
+going back to an older app isn't supported: it couldn't open chats started from a prekey.
+
+**Requiring it:** when every account on the relay has published prekeys, a later release refuses new
+sessions without them, in both directions. Sessions already running stay.
+
+## Relay
+
+- Migration 015, table `prekeys`: user id (primary key), prekey id, created, both keys, both signatures.
+  One row per account, replaced on upload, deleted with the account.
+- `PUT /v1/identity/me/prekeys`, signed in: checks key types and sizes, both signatures, and that
+  `created` is later than the stored one (409 if not) and at most a day ahead of the relay's clock. The
+  same set again is fine. 10 uploads an hour per account.
+- `GET /v1/identity/{id}/keys` returns an optional `prekeys` object.
+- `PUT /v1/identity/me/keys` accepts the new set. A rotation by an old app deletes the old row.
+- The relay learns one new thing: when a phone last replaced its prekeys. It already knows when the
+  account was last active.
+
+## App
+
+- `PrekeyStore`: private keys in the existing `SecretStore`, one file per key, wiped after use.
+- `PrekeyManager`: replace, upload, delete; one run at a time, and never during a key rotation.
+- `ContactKeyVerifier`: checks the prekeys and puts them in `VerifiedKeys` / `PeerKeys`.
+- `RatchetSessionManager`: session v3 beside v2; the session record keeps the prekey id and when the
+  session was made (record format 2).
+- `ContactEntity`: newest `created` seen (database migration). Set means prekeys are required.
+- SECURITY.md, in the same PR, including the wrong lines about call keys.
+
+## What it doesn't do
+
+- First messages from about the last 40 days stay readable to someone who takes the phone's keys,
+  because their prekeys are still there.
+- Someone holding the long-term keys can still pose as that person.
+- Someone who can take keys from the phone can usually read the chats stored on it. The gain is for
+  messages that were deleted or had disappeared.
+
+## Left out
+
+- **One-time prekeys**, which would shorten the 40 days to "until the first message arrives". They need
+  a stock on the relay that can run out or be drained. They can be added later as another optional field.
+- **Regular new sessions** in running chats: each would be weaker until the next reply.
+- **Calls**: call signals keep today's keys, see the call design.
+
+## Tests
+
+- App and relay: both sides reach the same `SK`; test vectors shared between Kotlin and Python for the
+  signed payload
+- with A's and B's long-term keys and the recorded messages but not the prekey, `SK` can't be recomputed
+- each kind of tampering in the relay table above; every row of the version table
+- replacing: stopped at each step, lost reply, clock moved back, phone off for 90 days
+- an unanswered chat after 8 and 60 days; both starting at once, with one or both on v3
+- key rotation with prekeys, and stopped halfway
+- groups: a member who isn't a contact
+- on phones: a new chat in each direction, and one started while the other phone was off
+
+## Order of work
+
+1. Relay: migration, endpoint, tests. Safe to deploy alone; nothing uses it yet.
+2. App: make, publish, replace and delete prekeys. Also accept v3 sessions, but don't start them.
+3. App, next release: start v3 sessions. By then phones that publish prekeys can also accept them.
+4. Require them.
+
+Steps 2 and 3 can be one release, because a phone publishes prekeys only if it can accept them.
+Recommended: one release.
+
+## Sources
+
+- [PQXDH spec](https://signal.org/docs/specifications/pqxdh/), sections 3 and 4
+- Sotto: `RatchetSessionManager.kt`, `ContactKeyVerifier.kt`, `KeyManager.kt`,
+  `MessageRepositoryImpl.encryptFor`, `server/app/routers/identity.py`, `schemas.py`

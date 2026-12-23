@@ -22,6 +22,17 @@ class BootstrapResponse(BaseModel):
     share_code: str
 
 
+class PrekeySet(BaseModel):
+    """Temporary public keys, signed by the account's long-term keys (docs/prekeys.md)."""
+
+    prekey_id: str = Field(..., pattern=r"^[0-9a-f]{16}$")
+    created_ms: int = Field(..., gt=0, lt=2**63, description="When the phone made the set (epoch ms)")
+    x25519_key: str = Field(..., max_length=128)
+    mlkem_key: str = Field(..., max_length=2048)
+    signature: str = Field(..., max_length=512, description="Ed25519 signature over the prekey payload")
+    pqc_signature: str = Field(..., max_length=4608, description="ML-DSA-65 signature over the prekey payload")
+
+
 class KeyBundleResponse(BaseModel):
     user_id: str
     public_signing_key: str
@@ -32,6 +43,8 @@ class KeyBundleResponse(BaseModel):
     rotation_prev_fingerprint: str = ""
     rotation_signature: str = ""
     rotation_pqc_signature: str = ""
+    # Null for an account whose app publishes none (older apps)
+    prekeys: Optional[PrekeySet] = None
 
 
 class ResolveShareCodeResponse(BaseModel):
@@ -55,6 +68,8 @@ class KeyRotationRequest(BaseModel):
     rotation_prev_fingerprint: str = Field("", max_length=64, description="Hex fingerprint of the current (old) key set")
     rotation_signature: str = Field("", max_length=512, description="Ed25519 signature by the OLD signing key over the rotation payload")
     rotation_pqc_signature: str = Field("", max_length=4608, description="ML-DSA-65 signature by the OLD PQC signing key over the rotation payload (always required)")
+    # Prekeys signed by the NEW keys. Without them (older apps) the account's old set is deleted.
+    prekeys: Optional[PrekeySet] = None
 
 
 class SendMessageRequest(BaseModel):

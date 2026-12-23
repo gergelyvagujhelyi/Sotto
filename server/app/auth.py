@@ -105,6 +105,16 @@ def extract_mlkem_raw_pk(key_bytes: bytes) -> Optional[bytes]:
     return _extract_raw_pk(key_bytes, _MLKEM768_RAW_PK_LEN, _MLKEM768_SPKI_HEADER)
 
 
+# X25519 raw public key is 32 bytes; its SPKI/DER header, as the app sends it, 12.
+_X25519_RAW_PK_LEN = 32
+_X25519_SPKI_HEADER = bytes.fromhex("302a300506032b656e032100")
+
+
+def extract_x25519_raw_pk(key_bytes: bytes) -> Optional[bytes]:
+    """Raw X25519 public key from X509/SPKI DER or raw encoding, else None."""
+    return _extract_raw_pk(key_bytes, _X25519_RAW_PK_LEN, _X25519_SPKI_HEADER)
+
+
 def _extract_mldsa_raw_pk(key_bytes: bytes) -> Optional[bytes]:
     """Extract raw ML-DSA-65 public key from X509/SPKI DER or raw encoding."""
     return _extract_raw_pk(key_bytes, _MLDSA65_RAW_PK_LEN, _MLDSA65_SPKI_HEADER)

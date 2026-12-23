@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Relay: phones can publish prekeys** (relay only) — The relay can now keep one set of temporary keys per account, signed by the account's own keys, and hands it out with them. Later, the app will start new chats from these instead of only from the long-term keys, so that recordings of a chat's first messages can't be opened with keys stolen from a phone much later. No app uses it yet, so nothing changes for now. The designs for this, for a post-quantum ratchet and for one-time call keys are in `docs/`.
+
 ## 0.8.1 — 2026-12-23
 
 - **GIFs wait for a tap on mobile data** (#212) — A GIF too large to travel inside its message (over about 140 KB) and up to 5 MB came down by itself when the chat showed it, on mobile data too. Now it does so only on Wi-Fi that isn't metered, as files do; elsewhere the chat shows its still, marked "GIF". Tapping it opens it and fetches it at once, on any network. If the chat is still open when the phone is back on Wi-Fi, the GIF comes by itself then, unless it was tried before. A download under way isn't stopped when the phone leaves Wi-Fi (it is 5 MB at most), but one that has to start again then waits for a tap. One that fails to come by itself also waits for a tap; it isn't tried again in the background.

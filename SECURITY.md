@@ -76,6 +76,7 @@ messages from the losing session are still decrypted.
 - User ID (random, no PII)
 - Public key bundle
 - Push target: the Firebase installation ID (an FCM token from apps before 0.5.5), which can be correlated with the device's Google account (see limitations)
+- Prekeys (docs/prekeys.md), once an app publishes them; no released app does yet: temporary public keys signed by the account's own, and so when its phone last replaced them
 - Encrypted message envelopes in transit (deleted after delivery ACK, or purged after 30 days if undelivered)
 - Timing of message submission and retrieval
 - Who invited whom (since 0.5.17): each invite records the member who created it and the account that used it, until 30 days after its use
