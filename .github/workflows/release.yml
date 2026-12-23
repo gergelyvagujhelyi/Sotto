@@ -3,7 +3,10 @@ name: Build & Release APK
 # Runs for every pushed version tag (v*), or by hand with that tag's name (workflow_dispatch).
 # GitHub never started this file for tag pushes while it was unchanged from the repository's
 # first commit (0.6.0 to 0.6.2 were started by hand); changing it in a later commit registered
-# its tag trigger. If a tag push ever starts nothing, run it by hand with the tag.
+# its tag trigger. If a tag push ever starts nothing, run it by hand from the tag, with its name.
+#
+# It publishes only a commit whose version is the tag's, that passed its checks on develop, built
+# with every secret it needs and signed with the release key. Anything else fails before that.
 
 on:
   push:
@@ -17,15 +20,47 @@ on:
 
 permissions:
   contents: write
+  actions: read  # to see that the commit passed its checks
 
 jobs:
   build:
     runs-on: ubuntu-latest
     environment: develop
+    env:
+      APK: app/build/outputs/apk/release/app-release.apk
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+
+      - name: Check the release's version
+        id: version
+        env:
+          TAG: ${{ inputs.version || github.ref_name }}
+        run: |
+          bash .github/scripts/release_version.sh
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      # Before the signing key is unpacked: only a commit that was merged to develop.
+      - name: Check that the commit is develop's
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: BASE=$(git rev-parse HEAD) bash .github/scripts/release_checked.sh --started
+
+      # Without one of these the build would still pass, but unsigned, without push or without
+      # the owner's relay.
+      - name: Check that the release secrets are there
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          OWNER_RELAY_HOST: ${{ secrets.OWNER_RELAY_HOST }}
+        run: |
+          for name in GOOGLE_SERVICES_JSON KEYSTORE_BASE64 KEY_ALIAS KEY_PASSWORD STORE_PASSWORD OWNER_RELAY_HOST; do
+            if [ -z "${!name}" ]; then echo "::error::The secret $name isn't set"; exit 1; fi
+          done
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -37,19 +72,16 @@ jobs:
         uses: gradle/actions/setup-gradle@v5
 
       - name: Decode google-services.json
-        if: ${{ env.GOOGLE_SERVICES_JSON != '' }}
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: echo "$GOOGLE_SERVICES_JSON" | base64 --decode > app/google-services.json
 
       - name: Decode keystore
-        if: ${{ env.KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: echo "$KEYSTORE_BASE64" | base64 --decode > release-keystore.jks
 
       - name: Create keystore.properties
-        if: ${{ env.KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -67,35 +99,32 @@ jobs:
           SOTTO_OWNER_RELAY_HOST: ${{ secrets.OWNER_RELAY_HOST }}
         run: ./gradlew assembleRelease bundleRelease
 
-      - name: Build debug APK (fallback)
-        if: failure()
+      # Phones take an update only when it's signed with the key of the app they have.
+      - name: Check the APK's signature
         env:
-          SOTTO_OWNER_RELAY_HOST: ${{ secrets.OWNER_RELAY_HOST }}
-        run: ./gradlew assembleDebug
-
-      - name: Get version name
-        id: version
+          EXPECTED: d552ab91b279957c5257b70b0b6f6d590f934034a3a34e0fe7881ef5963c53bc
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-          else
-            echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          certs=$("$apksigner" verify --print-certs "$APK" | awk '/certificate SHA-256 digest/ {print $NF}' | sort -u)
+          if [ "$certs" != "$EXPECTED" ]; then
+            echo "::error::The APK is signed with '$certs', not the release key"; exit 1
           fi
+
+      # After the build, so checks still running don't hold the build up.
+      - name: Check that develop passed its checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: BASE=$(git rev-parse HEAD) bash .github/scripts/release_checked.sh
 
       - name: Generate checksums
         id: checksums
         run: |
-          APK=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
-          if [ -z "$APK" ]; then
-            APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
-          fi
           echo "md5=$(md5sum "$APK" | awk '{print $1}')" >> $GITHUB_OUTPUT
           echo "sha1=$(sha1sum "$APK" | awk '{print $1}')" >> $GITHUB_OUTPUT
           echo "sha256=$(sha256sum "$APK" | awk '{print $1}')" >> $GITHUB_OUTPUT
 
       # The notes start with this version's CHANGELOG section (from "## <version> " to the next
-      # "## "), then the checksums; GitHub appends the list of merged PRs. A version without a
-      # section just gets the checksums.
+      # "## "), then the checksums; GitHub appends the list of merged PRs.
       - name: Write release notes
         env:
           TAG: ${{ steps.version.outputs.tag }}
@@ -105,12 +134,10 @@ jobs:
         run: |
           python3 .github/scripts/changelog_section.py "${TAG#v}" CHANGELOG.md > changes.md
           {
-            if [ -s changes.md ]; then
-              echo "## What's new"
-              echo
-              cat changes.md
-              echo
-            fi
+            echo "## What's new"
+            echo
+            cat changes.md
+            echo
             echo "## Checksums"
             echo
             echo "| Algorithm  | Value |"
@@ -125,13 +152,15 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.tag }}
+          # Only for a tag this makes itself (a run by hand from a branch): on the commit built.
+          # Not for a pushed tag, as GitHub may want a permission this token can't have.
+          target_commitish: ${{ github.ref_type != 'tag' && github.sha || '' }}
           name: Sotto ${{ steps.version.outputs.tag }}
           generate_release_notes: true
           append_body: true
           body_path: release-notes.md
           files: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/apk/debug/*.apk
+            ${{ env.APK }}
             app/build/outputs/bundle/release/*.aab
 
       - name: Upload to Google Play
