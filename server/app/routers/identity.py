@@ -19,7 +19,7 @@ from app import config
 from app.auth import (
     _extract_mldsa_raw_pk,
     _verify_mldsa_signature,
-    check_token,
+    check_token_signatures,
     extract_ed25519_raw_pk,
     extract_mlkem_raw_pk,
     extract_x25519_raw_pk,
@@ -232,7 +232,7 @@ async def delete_identity(
     # by hand on the server.)
     if authorization is not None:
         try:
-            check_token(authorization.removeprefix("Bearer "), signing_key, pqc_signing_key or "")
+            check_token_signatures(authorization.removeprefix("Bearer "), signing_key, pqc_signing_key or "")
         except ValueError:
             raise HTTPException(status_code=401, detail="Authentication failed")
     await db.execute(delete(Identity).where(Identity.user_id == x_user_id))
@@ -385,9 +385,11 @@ async def rotate_keys(
 
     # Validate as well-formed Base64 (matching bootstrap validation)
     try:
-        base64.b64decode(request.public_identity_key, validate=True)
+        identity_key = base64.b64decode(request.public_identity_key, validate=True)
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid base64 in public_identity_key")
+    if extract_x25519_raw_pk(identity_key) is None:
+        raise HTTPException(status_code=400, detail="public_identity_key is not an X25519 public key")
 
     new_pqc_encapsulation_key = request.pqc_encapsulation_key
     new_pqc_signing_key = request.pqc_signing_key
@@ -539,10 +541,15 @@ def _keeps_a_key(identity: Identity, request: KeyRotationRequest) -> bool:
         key = base64.b64decode(value)
         return extract(key) or key
 
+    def x25519(key: bytes) -> Optional[bytes]:
+        # X25519 ignores the top bit of the last byte: with it flipped, it's the same key.
+        key = extract_x25519_raw_pk(key)
+        return key and key[:31] + bytes([key[31] & 0x7F])
+
     return any(
         raw(getattr(identity, name) or "", extract) == raw(getattr(request, name), extract)
         for name, extract in (
-            ("public_identity_key", extract_x25519_raw_pk),
+            ("public_identity_key", x25519),
             ("public_signing_key", extract_ed25519_raw_pk),
             ("pqc_encapsulation_key", extract_mlkem_raw_pk),
             ("pqc_signing_key", _extract_mldsa_raw_pk),

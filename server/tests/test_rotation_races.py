@@ -30,16 +30,31 @@ async def test_a_rotation_must_replace_every_key(client: AsyncClient, kept):
     assert (resp.status_code, resp.json()["detail"]) == (400, "A key rotation must bring new keys")
 
 
-@pytest.mark.parametrize("kept", ["identity", "mlkem"])
+@pytest.mark.parametrize("kept", ["identity", "identity with its unused bit set", "mlkem"])
 async def test_a_kept_key_in_another_encoding_is_still_the_same_key(client: AsyncClient, kept):
     old = await sign_up(client)
     new = Account(user_id=old.user_id)
     if kept == "identity":
         new.identity_b64 = b64(base64.b64decode(old.identity_b64)[len(X25519_SPKI):])
+    elif kept.startswith("identity with"):
+        key = base64.b64decode(old.identity_b64)
+        new.identity_b64 = b64(key[:-1] + bytes([key[-1] ^ 0x80]))
     else:
         new.pqc.mlkem_public_b64 = b64(MLKEM_SPKI + base64.b64decode(old.pqc.mlkem_public_b64))
 
-    assert (await rotate(client, old, new)).status_code == 400
+    resp = await rotate(client, old, new)
+
+    assert (resp.status_code, resp.json()["detail"]) == (400, "A key rotation must bring new keys")
+
+
+async def test_a_rotation_needs_a_real_x25519_key(client: AsyncClient):
+    old = await sign_up(client)
+    new = Account(user_id=old.user_id)
+    new.identity_b64 = b64(b"\x30" + base64.b64decode(old.identity_b64))
+
+    resp = await rotate(client, old, new)
+
+    assert (resp.status_code, resp.json()["detail"]) == (400, "public_identity_key is not an X25519 public key")
 
 
 async def test_the_old_keys_cannot_delete_an_account_rotated_since_sign_in(client: AsyncClient):
@@ -59,3 +74,14 @@ async def test_the_old_keys_cannot_delete_an_account_rotated_since_sign_in(clien
     assert refused.status_code == 401
     assert (await client.get(f"/v1/identity/{old.user_id}/keys")).status_code == 200
     assert (await client.delete("/v1/identity/me", headers=new.auth())).status_code == 200
+
+
+async def test_a_delete_that_waited_past_its_tokens_age_still_goes_through(client: AsyncClient, monkeypatch):
+    account = await sign_up(client)
+    headers = account.auth()
+    app.dependency_overrides[verify_auth_token] = lambda: account.user_id
+    monkeypatch.setattr("app.auth.TOKEN_MAX_AGE_MS", -1)
+    try:
+        assert (await client.delete("/v1/identity/me", headers=headers)).status_code == 200
+    finally:
+        del app.dependency_overrides[verify_auth_token]

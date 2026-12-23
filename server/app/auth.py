@@ -161,21 +161,37 @@ def verify_token(
     ML-DSA-65 key, and an empty one (an account without it) fails.
     Raises ``ValueError`` on any verification failure.
     """
-    user_id, timestamp_ms, now_ms = check_token(token, public_key_b64, pqc_signing_key_b64)
+    parts = token.split(".")
+    if len(parts) != 4:
+        raise ValueError("Malformed token")
+
+    # --- timestamp freshness ---
+    try:
+        timestamp_ms = int(parts[1])
+    except ValueError:
+        raise ValueError("Invalid timestamp")
+
+    now_ms = int(time.time() * 1000)
+    if abs(now_ms - timestamp_ms) > TOKEN_MAX_AGE_MS:
+        raise ValueError("Token expired or clock skew too large")
+
+    user_id = check_token_signatures(token, public_key_b64, pqc_signing_key_b64)
+
     # Only once the signatures verify: forged tokens must not fill the table.
     if config.AUTH_SINGLE_USE_TOKENS:
         _use_once(user_id, timestamp_ms, now_ms)
     return user_id
 
 
-def check_token(
+def check_token_signatures(
     token: str,
     public_key_b64: str,
     pqc_signing_key_b64: str,
-) -> tuple[str, int, int]:
-    """[verify_token] without using the token up: (user id, its timestamp, now).
+) -> str:
+    """The token's user_id if both signatures are by these keys, else ``ValueError``.
 
-    For checking a token again within its own request, against keys read under a lock.
+    No age or single-use check: also for checking a token again within its own request,
+    against keys read under a lock.
     """
     parts = token.split(".")
     if len(parts) != 4:
@@ -184,16 +200,6 @@ def check_token(
         raise ValueError("Account has no ML-DSA-65 key")
 
     user_id, timestamp_str, sig_b64, pqc_sig_b64 = parts
-
-    # --- timestamp freshness ---
-    try:
-        timestamp_ms = int(timestamp_str)
-    except ValueError:
-        raise ValueError("Invalid timestamp")
-
-    now_ms = int(time.time() * 1000)
-    if abs(now_ms - timestamp_ms) > TOKEN_MAX_AGE_MS:
-        raise ValueError("Token expired or clock skew too large")
 
     # --- Ed25519 signature verification ---
     pub_bytes = base64.b64decode(public_key_b64)
@@ -232,7 +238,7 @@ def check_token(
     pqc_sig = base64.b64decode(pqc_sig_b64)
     if not _verify_mldsa_signature(raw_pk, signed_payload, pqc_sig):
         raise ValueError("Invalid ML-DSA-65 signature")
-    return user_id, timestamp_ms, now_ms
+    return user_id
 
 
 async def key_lookup_auth(
