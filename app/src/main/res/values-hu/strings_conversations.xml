@@ -25,4 +25,7 @@
     <!-- Time of a chat's last message before today (java.time patterns, names in chat_date_locale). -->
     <string name="conversations_date_this_year">MMM d.</string>
     <string name="conversations_date_other_year">yyyy. MM. dd.</string>
+    <string name="conversations_keys_title">Lehet, hogy más is hozzáfért a kulcsaidhoz</string>
+    <string name="conversations_keys_body">A szerveren olyan kulcsok voltak a fiókodhoz, amelyeket nem ez a telefon készített. Ha ki akarod zárni az illetőt, koppints az Új kulcsok lehetőségre a Beállításokban.</string>
+    <string name="conversations_keys_dismiss">Elrejtés</string>
 </resources>

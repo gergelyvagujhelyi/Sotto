@@ -27,9 +27,12 @@ import javax.inject.Singleton
  * CryptoEngine implementation backed by the Double Ratchet protocol.
  *
  * Session establishment (initiator = whoever sends first, "Alice"):
- * 1. SK = HKDF( X25519(IK_A, IK_B) || ML-KEM shared secret ), bound to both identity keys.
- * 2. Alice runs [DoubleRatchet.initAlice] with a FRESH ephemeral ratchet key against
- *    Bob's identity key; Bob runs [DoubleRatchet.initBob] with his identity key pair.
+ * 1. From Bob's prekeys (SPK, PQSPK) and a one-time key EK, docs/prekeys.md:
+ *    SK = HKDF( X25519(IK_A, SPK_B) || X25519(EK_A, IK_B) || X25519(EK_A, SPK_B) || ML-KEM
+ *    secret to PQSPK_B ). Without prekeys (Bob's app is older):
+ *    SK = HKDF( X25519(IK_A, IK_B) || ML-KEM secret to his long-term key ).
+ * 2. Alice runs [DoubleRatchet.initAlice] with a FRESH ephemeral ratchet key against SPK_B
+ *    (or Bob's identity key); Bob runs [DoubleRatchet.initBob] with that key pair.
  * 3. Every Alice message carries [SessionInit] (session tag + KEM ciphertext) until
  *    Bob replies, so a lost first message does not break the session.
  * 4. From the first reply on, every turn of the conversation performs a DH ratchet
@@ -57,6 +60,10 @@ class RatchetSessionManager @Inject constructor(
     private val json = Json { ignoreUnknownKeys = true }
     private val secureRandom = SecureRandom()
 
+    /** The time (epoch ms); tests set their own. */
+    @androidx.annotation.VisibleForTesting
+    internal var now: () -> Long = System::currentTimeMillis
+
     override suspend fun generateIdentity(): KeyPair {
         val signing = classicalKeyAgreement.generateSigningKeyPair()
         val identity = classicalKeyAgreement.generateKeyAgreementKeyPair()
@@ -82,6 +89,9 @@ class RatchetSessionManager @Inject constructor(
             SessionInit(
                 sessionTag = state.sessionTag,
                 kemCiphertext = state.pendingKemCiphertext?.let { Base64.getEncoder().encodeToString(it) },
+                prekeyId = state.prekeyId,
+                ephemeralKey = state.pendingEphemeralKey?.let { Base64.getEncoder().encodeToString(it) },
+                noPrekeys = if (state.prekeyId == null) true else null,
             )
         } else null
 
@@ -221,7 +231,7 @@ class RatchetSessionManager @Inject constructor(
     override suspend fun hasSendableSession(peer: PeerKeys): Boolean = mutex.withLock {
         val record = loadRecord(peer.userId) ?: return@withLock false
         record.remoteIdentityKey.contentEquals(peer.publicIdentityKey) &&
-            record.current?.sendingChainKey != null && record.current?.pqcEstablished == true
+            record.current?.let { it.sendingChainKey != null && it.pqcEstablished && !needsPrekeyCheck(it) } == true
     }
 
     override suspend fun sign(data: ByteArray): ByteArray = keyManager.sign(data)
@@ -236,10 +246,18 @@ class RatchetSessionManager @Inject constructor(
 
     /**
      * Current session if it can send and has ML-KEM, otherwise a newly created initiator session
-     * (always with ML-KEM).
+     * (always with ML-KEM). One the peer hasn't answered for [PREKEY_CHECK_MS] is replaced if
+     * [peer], just looked up, has other prekeys than it began with.
      */
     private fun sendableSession(peer: PeerKeys, record: SessionRecord): RatchetState {
-        record.current?.takeIf { it.sendingChainKey != null && it.pqcEstablished }?.let { return it }
+        record.current?.takeIf { it.sendingChainKey != null && it.pqcEstablished }?.let { state ->
+            // Without the ML-KEM key [peer] wasn't looked up (hasSendableSession said it needn't be).
+            if (!needsPrekeyCheck(state) || peer.pqcEncapsulationKey.isEmpty()) return state
+            if (peer.prekeys == null || peer.prekeys.id == state.prekeyId) {
+                state.prekeysCheckedAt = now()
+                return state
+            }
+        }
         val state = createInitiatorSession(peer)
         record.archiveCurrent()
         record.current = state
@@ -248,26 +266,56 @@ class RatchetSessionManager @Inject constructor(
         return state
     }
 
+    private fun needsPrekeyCheck(state: RatchetState): Boolean =
+        // Either way: a clock moved back must not put the check off.
+        state.isInitiator && !state.confirmed && kotlin.math.abs(now() - state.prekeysCheckedAt) > PREKEY_CHECK_MS
+
     private fun createInitiatorSession(peer: PeerKeys): RatchetState = keyManager.withIdentityKeyPair { local ->
         // Every session has ML-KEM: no peer key, no session (there is no classical-only one).
         if (peer.pqcEncapsulationKey.isEmpty()) {
             throw SecurityException("No ML-KEM key for ${peer.userId.take(8)}: a session needs one")
         }
-        val enc = pqcProvider.encapsulate(peer.pqcEncapsulationKey)
+        val prekeys = peer.prekeys
+        val enc = pqcProvider.encapsulate(prekeys?.mlkemKey ?: peer.pqcEncapsulationKey)
         val kemSecret = enc.sharedSecret
         val kemCiphertext: ByteArray? = enc.ciphertext
         val pqc = kemSecret.isNotEmpty()
 
-        val sk = deriveSessionSecret(
-            localPrivateIdentityKey = local.privateIdentityKey,
-            remotePublicIdentityKey = peer.publicIdentityKey,
-            kemSecret = kemSecret,
-            initiatorIdentityKey = local.publicIdentityKey,
-            responderIdentityKey = peer.publicIdentityKey,
-        )
+        var ephemeralPublic: ByteArray? = null
+        val sk = if (prekeys != null) {
+            val (ekPublic, ekPrivate) = classicalKeyAgreement.generateKeyAgreementKeyPair()
+            ephemeralPublic = ekPublic
+            try {
+                derivePrekeySecret(
+                    agreements = listOf(
+                        classicalKeyAgreement.agree(local.privateIdentityKey, prekeys.x25519Key),
+                        classicalKeyAgreement.agree(ekPrivate, peer.publicIdentityKey),
+                        classicalKeyAgreement.agree(ekPrivate, prekeys.x25519Key),
+                    ),
+                    kemSecret = kemSecret,
+                    publicParts = listOf(
+                        local.publicIdentityKey, peer.publicIdentityKey, ekPublic,
+                        prekeys.x25519Key, prekeys.mlkemKey, prekeys.id.toByteArray(Charsets.UTF_8),
+                    ),
+                )
+            } finally {
+                ekPrivate.fill(0)
+            }
+        } else {
+            deriveSessionSecret(
+                localPrivateIdentityKey = local.privateIdentityKey,
+                remotePublicIdentityKey = peer.publicIdentityKey,
+                kemSecret = kemSecret,
+                initiatorIdentityKey = local.publicIdentityKey,
+                responderIdentityKey = peer.publicIdentityKey,
+            )
+        }
 
-        val state = ratchet.initAlice(sk, peer.publicIdentityKey.copyOf())
+        val state = ratchet.initAlice(sk, (prekeys?.x25519Key ?: peer.publicIdentityKey).copyOf())
         sk.fill(0)
+        state.prekeyId = prekeys?.id
+        state.pendingEphemeralKey = ephemeralPublic
+        state.prekeysCheckedAt = now()
         state.sessionTag = newSessionTag()
         state.isInitiator = true
         state.confirmed = false
@@ -283,6 +331,10 @@ class RatchetSessionManager @Inject constructor(
         } catch (e: IllegalArgumentException) {
             throw SecurityException("Invalid KEM ciphertext encoding", e)
         }
+        if (init.noPrekeys == true && keyManager.getPrekeySets().any { it.published }) {
+            com.sotto.app.util.Diag.i("RatchetSession", "A chat started without our prekeys: made before we had any, or the relay hid them")
+        }
+        if (init.prekeyId != null) return@withIdentityKeyPair responderFromPrekeys(peer, init, init.prekeyId, ct, local)
         val dk = keyManager.getPqcDecapsulationKey()
             ?: throw IllegalStateException("Received KEM ciphertext but no local decapsulation key")
         val kemSecret = try {
@@ -314,6 +366,76 @@ class RatchetSessionManager @Inject constructor(
         state.pqcEstablished = pqc
         state
     } ?: throw IllegalStateException("No local identity")
+
+    /** The responder's side of a session started from our prekeys [prekeyId]. */
+    private fun responderFromPrekeys(
+        peer: PeerKeys,
+        init: SessionInit,
+        prekeyId: String,
+        kemCiphertext: ByteArray,
+        local: KeyPair,
+    ): RatchetState {
+        val ephemeral = try {
+            Base64.getDecoder().decode(init.ephemeralKey ?: throw SecurityException("Prekey session without its one-time key"))
+        } catch (e: IllegalArgumentException) {
+            throw SecurityException("Invalid one-time key encoding", e)
+        }
+        val own = keyManager.loadPrekeySecrets(prekeyId)
+            ?: throw SecurityException("Session started from prekeys we no longer have")
+        try {
+            val sk = derivePrekeySecret(
+                agreements = listOf(
+                    classicalKeyAgreement.agree(own.x25519Private, peer.publicIdentityKey),
+                    classicalKeyAgreement.agree(local.privateIdentityKey, ephemeral),
+                    classicalKeyAgreement.agree(own.x25519Private, ephemeral),
+                ),
+                kemSecret = pqcProvider.decapsulate(kemCiphertext, own.mlkemPrivate),
+                publicParts = listOf(
+                    peer.publicIdentityKey, local.publicIdentityKey, ephemeral,
+                    own.x25519Public, own.mlkemPublic, prekeyId.toByteArray(Charsets.UTF_8),
+                ),
+            )
+            // initBob keeps the arrays it's given: copies, as everything here is wiped.
+            val state = ratchet.initBob(sk.copyOf(), DhKeyPair(own.x25519Public.copyOf(), own.x25519Private.copyOf()))
+            sk.fill(0)
+            state.sessionTag = init.sessionTag
+            state.isInitiator = false
+            state.confirmed = true
+            state.pqcEstablished = true
+            return state
+        } finally {
+            own.wipe()
+        }
+    }
+
+    /** SK of a session started from prekeys (docs/prekeys.md). Wipes [agreements] and [kemSecret]. */
+    private fun derivePrekeySecret(
+        agreements: List<ByteArray>,
+        kemSecret: ByteArray,
+        publicParts: List<ByteArray>,
+    ): ByteArray {
+        val secrets = agreements + kemSecret
+        val ikm = ByteArray(secrets.sumOf { it.size })
+        try {
+            check(kemSecret.isNotEmpty()) { "No ML-KEM secret" }
+            var at = 0
+            for (secret in secrets) {
+                secret.copyInto(ikm, at)
+                at += secret.size
+            }
+            return hkdfSha256(
+                ikm = ikm,
+                salt = "Sotto-v3-session".toByteArray(Charsets.UTF_8),
+                info = publicParts.fold("prekey-establishment".toByteArray(Charsets.UTF_8)) { all, part ->
+                    all + lengthPrefixed(part)
+                },
+                length = 32,
+            )
+        } finally {
+            ikm.fill(0)
+            secrets.forEach { it.fill(0) }
+        }
+    }
 
     private fun deriveSessionSecret(
         localPrivateIdentityKey: ByteArray,
@@ -358,6 +480,8 @@ class RatchetSessionManager @Inject constructor(
             // the peer has the session, stop attaching the init data.
             working.confirmed = true
             working.pendingKemCiphertext = null
+            working.prekeyId = null
+            working.pendingEphemeralKey = null
         }
         record.replace(target, working)
         target.wipe()
@@ -463,7 +587,7 @@ class RatchetSessionManager @Inject constructor(
         loadRecord(peerUserId)?.let { json.encodeToString(it.toSerializable()) }
     }
 
-    // ── Binary encoding (format 1) ────────────────────────────────────
+    // ── Binary encoding (format 2; format 1, up to 0.8.1, is still read) ─
     // Written into a SecretBytesWriter, which leaves no copies of the keys; read back into
     // fresh arrays the RatchetStates own. Every key is in here: never in a String.
 
@@ -503,20 +627,24 @@ class RatchetSessionManager @Inject constructor(
         w.string(state.sessionTag)
         w.bool(state.isInitiator)
         w.bool(state.confirmed)
+        w.string(state.prekeyId)
+        w.bytes(state.pendingEphemeralKey)
+        w.long(state.prekeysCheckedAt)
     }
 
     private fun decodeRecord(bytes: ByteArray): SessionRecord {
         val r = SecretBytesReader(bytes)
-        require(r.byte() == RECORD_FORMAT.toInt()) { "Unknown session state format" }
+        val format = r.byte()
+        require(format in 1..RECORD_FORMAT) { "Unknown session state format" }
         val record = SessionRecord(
             remoteIdentityKey = r.bytes(),
             seenTags = r.strings(),
             retiredRemoteKeys = r.strings(),
         )
         try {
-            if (r.bool()) record.current = decodeState(r)
+            if (r.bool()) record.current = decodeState(r, format)
             repeat(r.int().also { require(it in 0..MAX_PREVIOUS_SESSIONS) { "Bad session count" } }) {
-                record.previous.add(decodeState(r))
+                record.previous.add(decodeState(r, format))
             }
             r.end()
         } catch (e: Exception) {
@@ -526,7 +654,7 @@ class RatchetSessionManager @Inject constructor(
         return record
     }
 
-    private fun decodeState(r: SecretBytesReader): RatchetState {
+    private fun decodeState(r: SecretBytesReader, format: Int): RatchetState {
         val dhPublic = r.bytes()
         val dhPrivate = r.bytes()
         val remote = r.bytesOrNull()
@@ -556,6 +684,10 @@ class RatchetSessionManager @Inject constructor(
             sessionTag = r.string(),
             isInitiator = r.bool(),
             confirmed = r.bool(),
+            prekeyId = if (format >= 2) r.stringOrNull() else null,
+            pendingEphemeralKey = if (format >= 2) r.bytesOrNull() else null,
+            // Format 1 didn't say: an unanswered session gets checked before the next message.
+            prekeysCheckedAt = if (format >= 2) r.long() else 0,
         )
     }
 
@@ -588,7 +720,7 @@ class RatchetSessionManager @Inject constructor(
         /** Wipe a session that newer ones replaced, remembering its peer ratchet keys. */
         private fun retire(state: RatchetState) {
             // An unconfirmed initiator session's remote key is the peer's identity
-            // key, not one the peer ratchets with: don't record it.
+            // key or prekey, not one the peer ratchets with: don't record it.
             val remote = state.remoteDhPublicKey?.takeIf { !state.isInitiator || state.confirmed }
             for (key in listOfNotNull(remote?.toHex()) + state.previousRemoteKeys) {
                 if (key !in retiredRemoteKeys) retiredRemoteKeys.add(key)
@@ -670,7 +802,12 @@ class RatchetSessionManager @Inject constructor(
     )
 
     companion object {
-        private const val RECORD_FORMAT: Byte = 1
+        private const val RECORD_FORMAT: Byte = 2
+        /**
+         * An unanswered session's prekeys are looked up again after this. The peer keeps replaced
+         * ones for 40 days: these 7, 30 on the relay, and 3 to spare.
+         */
+        internal const val PREKEY_CHECK_MS = 7L * 24 * 60 * 60 * 1000
         /** Sanity bound when decoding: a chain holds at most MAX_SKIP, kept for a week. */
         private const val MAX_SKIPPED_KEYS = 100_000
         private const val SESSION_TAG_BYTES = 16

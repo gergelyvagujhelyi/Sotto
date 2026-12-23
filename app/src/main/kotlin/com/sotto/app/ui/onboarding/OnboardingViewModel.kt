@@ -48,6 +48,7 @@ class OnboardingViewModel @Inject constructor(
     private val conversationRepository: ConversationRepository,
     private val sendMyName: SendMyNameUseCase,
     private val settingsRepository: SettingsRepository,
+    private val prekeyManager: com.sotto.app.crypto.PrekeyManager,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow<OnboardingState>(OnboardingState.Welcome)
@@ -220,6 +221,16 @@ class OnboardingViewModel @Inject constructor(
                 // FCM may have registered before the identity existed, when the relay
                 // couldn't take it; register now or the server can never wake us up.
                 pushTokenRepository.syncPushRegistration()
+                // So that chats others start with this account begin from prekeys.
+                val prekeys = launch {
+                    try {
+                        kotlinx.coroutines.withTimeoutOrNull(PREKEYS_TIMEOUT_MS) { prekeyManager.refresh() }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // The next app start or sync publishes them.
+                    }
+                }
                 // Joined with someone's invite: they become a contact, as if their share
                 // code had been added (it's checked against their keys the same way).
                 inviterShareCode?.let { code ->
@@ -229,6 +240,7 @@ class OnboardingViewModel @Inject constructor(
                         sendMyName(contact.userId)
                     }.onFailure { android.util.Log.w("Onboarding", "Couldn't add the inviter as a contact: ${it.message}") }
                 }
+                prekeys.join()
                 _state.value = OnboardingState.Complete(identity)
             } catch (e: ApiHttpException) {
                 val message = inviteErrorMessage(e.message)
@@ -246,6 +258,11 @@ class OnboardingViewModel @Inject constructor(
                 _state.value = OnboardingState.Error(UiText.res(R.string.onboarding_create_failed))
             }
         }
+    }
+
+    private companion object {
+        /** Setup waits this long for the first prekeys at most, beside its other work. */
+        const val PREKEYS_TIMEOUT_MS = 5_000L
     }
 }
 

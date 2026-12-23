@@ -9,7 +9,14 @@ import com.sotto.app.data.remote.dto.SendMessageResponse
  * the post-quantum downgrade latch, and the hybrid (Ed25519 + ML-DSA-65) envelope signature.
  */
 interface GroupTransport {
-    class Sealed(val ciphertext: ByteArray, val nonce: ByteArray, val signature: String, val pqcSignature: String)
+    class Sealed(
+        val ciphertext: ByteArray,
+        val nonce: ByteArray,
+        val signature: String,
+        val pqcSignature: String,
+        /** It starts a session from the recipient's prekeys: it opens only while they still have those. */
+        val usesPrekeys: Boolean = false,
+    )
 
     /**
      * Encrypts [plaintext] for [peerId] on their pairwise session and signs the envelope. Never

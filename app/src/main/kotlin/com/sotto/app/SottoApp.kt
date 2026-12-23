@@ -54,6 +54,7 @@ class SottoApp : Application(), Configuration.Provider {
     @Inject lateinit var expirySweeper: com.sotto.app.data.cleanup.ExpirySweeper
     @Inject lateinit var relayConfig: com.sotto.app.connection.RelayConfig
     @Inject lateinit var keyManager: com.sotto.app.crypto.KeyManager
+    @Inject lateinit var prekeyManager: dagger.Lazy<com.sotto.app.crypto.PrekeyManager>
     /** Lazy: only the start-up ML-DSA backfill needs it, after the start itself. */
     @Inject lateinit var keyVerifier: dagger.Lazy<com.sotto.app.crypto.ContactKeyVerifier>
 
@@ -99,6 +100,8 @@ class SottoApp : Application(), Configuration.Provider {
                 kotlinx.coroutines.delay(backoff)
                 backoff = (backoff * 2).coerceAtMost(5 * 60_000L)
             }
+            // Our own prekeys, once it's settled which keys sign them. The periodic sync tries again.
+            try { prekeyManager.get().refresh() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
         }
 
         // Connect WebSocket for real-time delivery (no-op if using mock backend)

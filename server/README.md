@@ -57,7 +57,7 @@ pytest -v
 | POST | `/v1/identity/bootstrap` | — | Register a guest identity (`invite_code`: a member's invite, when the relay needs one) |
 | GET | `/v1/identity/{user_id}/keys` | member, with `KEY_LOOKUP_AUTH` | Fetch public key bundle, with the account's prekeys if it has any |
 | GET | `/v1/identity/resolve/{share_code}` | member, with `KEY_LOOKUP_AUTH` | Resolve share code to keys |
-| PUT | `/v1/identity/me/keys` | ✓ | Rotate identity keys (all four must be new; proof-of-possession required), optionally with prekeys signed by the new keys; without them the account's published prekeys are deleted |
+| PUT | `/v1/identity/me/keys` | ✓ | Rotate identity keys (all four must be new; proof-of-possession required), optionally with prekeys signed by the new keys; without them the account's published prekeys are deleted. With prekeys, `fid` (the phone's Firebase installation ID) replaces the account's push target, and leaving it out clears it; without prekeys the push target stays |
 | PUT | `/v1/identity/me/prekeys` | ✓ | Publish the account's prekeys: temporary keys new chats start from, signed by its long-term keys |
 | DELETE | `/v1/identity/me` | ✓ | Delete identity and all associated data |
 | POST | `/v1/invites` | ✓ | Create a one-time invite (valid 7 days; 5 open per member, 10 a day) |

@@ -52,7 +52,8 @@ data class GroupMemberEntity(
  * One copy of a group packet for one recipient (ADR-32), from the moment it's queued until the
  * relay has it. Its [id] is the relay's client message id ([com.sotto.app.group.GroupIds.copyClientId]):
  * a retry sends the same sealed bytes under the same id, so a copy is never sent twice under
- * two ids and never re-encrypted once the ratchet has moved.
+ * two ids. Only a copy sealed for the recipient's prekeys is sealed again if it waits for days,
+ * still under its id: those keys don't last (docs/prekeys.md).
  */
 @Entity(
     tableName = "group_outbox",
@@ -66,7 +67,7 @@ data class GroupOutboxEntity(
     val recipientId: String,
     /** The packet's kind (GroupPacket.kind). */
     val kind: String,
-    /** The packet, until it's sealed. */
+    /** The packet, until it's sealed; until it's sent if it may have to be sealed again. */
     val packet: String?,
     /** The sealed copy (ratchet-encrypted), its nonce and signatures, until the relay has it. */
     val ciphertext: ByteArray? = null,
@@ -81,6 +82,8 @@ data class GroupOutboxEntity(
     val lastError: String? = null,
     val createdAt: Long,
     val updatedAt: Long,
+    /** When it was last sealed (epoch ms). */
+    val sealedAt: Long = 0,
 ) {
     override fun equals(other: Any?): Boolean = other is GroupOutboxEntity && other.id == id && other.state == state && other.updatedAt == updatedAt
     override fun hashCode(): Int = id.hashCode()

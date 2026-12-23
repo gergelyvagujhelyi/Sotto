@@ -35,6 +35,7 @@ import com.sotto.app.data.remote.dto.SendMessageResponse
  * POST   /v1/messages/ack                — acknowledge receipt of messages
  * POST   /v1/push/register               — register the push target (installation ID)
  * PUT    /v1/identity/me/keys            — rotate public keys
+ * PUT    /v1/identity/me/prekeys         — publish prekeys (docs/prekeys.md)
  */
 interface ApiService {
     companion object {
@@ -67,6 +68,8 @@ interface ApiService {
     suspend fun registerPushToken(request: PushTokenRequest)
     suspend fun sendCallSignal(request: CallSignalRequest): CallSignalResponse
     suspend fun getIceServers(): IceServersResponse
+    /** Publishes our prekeys in place of the last set. Throws [ApiHttpException] if the relay refuses them. */
+    suspend fun publishPrekeys(prekeys: com.sotto.app.data.remote.dto.PrekeysDto) {}
     suspend fun rotateKeys(request: KeyRotationRequest): KeyRotationResponse
     suspend fun deleteIdentity()
 

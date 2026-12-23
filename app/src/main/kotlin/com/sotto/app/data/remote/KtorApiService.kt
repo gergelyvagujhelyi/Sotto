@@ -586,6 +586,14 @@ class KtorApiService @Inject constructor(
         return response.body()
     }
 
+    override suspend fun publishPrekeys(prekeys: com.sotto.app.data.remote.dto.PrekeysDto) {
+        val response: HttpResponse = client.put("/v1/identity/me/prekeys") {
+            header("Authorization", "Bearer ${authToken()}")
+            setBody(prekeys)
+        }
+        if (!response.status.isSuccess()) throw ApiHttpException(response.status.value, "Publish prekeys failed: ${response.status}")
+    }
+
     override suspend fun rotateKeys(request: KeyRotationRequest): KeyRotationResponse {
         val response: HttpResponse = client.put("/v1/identity/me/keys") {
             header("Authorization", "Bearer ${authToken()}")

@@ -43,6 +43,13 @@ data class ContactEntity(
      * when the user adds them, or accepts a message request from them.
      */
     val groupOnly: Boolean = false,
+    /**
+     * This contact has published prekeys: a new chat with them never starts without (the relay
+     * could be hiding them). Kept when their keys change.
+     */
+    val publishesPrekeys: Boolean = false,
+    /** When their newest prekeys we saw were made (their clock, epoch ms), for [keyFingerprint]: older ones are refused. */
+    val prekeysCreated: Long = 0,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -62,7 +69,9 @@ data class ContactEntity(
             verifiedInPerson == other.verifiedInPerson &&
             inPersonWarned == other.inPersonWarned &&
             verifiedByCall == other.verifiedByCall &&
-            groupOnly == other.groupOnly
+            groupOnly == other.groupOnly &&
+            publishesPrekeys == other.publishesPrekeys &&
+            prekeysCreated == other.prekeysCreated
     }
 
     override fun hashCode(): Int {
@@ -82,6 +91,8 @@ data class ContactEntity(
         result = 31 * result + inPersonWarned.hashCode()
         result = 31 * result + verifiedByCall.hashCode()
         result = 31 * result + groupOnly.hashCode()
+        result = 31 * result + publishesPrekeys.hashCode()
+        result = 31 * result + prekeysCreated.hashCode()
         return result
     }
 }

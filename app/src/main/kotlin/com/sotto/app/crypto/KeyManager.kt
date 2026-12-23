@@ -6,6 +6,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.sotto.app.crypto.ratchet.SecretBytesReader
+import com.sotto.app.crypto.ratchet.SecretBytesWriter
 import com.sotto.app.domain.repository.KeyPair
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -97,7 +99,7 @@ class KeyManager @Inject constructor(
     private val fileKey: ByteArray by lazy {
         fileKeyStore.read(FILE_KEY) ?: run {
             // A new one only when there are no files it would have to open.
-            check(privateKeyDir.listFiles().isNullOrEmpty() && sessionDir.listFiles().isNullOrEmpty()) {
+            check(listOf(privateKeyDir, sessionDir, prekeyDir).all { it.listFiles().isNullOrEmpty() }) {
                 "The key for the secret files is missing"
             }
             ByteArray(32).also {
@@ -109,9 +111,13 @@ class KeyManager @Inject constructor(
 
     private val privateKeyDir get() = File(context.noBackupFilesDir, PRIVATE_KEY_DIR)
     private val sessionDir get() = File(context.noBackupFilesDir, SESSION_DIR)
+    private val prekeyDir get() = File(context.noBackupFilesDir, PREKEY_DIR)
 
     /** Session states, by [sessionFile] name. */
     private val sessions by lazy { SecretStore(sessionDir, RawKeyFileCipher { fileKey }) }
+
+    /** The private halves of our prekey sets, two files a set. */
+    private val prekeySecrets by lazy { SecretStore(prekeyDir, RawKeyFileCipher { fileKey }) }
 
     private val privateKeys: SecretStore by lazy {
         val store = SecretStore(privateKeyDir, RawKeyFileCipher { fileKey })
@@ -478,6 +484,81 @@ class KeyManager @Inject constructor(
     private fun sessionFile(sessionId: String): String =
         sessionId.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }
 
+    // ── Prekeys ──────────────────────────────────────────────────────
+
+    /**
+     * Stores the private halves of our prekey set [id]; the caller still wipes [secrets]. Throws if
+     * it can't. Under [wipeAll]'s lock: files written after a wipe would be left without the key
+     * that opens them, and no new account could be made ([fileKey]).
+     */
+    @Synchronized
+    fun savePrekeySecrets(id: String, secrets: PrekeySecrets) {
+        check(hasIdentity()) { "No account to store prekeys for" }
+        val x25519 = SecretBytesWriter().bytes(secrets.x25519Public).bytes(secrets.x25519Private).toByteArray()
+        val mlkem = SecretBytesWriter().bytes(secrets.mlkemPublic).bytes(secrets.mlkemPrivate).toByteArray()
+        try {
+            prekeySecrets.write(id + PREKEY_X25519, x25519)
+            prekeySecrets.write(id + PREKEY_MLKEM, mlkem)
+        } finally {
+            x25519.fill(0)
+            mlkem.fill(0)
+        }
+    }
+
+    /** The private halves of our prekey set [id], for the caller to wipe; null once deleted or never ours. */
+    fun loadPrekeySecrets(id: String): PrekeySecrets? {
+        if (!PREKEY_ID.matches(id)) return null // from a peer's message: never a file name as it is
+        val x25519 = prekeySecrets.read(id + PREKEY_X25519) ?: return null
+        var mlkem: ByteArray? = null
+        try {
+            mlkem = prekeySecrets.read(id + PREKEY_MLKEM) ?: return null
+            val x = SecretBytesReader(x25519)
+            val m = SecretBytesReader(mlkem)
+            return PrekeySecrets(x.bytes(), x.bytes(), m.bytes(), m.bytes())
+        } finally {
+            x25519.fill(0)
+            mlkem?.fill(0)
+        }
+    }
+
+    /** Our prekey sets, oldest first: public parts and signatures only. */
+    fun getPrekeySets(): List<OwnPrekeys> = encryptedPrefs.getString(KEY_PREKEY_SETS, null)?.let {
+        try {
+            kotlinx.serialization.json.Json.decodeFromString<List<OwnPrekeys>>(it)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }.orEmpty()
+
+    @Synchronized
+    fun storePrekeySets(sets: List<OwnPrekeys>) {
+        check(hasIdentity()) { "No account to store prekeys for" }
+        val stored = encryptedPrefs.edit()
+            .putString(KEY_PREKEY_SETS, kotlinx.serialization.json.Json.encodeToString(sets)).commit()
+        check(stored) { "Could not store the prekey list" }
+    }
+
+    private val foreignPrekeys by lazy {
+        kotlinx.coroutines.flow.MutableStateFlow(encryptedPrefs.getBoolean(KEY_FOREIGN_PREKEYS, false))
+    }
+
+    /**
+     * The relay held prekeys this phone didn't make: someone else may have our keys. The chat
+     * list says so until the user puts it away or gets new keys.
+     */
+    fun foreignPrekeysSeen(): kotlinx.coroutines.flow.StateFlow<Boolean> = foreignPrekeys
+
+    @Synchronized
+    fun setForeignPrekeysSeen(seen: Boolean) {
+        if (!hasIdentity()) return // wiped meanwhile: nothing to warn the next account of
+        encryptedPrefs.edit().putBoolean(KEY_FOREIGN_PREKEYS, seen).apply()
+        foreignPrekeys.value = seen
+    }
+
+    fun deletePrekeySecrets(id: String) {
+        prekeySecrets.delete(id + PREKEY_X25519, id + PREKEY_MLKEM)
+    }
+
     // ── Staged key rotation (crash-safe) ──────────────────────────────
 
     /**
@@ -611,7 +692,9 @@ class KeyManager @Inject constructor(
         encryptedPrefs.edit().clear().putBoolean(KEY_SESSION_STORAGE_V2, true).commit()
         privateKeys.deleteAll()
         sessions.deleteAll()
+        prekeySecrets.deleteAll()
         fileKeyStore.deleteAll()
+        foreignPrekeys.value = false
     }
 
     companion object {
@@ -634,6 +717,8 @@ class KeyManager @Inject constructor(
         private const val KEY_MLDSA_PRIVATE = "mldsa_priv"
         private const val KEY_CREATED_AT = "created_at"
         private const val KEY_DISPLAY_NAME = "display_name"
+        private const val KEY_PREKEY_SETS = "prekey_sets"
+        private const val KEY_FOREIGN_PREKEYS = "foreign_prekeys_seen"
         private const val PQC_PREFIX = "pqc_session_"
         // v1 session storage — only referenced by the legacy purge
         private const val SESSION_PREFIX = "session_id_"
@@ -655,6 +740,9 @@ class KeyManager @Inject constructor(
         /** Where the [SecretStore]s keep their files (in noBackupFilesDir), and the Keystore key. */
         private const val PRIVATE_KEY_DIR = "private_keys"
         private const val SESSION_DIR = "sessions"
+        private const val PREKEY_DIR = "prekeys"
+        private const val PREKEY_X25519 = "_x25519"
+        private const val PREKEY_MLKEM = "_mlkem"
         private const val FILE_KEY_DIR = "private_keys_file_key"
         private const val FILE_KEY = "file_key"
         private const val PRIVATE_KEY_ALIAS = "sotto_private_keys"

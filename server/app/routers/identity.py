@@ -317,7 +317,8 @@ async def rotate_keys(
     post-quantum key.
 
     ``prekeys``, signed by the new keys, replace the account's set in the same
-    transaction. An app that sends none (older ones) leaves the account without.
+    transaction, and ``fid`` its push target. An app that sends none (older ones)
+    leaves the account without, and its push target as it was.
     """
     # Before any signature check: failed attempts count too.
     if not await rotation_limiter.allow(x_user_id):
@@ -440,6 +441,10 @@ async def rotate_keys(
             new_pqc_encapsulation_key, new_pqc_signing_key,
         )
         await prekey_sets.store_set(db, x_user_id, request.prekeys, new_keys=True)
+        # Pushes go only to the phone that changed the keys. Older apps, which send no prekeys,
+        # don't say which that is: their registration stays, or they'd get none until restarted.
+        identity.fcm_fid = request.fid
+        identity.fcm_token = None
     else:
         await db.execute(delete(Prekeys).where(Prekeys.user_id == x_user_id))
 

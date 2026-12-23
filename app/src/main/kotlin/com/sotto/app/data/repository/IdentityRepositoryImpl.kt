@@ -22,6 +22,7 @@ import com.sotto.app.domain.repository.CryptoEngine
 import com.sotto.app.domain.repository.IdentityRepository
 import com.sotto.app.domain.repository.KeyPair
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -42,6 +43,8 @@ class IdentityRepositoryImpl @Inject constructor(
     private val sessionResetSender: SessionResetSender,
     private val keyVerifier: com.sotto.app.crypto.ContactKeyVerifier,
     private val contactNames: ContactNameStore,
+    private val prekeyManager: com.sotto.app.crypto.PrekeyManager,
+    private val pushTokenRepository: com.sotto.app.domain.repository.PushTokenRepository,
 ) : IdentityRepository {
 
     override suspend fun hasIdentity(): Boolean = keyManager.hasIdentity()
@@ -76,7 +79,7 @@ class IdentityRepositoryImpl @Inject constructor(
         if (!keyManager.hasStagedKeys()) return@withContext true
         if (keyManager.isRotationConfirmedByServer()) {
             promoteConfirmedRotation()
-            notifyContactsOfRotation()
+            finishRotation()
             return@withContext true
         }
         val staged = keyManager.getStagedPublicSigningKey()
@@ -101,7 +104,7 @@ class IdentityRepositoryImpl @Inject constructor(
             // The server took the rotation; we just never saw its answer.
             keyManager.markRotationConfirmedByServer()
             promoteConfirmedRotation()
-            notifyContactsOfRotation()
+            finishRotation()
         } else {
             // Server still has the old keys (or none): the rotation did not happen.
             keyManager.clearStagedKeys()
@@ -118,13 +121,33 @@ class IdentityRepositoryImpl @Inject constructor(
             }
         }
         keyManager.clearAllPeerSessionFlags()
+        keyManager.setForeignPrekeysSeen(false)
         cryptoEngine.clearAllSessions()
+    }
+
+    /**
+     * What follows once the new keys are in use. Contacts aren't kept waiting for the rest: if the
+     * app is closed meanwhile, the next start does that, but nothing tells contacts again.
+     *
+     * The key change took our push target along, but Firebase may have given a new one since, and
+     * registering that with the old keys failed: it's registered once more. With no ID yet there
+     * is nothing to register (FcmService does it when one comes).
+     */
+    private suspend fun finishRotation() = kotlinx.coroutines.coroutineScope {
+        launch { kotlinx.coroutines.withTimeoutOrNull(RENEW_TIMEOUT_MS) { runCatching { prekeyManager.refresh() } } }
+        launch {
+            kotlinx.coroutines.withTimeoutOrNull(RENEW_TIMEOUT_MS) {
+                runCatching { pushTokenRepository.registerAgain() }
+            }
+        }
+        notifyContactsOfRotation()
     }
 
     private val rotationMutex = kotlinx.coroutines.sync.Mutex()
 
     private companion object {
         const val ROTATION_SETTLE_DELAY_MS = 3_000L
+        const val RENEW_TIMEOUT_MS = 20_000L
     }
 
     override suspend fun getIdentity(): Identity? {
@@ -305,22 +328,58 @@ class IdentityRepositoryImpl @Inject constructor(
         // Establish the crypto session BEFORE persisting a new contact, so a failure
         // doesn't leave an orphaned contact without a working session.
         if (existing == null) {
-            val info = cryptoEngine.ensureSession(keys.toPeerKeys())
-            keyManager.setPeerPqcEstablished(keys.userId, info.pqcEstablished)
-            contactDao.upsert(contactEntity.copy(pqcEstablished = info.pqcEstablished))
+            saveAdded(startSession(keys, contactEntity))
         } else if (keysReplacedByShareCode) {
             // Sessions were bound to the old keys; start over with the confirmed ones.
             cryptoEngine.deleteSession(keys.userId)
             keyManager.clearPeerSessionFlags(keys.userId)
-            val info = cryptoEngine.ensureSession(keys.toPeerKeys())
-            keyManager.setPeerPqcEstablished(keys.userId, info.pqcEstablished)
-            contactDao.upsert(contactEntity.copy(pqcEstablished = info.pqcEstablished))
+            saveAdded(startSession(keys, contactEntity.copy(prekeysCreated = 0)))
             recordKeyChangeConfirmed(keys.userId)
         } else {
             contactDao.upsert(contactEntity)
         }
 
         return contactEntity.toContact().copy(verified = true)
+    }
+
+    /**
+     * Starts a session from the contact's prekeys, which the share code's answer doesn't have.
+     * If they can't be had now, there's no session yet: the first message starts it, and asks
+     * again. Returns [contact] with what was learned.
+     */
+    private suspend fun startSession(keys: VerifiedKeys, contact: ContactEntity): ContactEntity {
+        if (!keyVerifier.fetchPrekeys(keys)) return contact.copy(pqcEstablished = false)
+        val info = cryptoEngine.ensureSession(keys.toPeerKeys())
+        keyManager.setPeerPqcEstablished(keys.userId, info.pqcEstablished)
+        return contact.copy(
+            pqcEstablished = info.pqcEstablished,
+            publishesPrekeys = contact.publishesPrekeys || keys.prekeys != null,
+            prekeysCreated = maxOf(contact.prekeysCreated, keys.prekeys?.createdMs ?: 0),
+        )
+    }
+
+    /**
+     * Stores [added], whose session took a request to the relay: a message from them may have
+     * come meanwhile and brought their name. Only what adding them says is written over that.
+     */
+    private suspend fun saveAdded(added: ContactEntity) {
+        val now = contactDao.getByUserId(added.userId)
+        val sameKeys = now?.keyFingerprint == added.keyFingerprint
+        contactDao.upsert(
+            now?.copy(
+                verified = added.verified,
+                verifiedInPerson = added.verifiedInPerson,
+                verifiedByCall = added.verifiedByCall,
+                publicIdentityKey = added.publicIdentityKey,
+                publicSigningKey = added.publicSigningKey,
+                pqcSigningKey = added.pqcSigningKey,
+                keyFingerprint = added.keyFingerprint,
+                groupOnly = added.groupOnly,
+                pqcEstablished = added.pqcEstablished || (sameKeys && now.pqcEstablished),
+                publishesPrekeys = added.publishesPrekeys || now.publishesPrekeys,
+                prekeysCreated = if (sameKeys) maxOf(added.prekeysCreated, now.prekeysCreated) else added.prekeysCreated,
+            ) ?: added,
+        )
     }
 
     override fun getContacts(): Flow<List<Contact>> {
@@ -379,50 +438,58 @@ class IdentityRepositoryImpl @Inject constructor(
             Base64.NO_WRAP,
         )
 
-        // Stage new keys locally BEFORE the server call so that if the server
-        // accepts but the app crashes before local promotion, the next launch
-        // can recover by promoting the staged keys.
-        keyManager.stageIdentityKeyPair(newKeyPair)
-        keyManager.stagePqcKeys(newPqcEk.encapsulationKey, newPqcEk.decapsulationKey)
-        keyManager.stageMlDsaKeys(newMlDsa.publicKey, newMlDsa.privateKey)
-
-        // Zeroize PQC private keys now that staging and proof signing are done
-        newPqcEk.decapsulationKey.fill(0)
-        newMlDsa.privateKey.fill(0)
-
-        // Endorse the new key set with the CURRENT keys. Contacts only accept new
-        // keys for us if this endorsement verifies against the keys they trust.
-        val previousFingerprint = keyManager.withIdentityKeyPair { currentKeys ->
-            KeyFingerprint.compute(
-                currentKeys.publicIdentityKey,
-                currentKeys.publicSigningKey,
-                currentPqcEk,
-                currentMlDsa,
-            )
-        } ?: throw IllegalStateException("No local identity")
-        val newFingerprint = KeyFingerprint.compute(
-            newKeyPair.publicIdentityKey,
-            newKeyPair.publicSigningKey,
-            newPqcEk.encapsulationKey,
-            newMlDsa.publicKey,
-        )
-        val localUserId = keyManager.getUserId() ?: throw IllegalStateException("No identity")
-        val rotationPayload = KeyFingerprint.rotationPayload(localUserId, previousFingerprint, newFingerprint)
-        val rotationSigB64 = Base64.encodeToString(keyManager.sign(rotationPayload), Base64.NO_WRAP)
-        val rotationPqcSigB64 = run {
-            val mlDsaPriv = keyManager.getMlDsaPrivateKey()
-                ?: throw IllegalStateException("ML-DSA key missing — cannot endorse rotation")
-            try {
-                Base64.encodeToString(pqcProvider.sign(rotationPayload, mlDsaPriv), Base64.NO_WRAP)
-            } finally {
-                mlDsaPriv.fill(0)
-            }
-        }
-
-        // From here on the outcome must be settled even if the screen is left:
-        // a cancelled call may still have reached the server.
+        // From here on the outcome must be settled even if the screen is left: staged keys nobody
+        // sent would hold up everything that waits for a key change, and a cancelled call may
+        // still have reached the server.
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-            completeRotation(
+            val (request, newFingerprint) = try {
+                // Stage new keys locally BEFORE the server call so that if the server
+                // accepts but the app crashes before local promotion, the next launch
+                // can recover by promoting the staged keys.
+                keyManager.stageIdentityKeyPair(newKeyPair)
+                keyManager.stagePqcKeys(newPqcEk.encapsulationKey, newPqcEk.decapsulationKey)
+                keyManager.stageMlDsaKeys(newMlDsa.publicKey, newMlDsa.privateKey)
+
+                // Endorse the new key set with the CURRENT keys. Contacts only accept new
+                // keys for us if this endorsement verifies against the keys they trust.
+                val previousFingerprint = keyManager.withIdentityKeyPair { currentKeys ->
+                    KeyFingerprint.compute(
+                        currentKeys.publicIdentityKey,
+                        currentKeys.publicSigningKey,
+                        currentPqcEk,
+                        currentMlDsa,
+                    )
+                } ?: throw IllegalStateException("No local identity")
+                val newFingerprint = KeyFingerprint.compute(
+                    newKeyPair.publicIdentityKey,
+                    newKeyPair.publicSigningKey,
+                    newPqcEk.encapsulationKey,
+                    newMlDsa.publicKey,
+                )
+                val localUserId = keyManager.getUserId() ?: throw IllegalStateException("No identity")
+                // Prekeys signed by the new keys go with them: the relay replaces both at once.
+                val prekeys = prekeyManager.makeForNewKeys(
+                    localUserId, newFingerprint,
+                    signEd25519 = { data ->
+                        java.security.Signature.getInstance("Ed25519", "BC").run {
+                            initSign(newPrivKey)
+                            update(data)
+                            sign()
+                        }
+                    },
+                    signMlDsa = { data -> pqcProvider.sign(data, newMlDsa.privateKey) },
+                )
+                val rotationPayload = KeyFingerprint.rotationPayload(localUserId, previousFingerprint, newFingerprint)
+                val rotationSigB64 = Base64.encodeToString(keyManager.sign(rotationPayload), Base64.NO_WRAP)
+                val rotationPqcSigB64 = run {
+                    val mlDsaPriv = keyManager.getMlDsaPrivateKey()
+                        ?: throw IllegalStateException("ML-DSA key missing — cannot endorse rotation")
+                    try {
+                        Base64.encodeToString(pqcProvider.sign(rotationPayload, mlDsaPriv), Base64.NO_WRAP)
+                    } finally {
+                        mlDsaPriv.fill(0)
+                    }
+                }
                 KeyRotationRequest(
                     publicSigningKey = newSignB64,
                     publicIdentityKey = newIdB64,
@@ -433,9 +500,20 @@ class IdentityRepositoryImpl @Inject constructor(
                     rotationPrevFingerprint = KeyFingerprint.toHex(previousFingerprint),
                     rotationSignature = rotationSigB64,
                     rotationPqcSignature = rotationPqcSigB64,
-                ),
-                newFingerprint,
-            )
+                    prekeys = prekeys,
+                    fid = runCatching { pushTokenRepository.installationId() }.getOrNull(),
+                ) to newFingerprint
+            } catch (e: Exception) {
+                // Nothing was sent: the current keys stay.
+                keyManager.clearStagedKeys()
+                throw e
+            } finally {
+                // Staging and signing are done: the new private keys aren't needed here.
+                newKeyPair.wipePrivateKeys()
+                newPqcEk.decapsulationKey.fill(0)
+                newMlDsa.privateKey.fill(0)
+            }
+            completeRotation(request, newFingerprint)
         }
     }
 
@@ -469,7 +547,7 @@ class IdentityRepositoryImpl @Inject constructor(
             android.util.Log.e("IdentityRepo", "Server share code does not match local key fingerprint")
         }
         promoteConfirmedRotation()
-        notifyContactsOfRotation()
+        finishRotation()
     }
 
     /**
@@ -574,6 +652,10 @@ class IdentityRepositoryImpl @Inject constructor(
     override suspend fun setMyName(name: String?) {
         keyManager.storeDisplayName(DisplayNames.sanitize(name))
     }
+
+    override fun observeKeysMisused(): Flow<Boolean> = keyManager.foreignPrekeysSeen()
+
+    override fun dismissKeysMisused() = keyManager.setForeignPrekeysSeen(false)
 
     private fun ContactEntity.toContact() = Contact(
         userId = userId,

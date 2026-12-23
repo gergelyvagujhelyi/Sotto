@@ -69,6 +69,8 @@ class GroupRepositoryTest {
         var postTakesMs = 0L
         /** Seals per recipient: a retry must not seal a copy again. */
         val seals = mutableMapOf<String, Int>()
+        /** Sessions still unanswered: their copies are sealed for the recipient's prekeys. */
+        var unanswered = false
         /** Sealing for these finds an endorsed key change (as MessageRepositoryImpl.recordRemoteRotation reports it). */
         val rotatedOnSeal = mutableSetOf<String>()
         val uploads = mutableListOf<List<String>>()
@@ -82,7 +84,7 @@ class GroupRepositoryTest {
                 contactDao.getByUserId(peerId) ?: throw SecurityException("No keys pinned for $peerId")
                 seals[peerId] = (seals[peerId] ?: 0) + 1
                 if (peerId in rotatedOnSeal) repo.keysRotated(peerId)
-                return GroupTransport.Sealed(plaintext.toByteArray(), byteArrayOf(seals[peerId]!!.toByte()), "sig", "pq")
+                return GroupTransport.Sealed(plaintext.toByteArray(), byteArrayOf(seals[peerId]!!.toByte()), "sig", "pq", usesPrekeys = unanswered)
             }
 
             override suspend fun post(peerId: String, sealed: GroupTransport.Sealed, clientMessageId: String): com.sotto.app.data.remote.dto.SendMessageResponse {
@@ -127,6 +129,14 @@ class GroupRepositoryTest {
             override fun noteSent(createdAt: Long) { notedSent += createdAt }
         }
 
+        /** What the relay can say about deliveries; null: it can't be asked. */
+        var delivered: List<Pair<String, String>>? = emptyList()
+        val receiptManager = mockk<ReceiptManager>(relaxed = true) {
+            io.mockk.coEvery { fetchDeliveries() } coAnswers {
+                delivered?.forEach { (who, relayId) -> repo.onDelivered(who, listOf(relayId)) }
+                delivered != null
+            }
+        }
         val fileDrop = mockk<FileDrop>(relaxed = true)
         val transfers = mockk<FileTransfers>(relaxed = true)
 
@@ -146,7 +156,7 @@ class GroupRepositoryTest {
             },
             fileDrop = fileDrop,
             transfers = transfers,
-            receipts = { mockk(relaxed = true) },
+            receipts = { receiptManager },
         ).apply { sendContext = kotlin.coroutines.EmptyCoroutineContext }
 
         /** Makes [other] a contact of this phone (added and accepted). */
@@ -462,6 +472,74 @@ class GroupRepositoryTest {
         // Once for each, however often it was tried.
         assertEquals(1, bjorn.texts(id).size)
         assertEquals(1, cecilia.texts(id).size)
+    }
+
+    @Test
+    fun `a copy sealed for prekeys is sealed again once it has waited for days, and only such a copy`() = runTest {
+        val id = fika()
+        for (unanswered in listOf(true, false)) {
+            astrid.unanswered = unanswered
+            relay.failFor += "cecilia"
+            astrid.repo.sendText(id, "Fika?")
+            val row = astrid.messageDao.messagesIn(id).last { it.state == MessageState.FAILED.name }
+            val seals = astrid.seals.getValue("cecilia")
+
+            relay.clock += 24L * 60 * 60 * 1000
+            astrid.repo.retry(row.id)
+            assertEquals("a day is fine", seals, astrid.seals["cecilia"])
+
+            relay.clock += 49L * 24 * 60 * 60 * 1000
+            relay.failFor.clear()
+            relay.posted.clear()
+            astrid.repo.retry(row.id)
+            assertEquals(if (unanswered) seals + 1 else seals, astrid.seals["cecilia"])
+            assertEquals(listOf("cecilia"), relay.posted.map { it.to })
+            assertEquals(MessageState.SENT.name, astrid.messageDao.getById(row.id)!!.state)
+            val copy = astrid.groupDao.getCopiesForMessage(row.id).single { it.recipientId == "cecilia" }
+            assertEquals("nothing of it stays once it's sent", listOf(null, null), listOf(copy.packet, copy.ciphertext))
+        }
+    }
+
+    @Test
+    fun `a copy that did arrive isn't sealed and sent again, nor one the relay can't be asked about`() = runTest {
+        val id = fika()
+        astrid.unanswered = true
+        relay.failFor += "cecilia"
+        astrid.repo.sendText(id, "Fika?")
+        val row = astrid.messageDao.messagesIn(id).single()
+        suspend fun copy() = astrid.groupDao.getCopiesForMessage(row.id).single { it.recipientId == "cecilia" }
+        val seals = astrid.seals.getValue("cecilia")
+        relay.failFor.clear()
+        relay.posted.clear()
+        relay.clock -= 365L * 24 * 60 * 60 * 1000 // the date was wrong when it was sealed
+
+        astrid.delivered = null
+        astrid.repo.retry(row.id)
+        assertEquals("failed", copy().state)
+
+        astrid.delivered = listOf("cecilia" to copy().relayId)
+        astrid.repo.retry(row.id)
+        assertEquals("delivered", copy().state)
+        assertEquals("nothing of it stays", listOf(null, null), listOf(copy().packet, copy().ciphertext))
+        assertEquals(seals, astrid.seals["cecilia"])
+        assertTrue(relay.posted.isEmpty())
+    }
+
+    @Test
+    fun `a receipt that overtakes the relay's answer isn't undone when the answer never comes`() = runTest {
+        val id = fika()
+        relay.failFor += "cecilia"
+        astrid.repo.sendText(id, "Fika?")
+        val row = astrid.messageDao.messagesIn(id).single()
+        val copy = astrid.groupDao.getCopiesForMessage(row.id).single { it.recipientId == "cecilia" }
+        relay.holdFor += "cecilia"
+        val retry = launch { astrid.repo.retry(row.id) }
+        testScheduler.runCurrent()
+        astrid.repo.onDelivered("cecilia", listOf(copy.relayId))
+        relay.gate.complete(Unit) // the post fails now
+        retry.join()
+        assertEquals("delivered", astrid.groupDao.getCopy(copy.id)!!.state)
+        assertTrue(astrid.messageDao.getById(row.id)!!.state != MessageState.FAILED.name)
     }
 
     @Test

@@ -52,6 +52,10 @@ interface CryptoEngine {
      * True if [encrypt] would use an existing session for [peer] (one bound to
      * this identity key that can send), i.e. it would not need to start a new
      * session and therefore does not need the peer's ML-KEM key.
+     *
+     * False also for a session the peer hasn't answered for a week: every message still names
+     * the prekeys it began with, which the peer deletes at some point. The next [encrypt] needs
+     * keys that were just looked up, and starts over if the peer has newer prekeys.
      */
     suspend fun hasSendableSession(peer: PeerKeys): Boolean
 
@@ -68,6 +72,8 @@ data class PeerKeys(
     val publicIdentityKey: ByteArray,
     /** ML-KEM encapsulation key (post-quantum). Empty if the peer has none. */
     val pqcEncapsulationKey: ByteArray = ByteArray(0),
+    /** The peer's prekeys, checked against its keys: a new session starts from them. Null if it has none. */
+    val prekeys: com.sotto.app.crypto.PublicPrekeys? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

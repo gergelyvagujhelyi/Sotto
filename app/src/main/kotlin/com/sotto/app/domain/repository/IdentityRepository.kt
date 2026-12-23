@@ -38,6 +38,12 @@ interface IdentityRepository {
 
     /** Set or (with null or blank) clear the user's own name. */
     suspend fun setMyName(name: String?)
+
+    /** Someone else seems to have used our keys (PrekeyManager): the chat list offers new ones. */
+    fun observeKeysMisused(): Flow<Boolean>
+
+    /** The user put that warning away. */
+    fun dismissKeysMisused()
 }
 
 /** The account [userId] has no post-quantum keys: Sotto no longer talks to such accounts. */

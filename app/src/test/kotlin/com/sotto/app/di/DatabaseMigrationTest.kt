@@ -96,11 +96,12 @@ class DatabaseMigrationTest {
             }
         }
 
+    /** Since schema 23 Room leaves "notNull" out where it is false. */
     private fun expectedColumns(entity: JsonObject): Set<Column> {
         val pk = entity["primaryKey"]!!.jsonObject["columnNames"]!!.jsonArray.map { it.jsonPrimitive.content }
         return entity["fields"]!!.jsonArray.map { it.jsonObject }.map {
             val name = it["columnName"]!!.jsonPrimitive.content
-            Column(name, it["affinity"]!!.jsonPrimitive.content, it["notNull"]!!.jsonPrimitive.boolean, pk.indexOf(name) + 1)
+            Column(name, it["affinity"]!!.jsonPrimitive.content, (it["notNull"]?.jsonPrimitive?.boolean == true), pk.indexOf(name) + 1)
         }.toSet()
     }
 

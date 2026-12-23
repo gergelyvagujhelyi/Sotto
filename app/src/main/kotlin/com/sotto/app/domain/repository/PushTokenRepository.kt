@@ -15,6 +15,15 @@ interface PushTokenRepository {
     /** Tell the server the installation ID FCM registered (FirebaseMessagingService.onRegistered). */
     suspend fun registerInstallationId(installationId: String)
 
+    /** This device's newest known installation ID, to go along with a key change; null if there's none yet. */
+    suspend fun installationId(): String? = null
+
+    /**
+     * Tell the relay [installationId] again although this run already did, without asking Firebase.
+     * Does nothing if there's none yet.
+     */
+    suspend fun registerAgain() {}
+
     /** Forget the locally stored registration (local data wipe). */
     suspend fun clearLocal()
 

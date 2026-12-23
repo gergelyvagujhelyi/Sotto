@@ -218,23 +218,35 @@ interface GroupDao {
     @Query("SELECT * FROM group_outbox WHERE recipientId = :recipientId AND relayId IN (:relayIds)")
     suspend fun findByRelayIds(recipientId: String, relayIds: List<String>): List<GroupOutboxEntity>
 
+    /** The packet stays only if the copy may have to be sealed again ([keepPacket]). */
     @Query(
         "UPDATE group_outbox SET ciphertext = :ciphertext, nonce = :nonce, signature = :signature, " +
-            "pqcSignature = :pqcSignature, packet = NULL, state = 'sealed', updatedAt = :now WHERE id = :id",
+            "pqcSignature = :pqcSignature, packet = CASE WHEN :keepPacket THEN packet ELSE NULL END, " +
+            "state = 'sealed', sealedAt = :now, updatedAt = :now WHERE id = :id AND state NOT IN ('delivered', 'read')",
     )
-    suspend fun setSealed(id: String, ciphertext: ByteArray, nonce: ByteArray, signature: String, pqcSignature: String, now: Long)
+    suspend fun setSealed(id: String, ciphertext: ByteArray, nonce: ByteArray, signature: String, pqcSignature: String, keepPacket: Boolean, now: Long)
 
     /** The relay has it: the sealed bytes aren't needed any more. */
     @Query(
         "UPDATE group_outbox SET state = 'sent', ciphertext = NULL, nonce = NULL, signature = NULL, " +
-            "pqcSignature = NULL, packet = NULL, lastError = NULL, updatedAt = :now WHERE id = :id",
+            "pqcSignature = NULL, packet = NULL, lastError = NULL, updatedAt = :now WHERE id = :id AND state NOT IN ('delivered', 'read')",
     )
     suspend fun setSent(id: String, now: Long)
 
-    @Query("UPDATE group_outbox SET state = :state, attempts = attempts + 1, lastError = :error, updatedAt = :now WHERE id = :id")
+    @Query("UPDATE group_outbox SET state = :state, attempts = attempts + 1, lastError = :error, updatedAt = :now WHERE id = :id AND state NOT IN ('delivered', 'read')")
     suspend fun setFailed(id: String, state: String, error: String?, now: Long)
 
-    @Query("UPDATE group_outbox SET state = :state, updatedAt = :now WHERE id = :id")
+    /**
+     * The recipient has it ([state] delivered or read): as [setSent], also if the relay's answer
+     * was lost. The others here leave such a copy alone: its receipt can overtake that answer.
+     */
+    @Query(
+        "UPDATE group_outbox SET state = :state, ciphertext = NULL, nonce = NULL, signature = NULL, " +
+            "pqcSignature = NULL, packet = NULL, lastError = NULL, updatedAt = :now WHERE id = :id",
+    )
+    suspend fun setArrived(id: String, state: String, now: Long)
+
+    @Query("UPDATE group_outbox SET state = :state, updatedAt = :now WHERE id = :id AND state NOT IN ('delivered', 'read')")
     suspend fun setState(id: String, state: String, now: Long)
 
     @Query("DELETE FROM group_outbox WHERE groupId = :groupId")

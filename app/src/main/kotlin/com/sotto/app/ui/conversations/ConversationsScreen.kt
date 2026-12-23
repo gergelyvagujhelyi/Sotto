@@ -82,6 +82,7 @@ fun ConversationsScreen(
     val trust by viewModel.trust.collectAsState()
     val groups by viewModel.groups.collectAsState()
     val invitations by viewModel.groupInvitations.collectAsState()
+    val keysMisused by viewModel.keysMisused.collectAsState()
     val pollLifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(pollLifecycleOwner) {
         pollLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -119,6 +120,8 @@ fun ConversationsScreen(
         backgroundOffer = com.sotto.app.connection.backgroundOffer(restricted, offerState, now),
         onAllowBackground = { BackgroundActivity.requestUnrestricted(context) },
         onDismissBackgroundOffer = viewModel::dismissBackgroundOffer,
+        keysMisused = keysMisused,
+        onDismissKeysMisused = viewModel::dismissKeysMisused,
     )
 }
 
@@ -161,9 +164,17 @@ fun ConversationsContent(
     backgroundOffer: com.sotto.app.connection.BackgroundOffer? = null,
     onAllowBackground: () -> Unit = {},
     onDismissBackgroundOffer: () -> Unit = {},
+    /** Someone else may have the user's keys: say so, above everything else. */
+    keysMisused: Boolean = false,
+    onDismissKeysMisused: () -> Unit = {},
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val listState = rememberLazyListState()
+    // The list keeps its first row in place when one comes in above it: the warning would be out of sight.
+    // Only from the very top (or right below the warning): a list scrolled further stays where it is.
+    LaunchedEffect(keysMisused) {
+        if (keysMisused && listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) listState.scrollToItem(0)
+    }
     val fabExpanded by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
     val isEmpty = conversations.isEmpty() && messageRequests.isEmpty() && groups.isEmpty() && groupInvitations.isEmpty()
     // Chats and groups in one list, newest first.
@@ -201,6 +212,9 @@ fun ConversationsContent(
         ) { padding ->
             if (isEmpty) {
                 Column(Modifier.padding(padding)) {
+                    if (keysMisused) {
+                        KeysMisusedCard(onSettings, onDismissKeysMisused, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    }
                     if (backgroundOffer != null) {
                         BackgroundOfferCard(
                             offer = backgroundOffer,
@@ -230,6 +244,14 @@ fun ConversationsContent(
                     // Keys are namespaced: conversation ids come from the relay, so a raw
                     // id must never be able to equal another row's key (duplicate keys
                     // crash the list).
+                    if (keysMisused) {
+                        item(key = "h:keys") {
+                            KeysMisusedCard(
+                                onSettings, onDismissKeysMisused,
+                                Modifier.animateItem().padding(horizontal = 16.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
                     if (backgroundOffer != null) {
                         item(key = "h:background") {
                             BackgroundOfferCard(
@@ -345,6 +367,35 @@ private fun groupStatusLine(group: Group): String = when (group.status) {
     com.sotto.app.domain.model.GroupStatus.REMOVED -> stringResource(R.string.group_status_removed)
     com.sotto.app.domain.model.GroupStatus.ENDED -> stringResource(R.string.group_status_ended)
     else -> stringResource(R.string.group_status_new)
+}
+
+/** The relay held prekeys this phone didn't make (PrekeyManager): new keys, in Settings, shut the other one out. */
+@Composable
+private fun KeysMisusedCard(onSettings: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    AppCard(modifier = modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.conversations_keys_title), style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            stringResource(R.string.conversations_keys_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+            com.sotto.app.ui.components.SoftButton(
+                text = stringResource(R.string.conversations_keys_dismiss),
+                onClick = onDismiss,
+                compact = true,
+                modifier = Modifier.weight(1f),
+            )
+            com.sotto.app.ui.components.PrimaryButton(
+                text = stringResource(R.string.common_settings),
+                onClick = onSettings,
+                compact = true,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
 }
 
 /**

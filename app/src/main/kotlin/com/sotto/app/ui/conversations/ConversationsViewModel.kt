@@ -36,6 +36,12 @@ class ConversationsViewModel @Inject constructor(
 
     fun dismissBackgroundOffer() = backgroundOffers.dismiss()
 
+    /** Someone else may have the user's keys: a card says so and leads to Settings. */
+    val keysMisused: StateFlow<Boolean> =
+        identityRepository.observeKeysMisused().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun dismissKeysMisused() = identityRepository.dismissKeysMisused()
+
     /** Groups the user is in (or was), for the chat list. */
     val groups: StateFlow<List<com.sotto.app.domain.model.Group>> =
         groupRepository.observeGroups()

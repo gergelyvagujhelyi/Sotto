@@ -43,6 +43,12 @@ data class RatchetState(
     /** Initiator only: true once the responder has replied. Until then every
      *  outgoing message carries the [SessionInit] data. */
     var confirmed: Boolean = false,
+    /** Initiator only, until confirmed: the peer's prekeys this session started from. */
+    var prekeyId: String? = null,
+    /** Initiator only, until confirmed: our one-time public key, sent with [prekeyId]. */
+    var pendingEphemeralKey: ByteArray? = null,
+    /** Initiator only: when the peer's prekeys were last looked up for this session (epoch ms). */
+    var prekeysCheckedAt: Long = 0,
 ) {
     /** Independent copy (all key material duplicated) for transactional decryption. */
     fun deepCopy(): RatchetState = RatchetState(
@@ -60,6 +66,9 @@ data class RatchetState(
         sessionTag = sessionTag,
         isInitiator = isInitiator,
         confirmed = confirmed,
+        prekeyId = prekeyId,
+        pendingEphemeralKey = pendingEphemeralKey?.copyOf(),
+        prekeysCheckedAt = prekeysCheckedAt,
     )
 
     /** Best-effort zeroization of all secret material in this state. */

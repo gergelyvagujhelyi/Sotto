@@ -60,7 +60,10 @@ internal class SecretStore(
 
     @Synchronized
     fun delete(vararg names: String) {
-        names.forEach { File(dir, checkName(it)).delete() }
+        names.forEach {
+            File(dir, checkName(it)).delete()
+            File(dir, "$it.tmp").delete() // left by a write that was cut off
+        }
     }
 
     @Synchronized
