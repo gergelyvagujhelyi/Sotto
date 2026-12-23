@@ -30,6 +30,16 @@ class PqcKeys:
         }
 
 
+def new_identity_key_b64() -> str:
+    """A new X25519 identity key, public part, as the app sends it (SPKI)."""
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    return base64.b64encode(X25519PrivateKey.generate().public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )).decode()
+
+
 def generate_pqc_keys() -> PqcKeys:
     from pqcrypto.kem.ml_kem_768 import keygen as kem_keygen
     from pqcrypto.sign.ml_dsa_65 import keygen as dsa_keygen

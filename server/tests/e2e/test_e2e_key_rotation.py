@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives import serialization
 from httpx import AsyncClient
 
 from tests.e2e.conftest import User, bootstrap_user
-from tests.auth_helpers import FAKE_PQC_SIGNATURE
+from tests.auth_helpers import FAKE_PQC_SIGNATURE, new_identity_key_b64
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -37,7 +37,7 @@ def _ed25519_proof(new_private: Ed25519PrivateKey, new_pub_b64: str) -> str:
 async def test_rotate_keys_then_reauth(client: AsyncClient, alice: User):
     """After rotation, old key is rejected and new key works."""
     new_pk, new_pub_b64 = _new_ed25519()
-    new_id_key = base64.b64encode(b"rotated_identity_key!").decode()
+    new_id_key = new_identity_key_b64()
     proof = _ed25519_proof(new_pk, new_pub_b64)
     new_pqc, pqc_fields = alice.new_pqc()
 
@@ -69,7 +69,7 @@ async def test_rotate_keys_then_reauth(client: AsyncClient, alice: User):
 async def test_rotate_updates_key_bundle(client: AsyncClient, alice: User):
     """After rotation, the key bundle endpoint returns the new keys."""
     new_pk, new_pub_b64 = _new_ed25519()
-    new_id_key = base64.b64encode(b"new_bundle_id_key!!!").decode()
+    new_id_key = new_identity_key_b64()
     proof = _ed25519_proof(new_pk, new_pub_b64)
     new_pqc, pqc_fields = alice.new_pqc()
 
@@ -98,7 +98,7 @@ async def test_rotate_updates_share_code(client: AsyncClient, alice: User):
     old_share_code = alice.share_code
 
     new_pk, new_pub_b64 = _new_ed25519()
-    new_id_key = base64.b64encode(b"different_id_key!!!!").decode()
+    new_id_key = new_identity_key_b64()
     proof = _ed25519_proof(new_pk, new_pub_b64)
     _, pqc_fields = alice.new_pqc()
 
@@ -154,7 +154,7 @@ async def test_rotate_with_pqc_keys(client: AsyncClient, alice: User):
     from pqcrypto.sign.ml_dsa_65 import keygen as dsa_keygen, sign as dsa_sign
 
     new_pk, new_pub_b64 = _new_ed25519()
-    new_id_key = base64.b64encode(b"pqc_rotated_id_key!!").decode()
+    new_id_key = new_identity_key_b64()
     ed_proof = _ed25519_proof(new_pk, new_pub_b64)
 
     new_kem_pub_b64 = base64.b64encode(kem_keygen()[0]).decode()
@@ -333,7 +333,7 @@ async def test_delete_identity_clears_everything(client: AsyncClient):
 
 async def _rotate(client: AsyncClient, user: User, *, good_proof: bool = True) -> int:
     new_pk, new_pub_b64 = _new_ed25519()
-    new_id_key = base64.b64encode(new_pub_b64.encode()[:24]).decode()
+    new_id_key = new_identity_key_b64()
     proof_key = new_pk if good_proof else _new_ed25519()[0]
     new_pqc, pqc_fields = user.new_pqc()
     resp = await client.put(

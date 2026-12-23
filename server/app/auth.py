@@ -115,6 +115,14 @@ def extract_x25519_raw_pk(key_bytes: bytes) -> Optional[bytes]:
     return _extract_raw_pk(key_bytes, _X25519_RAW_PK_LEN, _X25519_SPKI_HEADER)
 
 
+_ED25519_SPKI_HEADER = bytes.fromhex("302a300506032b6570032100")
+
+
+def extract_ed25519_raw_pk(key_bytes: bytes) -> Optional[bytes]:
+    """Raw Ed25519 public key from X509/SPKI DER or raw encoding, else None."""
+    return _extract_raw_pk(key_bytes, 32, _ED25519_SPKI_HEADER)
+
+
 def _extract_mldsa_raw_pk(key_bytes: bytes) -> Optional[bytes]:
     """Extract raw ML-DSA-65 public key from X509/SPKI DER or raw encoding."""
     return _extract_raw_pk(key_bytes, _MLDSA65_RAW_PK_LEN, _MLDSA65_SPKI_HEADER)
@@ -156,20 +164,42 @@ def verify_token(
     parts = token.split(".")
     if len(parts) != 4:
         raise ValueError("Malformed token")
-    if not pqc_signing_key_b64:
-        raise ValueError("Account has no ML-DSA-65 key")
-
-    user_id, timestamp_str, sig_b64, pqc_sig_b64 = parts
 
     # --- timestamp freshness ---
     try:
-        timestamp_ms = int(timestamp_str)
+        timestamp_ms = int(parts[1])
     except ValueError:
         raise ValueError("Invalid timestamp")
 
     now_ms = int(time.time() * 1000)
     if abs(now_ms - timestamp_ms) > TOKEN_MAX_AGE_MS:
         raise ValueError("Token expired or clock skew too large")
+
+    user_id = check_token_signatures(token, public_key_b64, pqc_signing_key_b64)
+
+    # Only once the signatures verify: forged tokens must not fill the table.
+    if config.AUTH_SINGLE_USE_TOKENS:
+        _use_once(user_id, timestamp_ms, now_ms)
+    return user_id
+
+
+def check_token_signatures(
+    token: str,
+    public_key_b64: str,
+    pqc_signing_key_b64: str,
+) -> str:
+    """The token's user_id if both signatures are by these keys, else ``ValueError``.
+
+    No age or single-use check: also for checking a token again within its own request,
+    against keys read under a lock.
+    """
+    parts = token.split(".")
+    if len(parts) != 4:
+        raise ValueError("Malformed token")
+    if not pqc_signing_key_b64:
+        raise ValueError("Account has no ML-DSA-65 key")
+
+    user_id, timestamp_str, sig_b64, pqc_sig_b64 = parts
 
     # --- Ed25519 signature verification ---
     pub_bytes = base64.b64decode(public_key_b64)
@@ -208,10 +238,6 @@ def verify_token(
     pqc_sig = base64.b64decode(pqc_sig_b64)
     if not _verify_mldsa_signature(raw_pk, signed_payload, pqc_sig):
         raise ValueError("Invalid ML-DSA-65 signature")
-
-    # Only once the signatures verify: forged tokens must not fill the table.
-    if config.AUTH_SINGLE_USE_TOKENS:
-        _use_once(user_id, timestamp_ms, now_ms)
     return user_id
 
 

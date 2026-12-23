@@ -10,7 +10,7 @@ from httpx import AsyncClient
 
 from app.routers.identity import compute_fingerprint, rotation_payload, share_code_from_fingerprint
 from tests.e2e.conftest import User, bootstrap_user
-from tests.auth_helpers import fresh_ts_ms, generate_pqc_keys, pqc_rotation_fields
+from tests.auth_helpers import fresh_ts_ms, generate_pqc_keys, new_identity_key_b64, pqc_rotation_fields
 
 
 def _b64(data: bytes) -> str:
@@ -58,7 +58,7 @@ async def test_rotation_without_endorsement_rejected(client: AsyncClient, alice:
     new_pk, new_pub = _new_ed25519()
     resp = await client.put(
         "/v1/identity/me/keys",
-        json=_rotation_body(new_pk, new_pub, _b64(b"new_identity_without_endorsement")),
+        json=_rotation_body(new_pk, new_pub, new_identity_key_b64()),
         headers=alice.auth_header(),
     )
     assert resp.status_code == 400
@@ -67,7 +67,7 @@ async def test_rotation_without_endorsement_rejected(client: AsyncClient, alice:
 @pytest.mark.asyncio
 async def test_rotation_endorsed_by_wrong_key_rejected(client: AsyncClient, alice: User):
     new_pk, new_pub = _new_ed25519()
-    body = alice.endorse(_rotation_body(new_pk, new_pub, _b64(b"new_identity_wrong_signer")))
+    body = alice.endorse(_rotation_body(new_pk, new_pub, new_identity_key_b64()))
     # Re-sign the endorsement with the NEW key instead of the old one
     old_fp = bytes.fromhex(body["rotation_prev_fingerprint"])
     new_fp = compute_fingerprint(
@@ -82,7 +82,7 @@ async def test_rotation_endorsed_by_wrong_key_rejected(client: AsyncClient, alic
 @pytest.mark.asyncio
 async def test_rotation_endorsement_must_reference_current_keys(client: AsyncClient, alice: User):
     new_pk, new_pub = _new_ed25519()
-    body = alice.endorse(_rotation_body(new_pk, new_pub, _b64(b"new_identity_stale_prev")))
+    body = alice.endorse(_rotation_body(new_pk, new_pub, new_identity_key_b64()))
     body["rotation_prev_fingerprint"] = "00" * 32
     resp = await client.put("/v1/identity/me/keys", json=body, headers=alice.auth_header())
     assert resp.status_code == 400
@@ -95,7 +95,7 @@ async def test_pqc_rotation_requires_mldsa_endorsement(client: AsyncClient, alic
     new_pk, new_pub = _new_ed25519()
     new_dsa_pub, new_dsa_priv = keygen()
     new_dsa_b64 = _b64(new_dsa_pub)
-    body = _rotation_body(new_pk, new_pub, _b64(b"pqc_new_identity_key"))
+    body = _rotation_body(new_pk, new_pub, new_identity_key_b64())
     body["pqc_signing_key"] = new_dsa_b64
     body["pqc_key_proof"] = _b64(sign(new_dsa_priv, new_dsa_b64.encode("utf-8")))
     body = alice.endorse(body)
@@ -120,7 +120,7 @@ async def test_bundle_publishes_verifiable_endorsement(client: AsyncClient, alic
     old_pub = Ed25519PublicKey.from_public_bytes(base64.b64decode(alice.ed25519_pub_b64))
 
     new_pk, new_pub = _new_ed25519()
-    new_id = _b64(b"endorsed_new_identity_key")
+    new_id = new_identity_key_b64()
     resp = await client.put(
         "/v1/identity/me/keys",
         json=alice.endorse(_rotation_body(new_pk, new_pub, new_id)),
