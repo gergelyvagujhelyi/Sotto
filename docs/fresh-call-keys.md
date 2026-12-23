@@ -5,7 +5,7 @@ Status: proposal, 2026-12-23. Nothing here is built.
 ## Summary
 
 - Sotto's own call encryption uses keys derived from the two accounts' long-term keys. Someone who
-  recorded a call's signals and later got either phone's long-term private keys could work out that
+  recorded a call's signals and later got the called phone's long-term private keys could work out that
   call's key.
 - The audio has a second layer underneath, WebRTC's DTLS-SRTP, with one-time keys. From the library's
   source, that layer has been post-quantum too since Sotto 0.7.60 (WebRTC 150.7871.10), when both
@@ -31,7 +31,7 @@ calls from each other; it isn't forward secrecy, though the comment on `deriveCa
 | Attacker has | Sotto's layer | DTLS-SRTP underneath |
 |---|---|---|
 | Recorded traffic only | safe | safe |
-| Recorded traffic, later the long-term keys of one phone | **opens** | safe |
+| Recorded traffic, later the called phone's long-term keys | **opens** | safe |
 | The same and a quantum computer, both phones on 0.7.60+ | **opens** | safe, if X25519MLKEM768 was negotiated |
 | The same, a phone older than 0.7.60 | **opens** | opens |
 | Long-term keys *before* the call, and control of the relay | can pose as that person | same |
@@ -151,7 +151,8 @@ both calling at once, and an answer that arrives late.
 0. **Check and correct (small, worth doing now).** Log `tlsVersion` and `dtlsCipher` from WebRTC's
    stats in Diagnostics. DTLS 1.3 is needed for the post-quantum exchange but doesn't prove it: the
    stats have no field for the group, so proof takes a packet capture of a test call's handshake.
-   Correct the `deriveCallKey` comment and "per-call ephemeral keys" in SECURITY.md.
+   Correct the comments on `deriveCallKey` ("forward secrecy") and on the call signal encryption
+   ("per-call ephemeral key") in `CallManager.kt`. SECURITY.md is already right.
 1. **Derivation and tests**, not connected to calls yet.
 2. **Prove the key replacement** on two phones.
 3. **Offer and answer**, with today's key for older apps. Release.

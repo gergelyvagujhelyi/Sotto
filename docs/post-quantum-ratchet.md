@@ -72,8 +72,8 @@ keys keep `ec_mk`; SPQR keeps its own. Both are needed, so today's 7-day limit s
 
 ### Storage
 
-- `RatchetState` gets the SPQR state as bytes, and the stored record becomes format 2. Format 1 is
-  still read.
+- `RatchetState` gets the SPQR state as bytes, and the stored record becomes format 3 (prekeys bring
+  format 2). Formats 1 and 2 are still read.
 - Those bytes are secret: wiped after use on the Kotlin side. Whether the Rust side wipes its own
   copies has to be checked.
 - Going back to an older app loses the sessions, which then have to be set up again.

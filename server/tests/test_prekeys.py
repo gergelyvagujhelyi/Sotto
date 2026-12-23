@@ -343,6 +343,20 @@ async def test_a_set_dated_ahead_does_not_stop_a_rotation(client: AsyncClient):
 
 
 @pytest.mark.asyncio
+async def test_a_rotation_to_the_same_keys_is_refused(client: AsyncClient):
+    """It would put an older set back while contacts still remember the newer one."""
+    account = await sign_up(client)
+    current = account.prekeys()
+    await publish(client, account, current)
+    older = account.prekeys(created_ms=current["created_ms"] - 1)
+
+    response = await rotate(client, account, account, older)
+
+    assert (response.status_code, response.json()["detail"]) == (400, "A key rotation must bring new keys")
+    assert await published(client, account) == current
+
+
+@pytest.mark.asyncio
 async def test_a_rotation_can_sign_the_same_prekeys_anew(client: AsyncClient):
     old = await sign_up(client)
     first = old.prekeys()

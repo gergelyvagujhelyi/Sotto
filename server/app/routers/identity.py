@@ -213,9 +213,10 @@ async def delete_identity(
     """
     # Identity first: a concurrent send to this user holds the identity row
     # lock (FOR UPDATE), so this waits for it to commit, and the delete below
-    # then also removes the message it inserted.
+    # then also removes the message it inserted. Locked from the first read, or a key
+    # rotation in between would leave its new share code unretired.
     old_code = (await db.execute(
-        select(Identity.share_code).where(Identity.user_id == x_user_id)
+        select(Identity.share_code).where(Identity.user_id == x_user_id).with_for_update()
     )).scalar_one_or_none()
     result = await db.execute(delete(Identity).where(Identity.user_id == x_user_id))
     if result.rowcount == 0:
@@ -389,6 +390,10 @@ async def rotate_keys(
     )
     if request.rotation_prev_fingerprint != old_fp.hex():
         raise HTTPException(status_code=400, detail="Rotation endorsement must reference the current key set")
+    # Not a rotation: it would retire the share code in use, and could put back an older
+    # prekey set, which contacts refuse while the fingerprint is the same.
+    if new_fp == old_fp:
+        raise HTTPException(status_code=400, detail="A key rotation must bring new keys")
     payload = rotation_payload(x_user_id, old_fp, new_fp)
     try:
         endorsement_sig = base64.b64decode(request.rotation_signature, validate=True)

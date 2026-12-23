@@ -57,6 +57,10 @@ don't match its keys.
 
 ## Starting a chat
 
+Adding a contact by share code starts a session too (`IdentityRepositoryImpl.addContact`), and that answer
+carries no prekeys. So the app fetches the contact's bundle first, checks that it holds the same keys, and
+starts from that. If the fetch fails, the contact is added without a session, and the first message makes it.
+
 A looks up B's bundle as today (`ContactKeyVerifier`), checks both signatures on the prekeys against the
 keys it trusts for B, and makes a one-time X25519 pair `EK`.
 
@@ -146,7 +150,7 @@ sessions without them, in both directions. Sessions already running stay.
   session was made (record format 2).
 - `ContactEntity`: newest `created` seen, and whether this contact has ever published prekeys, which
   makes them required (database migration).
-- SECURITY.md, in the same PR, and the comment on `deriveCallKey`, which wrongly claims forward secrecy.
+- SECURITY.md, in the same PR, and the comments in `CallManager.kt` that promise too much (docs/fresh-call-keys.md, step 0).
 
 ## What it doesn't do
 

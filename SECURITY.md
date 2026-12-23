@@ -172,7 +172,7 @@ All `Base64.decode` calls on externally-received data (key bundles, KEM cipherte
 ### Call Encryption (v0.3.9+, hybrid PQC v0.4.0)
 Voice call media and signaling are end-to-end encrypted:
 
-**Signal encryption** (v0.4.0): Call signal payloads (SDP offers/answers, ICE candidates) are encrypted with AES-256-GCM. Each call has its own key, derived via SHAKE-256 KDF from the call session keys below and the call's id. **No forward secrecy here:** those session keys come from both sides' long-term keys, so someone who recorded the signals and later steals a phone's long-term keys can read them (planned fix: docs/fresh-call-keys.md). This bypasses the Double Ratchet to avoid advancing the message chain — call signals are ephemeral and may be lost/reordered.
+**Signal encryption** (v0.4.0): Call signal payloads (SDP offers/answers, ICE candidates) are encrypted with AES-256-GCM. Each call has its own key, derived via SHAKE-256 KDF from the call session keys below and the call's id. **No forward secrecy here:** the called phone's long-term keys are enough to work out those session keys, so someone who recorded the signals and later steals them can read the signals (planned fix: docs/fresh-call-keys.md). This bypasses the Double Ratchet to avoid advancing the message chain — call signals are ephemeral and may be lost/reordered.
 
 **Hybrid PQC key agreement** (v0.4.0): Call session keys are derived independently from the messaging ratchet to avoid corrupting ratchet state:
 ```
@@ -187,7 +187,7 @@ send_key = chain_material[0:32]  (initiator) / chain_material[32:64]  (responder
 ```
 The entire call encryption path uses SHAKE-256 (SHA-3 family) instead of HMAC-SHA-256 to avoid SHA-2 dependencies in the post-quantum path. KEM ciphertext is attached to the `call_offer` signal and decapsulated by the responder.
 
-**Media encryption**: Frame-level AES-GCM via WebRTC FrameCryptor API. Media keys are derived from session keys using SHAKE-256 KDF with the call ID as salt. The commutative XOR of send/receive keys ensures both peers derive the same media key.
+**Media encryption**: Frame-level AES-GCM via WebRTC FrameCryptor API. Media keys are derived from session keys using SHAKE-256 KDF with the call ID as salt. The commutative XOR of send/receive keys ensures both peers derive the same media key. This layer has no forward secrecy either, for the same reason; past audio is then protected by WebRTC's own DTLS-SRTP underneath, which uses one-time keys.
 - **Implementation**: `WebRtcEngine.enableFrameEncryption(key, salt)` creates separate sender and receiver `FrameCryptor` instances with a per-call HKDF salt (call ID) for session binding. Encryption state changes are surfaced via callback for UI feedback.
 - **Cleanup**: Frame cryptors are disposed alongside the peer connection to prevent key material leaks.
 
