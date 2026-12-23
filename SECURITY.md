@@ -172,7 +172,7 @@ All `Base64.decode` calls on externally-received data (key bundles, KEM cipherte
 ### Call Encryption (v0.3.9+, hybrid PQC v0.4.0)
 Voice call media and signaling are end-to-end encrypted:
 
-**Signal encryption** (v0.4.0): Call signal payloads (SDP offers/answers, ICE candidates) are encrypted with AES-256-GCM using per-call ephemeral keys derived from session keys via SHAKE-256 KDF. This bypasses the Double Ratchet to avoid advancing the message chain — call signals are ephemeral and may be lost/reordered.
+**Signal encryption** (v0.4.0): Call signal payloads (SDP offers/answers, ICE candidates) are encrypted with AES-256-GCM. Each call has its own key, derived via SHAKE-256 KDF from the call session keys below and the call's id. **No forward secrecy here:** those session keys come from both sides' long-term keys, so someone who recorded the signals and later steals a phone's long-term keys can read them (planned fix: docs/fresh-call-keys.md). This bypasses the Double Ratchet to avoid advancing the message chain — call signals are ephemeral and may be lost/reordered.
 
 **Hybrid PQC key agreement** (v0.4.0): Call session keys are derived independently from the messaging ratchet to avoid corrupting ratchet state:
 ```

@@ -257,7 +257,8 @@ async def publish_prekeys(
     if not await prekey_limiter.allow(x_user_id):
         raise HTTPException(status_code=429, detail="prekeys_rate_limited")
     # Locked, so a key rotation can't come between checking the set against the account's
-    # keys and storing it: the bundle would hold prekeys its keys never signed.
+    # keys and storing it: the bundle would hold prekeys its keys never signed. PostgreSQL
+    # only; SQLite (development) ignores FOR UPDATE.
     identity = (await db.execute(
         select(Identity).where(Identity.user_id == x_user_id)
         .with_for_update().execution_options(populate_existing=True)

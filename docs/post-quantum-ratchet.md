@@ -101,8 +101,9 @@ carry several SPQR messages, say 8: `send` is called 8 times, and the 8 keys all
 this looks like 8 ordinary messages that arrive together.
 
 - Recovery in roughly 10 messages from each person.
-- About 300 bytes per message, 400 in base64. The relay allows 4,096 for the header, and a first message
-  already uses about 1,600 of that.
+- About 300 bytes per message. The header is base64 twice (the field, then the whole header JSON), so
+  that is about 530 characters as sent. The relay allows 4,096, and a first message already uses about
+  2,200 of that.
 - This use isn't Signal's, so it needs a simulation first and the outside reviewer's attention.
 
 ## Older versions and existing chats

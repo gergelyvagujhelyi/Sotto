@@ -39,6 +39,15 @@ The fingerprint ties the set to the account's keys, the ones people verify in pe
 2. Upload it. If the reply is lost, upload the same set again.
 3. Once the relay confirms, note the time on the old set. Delete its private keys 40 days after that.
 
+If the relay refuses the set, sending it again doesn't help:
+
+- **400, dated in the future:** the phone's clock was more than a day ahead when it made the set. Nobody
+  has seen that set, so the app drops it and makes one with the right time, later than the last set the
+  relay accepted. The same goes for a set in a key change.
+- **409, not newer:** the app fetches its own bundle. If the stored set is one it made, it dates the next
+  one after it. If not, someone else may have the account's keys: the app warns the owner and offers to
+  change them.
+
 The 40 days count from the replacement, not from when the set was made. A phone that is switched off
 for three months doesn't replace its set, so it still has the private keys for messages waiting for it.
 
@@ -64,8 +73,8 @@ A: DoubleRatchet.initAlice(SK, SPK_B)      B: DoubleRatchet.initBob(SK, SPK_B pa
 soon as `SK` exists.
 
 `SessionInit` gets two optional fields, `prekeyId` and `ephemeralKey`; `kemCiphertext` then belongs to
-`PQSPK_B`. The init is still sent with every message until B replies. It takes about 1.6 KB, and the
-relay allows 4 KB for the header.
+`PQSPK_B`. The init is still sent with every message until B replies. The header
+then takes about 2,200 characters as sent (its JSON goes in base64 once more); the relay allows 4,096.
 
 Session tags, replay checks, both starting at once, and the rule that nothing is kept unless the message
 opens all stay as they are.
@@ -95,7 +104,8 @@ The newest `created` a contact remembers belongs to one fingerprint: when the ke
 That this contact publishes prekeys is remembered apart from it and survives a key change, or the relay
 could hide the new set right after one.
 
-If the phone's clock is wrong, `created` is wrong too. A new set always gets a time later than the last.
+If the phone's clock is wrong, `created` is wrong too. A new set always gets a time later than the last
+one the relay accepted.
 
 ## Older versions
 
@@ -119,8 +129,8 @@ sessions without them, in both directions. Sessions already running stay.
   `created` is later than the stored one (409 if not) and at most a day ahead of the relay's clock. The
   same set again is fine. 10 uploads an hour per account.
 - `GET /v1/identity/{id}/keys` returns an optional `prekeys` object.
-- `PUT /v1/identity/me/keys` accepts the new set, whatever its date: a thief's set dated ahead mustn't
-  stop the owner from changing keys. A rotation by an old app deletes the old row.
+- `PUT /v1/identity/me/keys` accepts the new set even if it isn't newer than the stored one: a thief's
+  set dated ahead mustn't stop the owner from changing keys. The one-day limit still applies. A rotation by an old app deletes the old row.
 - The relay learns one new thing: when a phone last replaced its prekeys. It already knows when the
   account was last active. **Other people learn it too**: whoever can look up the account's keys sees
   `created`, so about once a week a moment the phone was on, and that it has been off if the set is much
@@ -136,7 +146,7 @@ sessions without them, in both directions. Sessions already running stay.
   session was made (record format 2).
 - `ContactEntity`: newest `created` seen, and whether this contact has ever published prekeys, which
   makes them required (database migration).
-- SECURITY.md, in the same PR, including the wrong lines about call keys.
+- SECURITY.md, in the same PR, and the comment on `deriveCallKey`, which wrongly claims forward secrecy.
 
 ## What it doesn't do
 
