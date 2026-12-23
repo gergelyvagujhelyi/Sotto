@@ -10,6 +10,7 @@ from tests.auth_helpers import (
     generate_ed25519_keypair,
     make_auth_header,
     make_classical_auth_header,
+    new_identity_key_b64,
     pqc_bootstrap_fields,
     pqc_keys_for,
     pqc_rotation_fields,
@@ -115,7 +116,7 @@ async def test_rotate_keys(client: AsyncClient):
     user = await _bootstrap_user(client, "rotate_me")
 
     new_private_key, new_pub_key_b64 = generate_ed25519_keypair()
-    new_id_key = base64.b64encode(b"new_identity_key_pad!").decode()
+    new_id_key = new_identity_key_b64()
 
     # Sign the new public key with the new private key (proof of possession)
     proof_sig = new_private_key.sign(new_pub_key_b64.encode("utf-8"))
@@ -151,7 +152,7 @@ async def test_rotate_keys_updates_key_bundle(client: AsyncClient):
     user = await _bootstrap_user(client, "rotate_bundle")
 
     new_private_key, new_pub_key_b64 = generate_ed25519_keypair()
-    new_id_key = base64.b64encode(b"rotated_id_key_pad!!").decode()
+    new_id_key = new_identity_key_b64()
 
     proof_sig = new_private_key.sign(new_pub_key_b64.encode("utf-8"))
     proof_b64 = base64.b64encode(proof_sig).decode()
@@ -180,7 +181,7 @@ def _rotation(user: dict, **pqc) -> tuple:
     new_private_key, new_pub_key_b64 = generate_ed25519_keypair()
     body = {
         "public_signing_key": new_pub_key_b64,
-        "public_identity_key": user["identity_key_b64"],
+        "public_identity_key": new_identity_key_b64(),
         "new_key_proof": base64.b64encode(new_private_key.sign(new_pub_key_b64.encode("utf-8"))).decode(),
         **_new_pqc_fields(new_private_key),
         **pqc,
@@ -277,7 +278,7 @@ async def test_rotation_gives_an_account_without_a_stored_mlkem_key_one(client: 
     new_private_key, new_pub_key_b64 = generate_ed25519_keypair()
     body = {
         "public_signing_key": new_pub_key_b64,
-        "public_identity_key": user["identity_key_b64"],
+        "public_identity_key": new_identity_key_b64(),
         "new_key_proof": base64.b64encode(new_private_key.sign(new_pub_key_b64.encode("utf-8"))).decode(),
         **_new_pqc_fields(new_private_key),
     }
