@@ -55,6 +55,7 @@ async def setup_db():
     attachments.limiter.reset()
     from app.routers import identity
     identity.rotation_limiter.reset()
+    identity.prekey_limiter.reset()
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

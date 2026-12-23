@@ -53,6 +53,23 @@ class Identity(Base):
 
 
 
+class Prekeys(Base):
+    """An account's current prekeys (docs/prekeys.md): temporary public keys, signed by its
+    long-term ones, that new chats with it start from. One set per account, replaced weekly
+    by its phone; gone with the account, or when its keys change without a new set.
+    """
+
+    __tablename__ = "prekeys"
+
+    user_id = Column(String(32), primary_key=True)
+    prekey_id = Column(String(16), nullable=False)
+    created_ms = Column(BigInteger, nullable=False)
+    x25519_key = Column(Text, nullable=False)
+    mlkem_key = Column(Text, nullable=False)
+    signature = Column(Text, nullable=False)
+    pqc_signature = Column(Text, nullable=False)
+
+
 class PendingMessage(Base):
     """An encrypted envelope waiting for the recipient to fetch it."""
 

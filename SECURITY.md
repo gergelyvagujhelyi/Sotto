@@ -76,6 +76,7 @@ messages from the losing session are still decrypted.
 - User ID (random, no PII)
 - Public key bundle
 - Push target: the Firebase installation ID (an FCM token from apps before 0.5.5), which can be correlated with the device's Google account (see limitations)
+- Prekeys (docs/prekeys.md), once an app publishes them; no released app does yet: temporary public keys signed by the account's own, and so when its phone last replaced them. Anyone who can look up the account's keys sees that time too (members only with `KEY_LOOKUP_AUTH`)
 - Encrypted message envelopes in transit (deleted after delivery ACK, or purged after 30 days if undelivered)
 - Timing of message submission and retrieval
 - Who invited whom (since 0.5.17): each invite records the member who created it and the account that used it, until 30 days after its use
@@ -171,7 +172,7 @@ All `Base64.decode` calls on externally-received data (key bundles, KEM cipherte
 ### Call Encryption (v0.3.9+, hybrid PQC v0.4.0)
 Voice call media and signaling are end-to-end encrypted:
 
-**Signal encryption** (v0.4.0): Call signal payloads (SDP offers/answers, ICE candidates) are encrypted with AES-256-GCM using per-call ephemeral keys derived from session keys via SHAKE-256 KDF. This bypasses the Double Ratchet to avoid advancing the message chain — call signals are ephemeral and may be lost/reordered.
+**Signal encryption** (v0.4.0): Call signal payloads (SDP offers/answers, ICE candidates) are encrypted with AES-256-GCM. Each call has its own key, derived via SHAKE-256 KDF from the call session keys below and the call's id. **No forward secrecy here:** the called phone's long-term keys are enough to work out those session keys, so someone who recorded the signals and later steals them can read the signals. No change to that is planned: the planned fresh call keys (docs/fresh-call-keys.md) cover only the audio. This bypasses the Double Ratchet to avoid advancing the message chain — call signals are ephemeral and may be lost/reordered.
 
 **Hybrid PQC key agreement** (v0.4.0): Call session keys are derived independently from the messaging ratchet to avoid corrupting ratchet state:
 ```
@@ -186,7 +187,7 @@ send_key = chain_material[0:32]  (initiator) / chain_material[32:64]  (responder
 ```
 The entire call encryption path uses SHAKE-256 (SHA-3 family) instead of HMAC-SHA-256 to avoid SHA-2 dependencies in the post-quantum path. KEM ciphertext is attached to the `call_offer` signal and decapsulated by the responder.
 
-**Media encryption**: Frame-level AES-GCM via WebRTC FrameCryptor API. Media keys are derived from session keys using SHAKE-256 KDF with the call ID as salt. The commutative XOR of send/receive keys ensures both peers derive the same media key.
+**Media encryption**: Frame-level AES-GCM via WebRTC FrameCryptor API. Media keys are derived from session keys using SHAKE-256 KDF with the call ID as salt. The commutative XOR of send/receive keys ensures both peers derive the same media key. This layer has no forward secrecy either, for the same reason; past audio is then protected by WebRTC's own DTLS-SRTP underneath, which uses one-time keys. Against a quantum computer that holds only if both phones run 0.7.60 or later and negotiated its post-quantum key exchange, which hasn't been confirmed on a real call yet. docs/fresh-call-keys.md is the planned fix for Sotto's own layer.
 - **Implementation**: `WebRtcEngine.enableFrameEncryption(key, salt)` creates separate sender and receiver `FrameCryptor` instances with a per-call HKDF salt (call ID) for session binding. Encryption state changes are surfaced via callback for UI feedback.
 - **Cleanup**: Frame cryptors are disposed alongside the peer connection to prevent key material leaks.
 

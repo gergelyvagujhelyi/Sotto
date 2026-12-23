@@ -23,8 +23,9 @@ from app.auth import (
     verify_auth_token,
 )
 from app.database import get_db
-from app.models.db import AttachmentRecipient, DeliveryReceipt, Identity, Invite, PendingMessage, RateLimit, ReadReceipt, RetiredShareCode
+from app.models.db import AttachmentRecipient, DeliveryReceipt, Identity, Invite, PendingMessage, Prekeys, RateLimit, ReadReceipt, RetiredShareCode
 from app.services import invites
+from app.services import prekeys as prekey_sets
 from app.services.call_rate_limiter import SlidingWindowLimiter
 from app.services.ip_rate_limiter import check_ip_rate_limit
 from app.services.websocket_manager import ws_manager
@@ -33,6 +34,7 @@ from app.models.schemas import (
     BootstrapResponse,
     KeyBundleResponse,
     KeyRotationRequest,
+    PrekeySet,
     ResolveShareCodeResponse,
 )
 
@@ -42,6 +44,9 @@ router = APIRouter(prefix="/v1/identity", tags=["identity"])
 # that is never purged) and checks up to four signatures, and the app rotates
 # rarely, so a handful an hour is plenty.
 rotation_limiter = SlidingWindowLimiter(limit=5, window=3600.0)
+
+# Prekey uploads per account. The app sends a new set once a week, and again if the reply is lost.
+prekey_limiter = SlidingWindowLimiter(limit=10, window=3600.0)
 
 
 @router.post("/bootstrap", response_model=BootstrapResponse, dependencies=[Depends(check_ip_rate_limit)])
@@ -134,12 +139,16 @@ async def fetch_key_bundle(
     db: AsyncSession = Depends(get_db),
 ) -> KeyBundleResponse:
     """Fetch a user's public key bundle for session establishment."""
-    result = await db.execute(
-        select(Identity).where(Identity.user_id == user_id)
-    )
-    identity = result.scalar_one_or_none()
-    if identity is None:
+    # One statement: with two, a key rotation between them would pair one key set's
+    # prekeys with the other's keys.
+    row = (await db.execute(
+        select(Identity, Prekeys)
+        .outerjoin(Prekeys, Prekeys.user_id == Identity.user_id)
+        .where(Identity.user_id == user_id)
+    )).one_or_none()
+    if row is None:
         raise HTTPException(status_code=404, detail="User not found")
+    identity, prekeys = row
 
     return KeyBundleResponse(
         user_id=identity.user_id,
@@ -150,6 +159,14 @@ async def fetch_key_bundle(
         rotation_prev_fingerprint=identity.rotation_prev_fingerprint or "",
         rotation_signature=identity.rotation_signature or "",
         rotation_pqc_signature=identity.rotation_pqc_signature or "",
+        prekeys=None if prekeys is None else PrekeySet(
+            prekey_id=prekeys.prekey_id,
+            created_ms=prekeys.created_ms,
+            x25519_key=prekeys.x25519_key,
+            mlkem_key=prekeys.mlkem_key,
+            signature=prekeys.signature,
+            pqc_signature=prekeys.pqc_signature,
+        ),
     )
 
 
@@ -196,14 +213,16 @@ async def delete_identity(
     """
     # Identity first: a concurrent send to this user holds the identity row
     # lock (FOR UPDATE), so this waits for it to commit, and the delete below
-    # then also removes the message it inserted.
+    # then also removes the message it inserted. Locked from the first read, or a key
+    # rotation in between would leave its new share code unretired.
     old_code = (await db.execute(
-        select(Identity.share_code).where(Identity.user_id == x_user_id)
+        select(Identity.share_code).where(Identity.user_id == x_user_id).with_for_update()
     )).scalar_one_or_none()
     result = await db.execute(delete(Identity).where(Identity.user_id == x_user_id))
     if result.rowcount == 0:
         raise HTTPException(status_code=404, detail="User not found")
     await _retire(db, old_code)
+    await db.execute(delete(Prekeys).where(Prekeys.user_id == x_user_id))
     await db.execute(delete(PendingMessage).where(PendingMessage.recipient_id == x_user_id))
     await db.execute(delete(ReadReceipt).where(
         (ReadReceipt.recipient_id == x_user_id) | (ReadReceipt.sender_id == x_user_id)
@@ -222,6 +241,39 @@ async def delete_identity(
     # relaying call signals under its user id.
     await ws_manager.disconnect_user(x_user_id, "Identity deleted")
     return {"status": "deleted"}
+
+
+@router.put("/me/prekeys")
+async def publish_prekeys(
+    request: PrekeySet,
+    x_user_id: str = Depends(verify_auth_token),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Publish the account's prekeys, in place of its last set (docs/prekeys.md).
+
+    Both of the account's signing keys must have signed the set. Sending the stored set
+    again is fine; one that isn't newer than it gets 409.
+    """
+    # Before any signature check: failed attempts count too.
+    if not await prekey_limiter.allow(x_user_id):
+        raise HTTPException(status_code=429, detail="prekeys_rate_limited")
+    # Locked, so a key rotation can't come between checking the set against the account's
+    # keys and storing it: the bundle would hold prekeys its keys never signed. PostgreSQL
+    # only; SQLite (development) ignores FOR UPDATE.
+    identity = (await db.execute(
+        select(Identity).where(Identity.user_id == x_user_id)
+        .with_for_update().execution_options(populate_existing=True)
+    )).scalar_one_or_none()
+    if identity is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    _check_prekeys(
+        request, x_user_id,
+        identity.public_identity_key, identity.public_signing_key,
+        identity.pqc_encapsulation_key, identity.pqc_signing_key,
+    )
+    await prekey_sets.store_set(db, x_user_id, request)
+    await db.commit()
+    return {"status": "ok"}
 
 
 @router.put("/me/keys")
@@ -248,6 +300,9 @@ async def rotate_keys(
     a new ML-DSA-65 key (with its own proof of possession). Omitting either
     (``None``) or clearing it (``""``) is refused, so an account never loses a
     post-quantum key.
+
+    ``prekeys``, signed by the new keys, replace the account's set in the same
+    transaction. An app that sends none (older ones) leaves the account without.
     """
     # Before any signature check: failed attempts count too.
     if not await rotation_limiter.allow(x_user_id):
@@ -295,8 +350,10 @@ async def rotate_keys(
     if not _verify_mldsa_signature(raw_pk, request.pqc_signing_key.encode("utf-8"), pqc_proof_sig):
         raise HTTPException(status_code=400, detail="PQC key proof-of-possession failed")
 
+    # Locked: see publish_prekeys.
     result = await db.execute(
         select(Identity).where(Identity.user_id == x_user_id)
+        .with_for_update().execution_options(populate_existing=True)
     )
     identity = result.scalar_one_or_none()
     if identity is None:
@@ -333,6 +390,10 @@ async def rotate_keys(
     )
     if request.rotation_prev_fingerprint != old_fp.hex():
         raise HTTPException(status_code=400, detail="Rotation endorsement must reference the current key set")
+    # Not a rotation: it would retire the share code in use, and could put back an older
+    # prekey set, which contacts refuse while the fingerprint is the same.
+    if new_fp == old_fp:
+        raise HTTPException(status_code=400, detail="A key rotation must bring new keys")
     payload = rotation_payload(x_user_id, old_fp, new_fp)
     try:
         endorsement_sig = base64.b64decode(request.rotation_signature, validate=True)
@@ -352,6 +413,17 @@ async def rotate_keys(
         or not _verify_mldsa_signature(old_raw_pk, payload, endorsement_pqc_sig)
     ):
         raise HTTPException(status_code=400, detail="Rotation ML-DSA endorsement invalid")
+
+    # The old set is signed by the old keys, so it goes with them either way.
+    if request.prekeys is not None:
+        _check_prekeys(
+            request.prekeys, x_user_id,
+            request.public_identity_key, request.public_signing_key,
+            new_pqc_encapsulation_key, new_pqc_signing_key,
+        )
+        await prekey_sets.store_set(db, x_user_id, request.prekeys, new_keys=True)
+    else:
+        await db.execute(delete(Prekeys).where(Prekeys.user_id == x_user_id))
 
     identity.public_signing_key = request.public_signing_key
     identity.public_identity_key = request.public_identity_key
@@ -422,6 +494,18 @@ def _check_pqc_signing_key(value: str) -> bytes:
     if raw_pk is None:
         raise HTTPException(status_code=400, detail="pqc_signing_key is not an ML-DSA-65 public key")
     return raw_pk
+
+
+def _check_prekeys(prekeys: PrekeySet, user_id: str, *keys_b64: str) -> None:
+    """400 unless both signing keys of the key set [keys_b64] (compute_fingerprint's order) signed it."""
+    _, signing_key, _, pqc_signing_key = keys_b64
+    try:
+        fingerprint = compute_fingerprint(*keys_b64)
+        ed25519_key = _load_ed25519_public_key(base64.b64decode(signing_key, validate=True))
+        mldsa_key = base64.b64decode(pqc_signing_key, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Account keys can't check prekeys")
+    prekey_sets.check_set(prekeys, user_id, fingerprint, ed25519_key, mldsa_key)
 
 
 def _same_keys(identity: Identity, request: BootstrapRequest) -> bool:
