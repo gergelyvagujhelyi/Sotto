@@ -32,6 +32,7 @@ class GroupOutboxWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         val waiting = try {
+            groups.updateListedKeys()
             groups.resumeInterrupted()
             groups.retryHeld()
             groups.flushOutbox()

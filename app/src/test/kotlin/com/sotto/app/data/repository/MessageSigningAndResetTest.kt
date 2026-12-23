@@ -97,6 +97,8 @@ class MessageSigningAndResetTest {
         repo = newRepo()
     }
 
+    private val keyVerifier = mockk<ContactKeyVerifier>(relaxed = true)
+
     /** A repository as a new process gets it: fresh memory, the same phone storage ([receiveRetries]). */
     private fun newRepo() = MessageRepositoryImpl(
             messageDao = messageDao,
@@ -108,7 +110,7 @@ class MessageSigningAndResetTest {
             pqcProvider = pqcProvider,
             sessionResetSender = sessionResetSender,
             notificationManager = notifications,
-            keyVerifier = mockk<ContactKeyVerifier>(relaxed = true),
+            keyVerifier = keyVerifier,
             settingsRepository = javax.inject.Provider { throw IllegalStateException("no settings in this test") },
             blockedUserDao = blockedUserDao,
             contactNames = mockk<ContactNameStore>(relaxed = true),
@@ -645,6 +647,22 @@ class MessageSigningAndResetTest {
         sender.send("peer")
         val ctrl = String(java.util.Base64.getDecoder().decode(sent.captured.nonce))
         assertTrue(ctrl, Regex(""""ts":\d+""").containsMatchIn(ctrl))
+    }
+
+    @Test
+    fun `a session reset signed with new, endorsed keys tells the groups`() = runTest {
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
+        val rotated = pqcContact.copy(publicSigningKey = ByteArray(32) { 9 })
+        // Only the new keys verify it.
+        coEvery { cryptoEngine.verify(any(), any(), any()) } answers { thirdArg<ByteArray>().contentEquals(rotated.publicSigningKey) }
+        coEvery { keyVerifier.check("peer") } returns com.sotto.app.crypto.KeyCheck.Known(mockk(relaxed = true), rotated, rotated = true)
+        coEvery { apiService.fetchPendingMessages() } returns
+            listOf(controlDto("c3", """{"ctrl":"session_reset","ts":${System.currentTimeMillis()},"n":"ab"}"""))
+
+        repo.fetchPendingAndWait()
+
+        coVerify(exactly = 1) { cryptoEngine.resetSession("peer") }
+        coVerify(exactly = 1) { groupRepo.keysRotated("peer") }
     }
 
     // ── Message requests bring text only ────────────────────────────────────

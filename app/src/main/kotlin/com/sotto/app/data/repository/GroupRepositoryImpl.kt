@@ -952,16 +952,16 @@ class GroupRepositoryImpl @Inject constructor(
         val epoch = previous.epoch + 1
         var transfers = previous.transfers
         val refreshed = draft.members.map { m ->
-            if (m.userId == me) return@map m.copy(name = RosterRules.cleanName(env.myName()))
+            // Our own keys as they are now: we may have got new ones since the last list.
+            if (m.userId == me) return@map m.copy(name = RosterRules.cleanName(env.myName()), fingerprint = env.myFingerprint() ?: m.fingerprint)
             // Our own contacts: our pin and how we verified them. Members we only know through
-            // the group keep the fingerprint and vouch they came with.
-            val contact = contactDao.getByUserId(m.userId)
-            if (contact != null && !contact.groupOnly) {
-                val fp = memberKeys.pinnedFingerprint(m.userId) ?: m.fingerprint
-                m.copy(fingerprint = fp, trust = trustLetter(contact))
-            } else {
-                m
-            }
+            // the group keep the vouch they came with.
+            val contact = contactDao.getByUserId(m.userId) ?: return@map m
+            val fp = fingerprintToList(m, contact)
+            // Read again: asking the relay may have moved the pin.
+            val pinned = contactDao.getByUserId(m.userId)
+            if (pinned == null || pinned.groupOnly || fp != pinned.keyFingerprint) m.copy(fingerprint = fp)
+            else m.copy(fingerprint = fp, trust = trustLetter(pinned))
         }
         if (draft.admin != me) {
             // The keys the handover vouches for are the ones this roster names (after the refresh above).
@@ -976,7 +976,12 @@ class GroupRepositoryImpl @Inject constructor(
             signatures,
         )
         RosterRules.validate(roster)?.let { throw IllegalStateException("Roster: $it") }
-        applyRoster(group, roster, myStatus, invitedBy = null)
+        // Anything the relay is asked for comes first: were the app stopped between storing the
+        // roster and queueing it for the members, they'd never get it.
+        val keyStates = if (roster.deleted || (myStatus ?: GroupStatus.ACTIVE) != GroupStatus.ACTIVE) emptyMap()
+        else roster.members.filter { it.userId != me && it.status == RosterMember.ACTIVE }
+            .associate { it.userId to memberKeys.ensure(it.userId, it.fingerprint, it.name) }
+        applyRoster(group, roster, myStatus, invitedBy = null, keyStates)
         sendRoster(roster, previous, sendNow)
     }
 
@@ -1012,9 +1017,16 @@ class GroupRepositoryImpl @Inject constructor(
     /**
      * Stores [roster] (already verified) for its group, with its members and their keys, records
      * what changed as events, and sets the user's own status. [previousGroup] is the stored row
-     * (null for an invitation or a new group). Call with the group's lock held.
+     * (null for an invitation or a new group). [keyStates]: members whose keys were just seen to.
+     * Call with the group's lock held.
      */
-    private suspend fun applyRoster(previousGroup: GroupEntity?, roster: GroupRoster, status: GroupStatus?, invitedBy: String?) {
+    private suspend fun applyRoster(
+        previousGroup: GroupEntity?,
+        roster: GroupRoster,
+        status: GroupStatus?,
+        invitedBy: String?,
+        keyStates: Map<String, GroupKeyState> = emptyMap(),
+    ) {
         val me = env.me() ?: return
         val previous = previousGroup?.let { runCatching { parseRoster(it.roster) }.getOrNull() }
         val oldStatus = previousGroup?.let { GroupStatus.fromWire(it.status) }
@@ -1052,7 +1064,7 @@ class GroupRepositoryImpl @Inject constructor(
             val keyState = when {
                 m.userId == me -> GroupKeyState.OK
                 // Keys are needed once there's something to say to them: as a member, or for the admin.
-                newStatus == GroupStatus.ACTIVE && m.status == RosterMember.ACTIVE -> memberKeys.ensure(m.userId, m.fingerprint, m.name)
+                newStatus == GroupStatus.ACTIVE && m.status == RosterMember.ACTIVE -> keyStates[m.userId] ?: memberKeys.ensure(m.userId, m.fingerprint, m.name)
                 old != null && old.fingerprint == m.fingerprint -> GroupKeyState.fromWire(old.keyState)
                 else -> GroupKeyState.PENDING
             }
@@ -1338,12 +1350,14 @@ class GroupRepositoryImpl @Inject constructor(
         if (entry == null || entry.status != RosterMember.ACTIVE) return drop(inbound, "sender not an active member")
         val member = groupDao.getMember(group.id, inbound.sender)
         if (member == null || member.status == MEMBER_GONE) return drop(inbound, "sender left")
-        // The envelope must have been verified with the keys the admin vouched for. (After a
-        // key change, until the admin's roster vouches for the new keys, they show as not matching.)
+        // The envelope must have been verified with the keys the admin vouched for. After a key
+        // change, until the admin's roster vouches for the new keys, they show as not matching, and
+        // what they send waits: this phone pinned those keys because the old ones endorsed them.
         if (inbound.senderFingerprint != entry.fingerprint) {
             if (inbound.newSenderKeys == null && member.keyState != GroupKeyState.MISMATCH.wire) {
                 groupDao.setKeyState(group.id, inbound.sender, GroupKeyState.MISMATCH.wire)
             }
+            if (!fromHeld && inbound.newSenderKeys == null && waitsForVouch(entry, inbound.senderFingerprint)) return hold(packet, inbound)
             return drop(inbound, "sender's keys aren't the vouched ones")
         }
         if (inbound.newSenderKeys != null) {
@@ -1356,13 +1370,13 @@ class GroupRepositoryImpl @Inject constructor(
             groupDao.setKeyState(group.id, inbound.sender, GroupKeyState.OK.wire)
         }
         when (packet.kind) {
-            GroupPacket.KIND_MSG -> storeMessage(group, packet, inbound)
+            GroupPacket.KIND_MSG -> storeMessage(group, packet, inbound, fromHeld)
             GroupPacket.KIND_REACT -> applyReaction(group, packet, inbound)
             GroupPacket.KIND_UNSEND -> applyUnsend(group, packet)
         }
     }
 
-    private suspend fun storeMessage(group: GroupEntity, packet: GroupPacket, inbound: Inbound) {
+    private suspend fun storeMessage(group: GroupEntity, packet: GroupPacket, inbound: Inbound, fromHeld: Boolean) {
         val me = env.me() ?: return
         val rowId = GroupIds.rowId(group.id, packet.sender, packet.id)
         // A copy we have (a retry, or the relay delivering twice): once is enough.
@@ -1422,7 +1436,12 @@ class GroupRepositoryImpl @Inject constructor(
         // Asked and counted in one step against the group being opened ([markRead]).
         val active = openGroupCount.withLock {
             val open = activeGroupId == group.id
-            groupDao.updatePreview(group.id, withSender(shown, senderName), inbound.timestamp, if (open) 0 else 1)
+            val count = if (open) 0 else 1
+            // One that waited may be older than what came meanwhile: that stays the group's line,
+            // unless it has disappeared since.
+            val overtaken = fromHeld && groupDao.get(group.id)?.let { it.lastMessagePreview != null && (it.lastMessageTimestamp ?: 0) > inbound.timestamp } == true
+            if (overtaken) groupDao.countUnread(group.id, count)
+            else groupDao.updatePreview(group.id, withSender(shown, senderName), inbound.timestamp, count)
             open
         }
         if (!active) env.notifyMessage(group, packet.sender, senderName, shown, isReaction = false, names = memberNames(group.id))
@@ -1503,6 +1522,16 @@ class GroupRepositoryImpl @Inject constructor(
     }
 
     /**
+     * Whether content signed with [fingerprint]'s keys waits for a roster that lists them: they're
+     * the member's pinned ones, and those [entry] still lists endorsed them. Not once they changed
+     * keys again: the ones it was signed with may be the reason.
+     */
+    private suspend fun waitsForVouch(entry: RosterMember, fingerprint: String): Boolean {
+        val pin = contactDao.getByUserId(entry.userId) ?: return false
+        return fingerprint != entry.fingerprint && pin.keyFingerprint == fingerprint && pin.wasEndorsedBy(entry.fingerprint)
+    }
+
+    /**
      * Lets in what waited. Content waits until the user is an active member holding its epoch;
      * a roster is tried again each time (it may only have waited for keys). Anything else that
      * was kept after an error is tried again too. Call with the group's lock held.
@@ -1518,21 +1547,38 @@ class GroupRepositoryImpl @Inject constructor(
             val packet = decoded.packet
             val isContent = packet.kind in GroupPacket.CONTENT
             if (isContent && (GroupStatus.fromWire(group.status) != GroupStatus.ACTIVE || held.epoch > group.epoch)) continue
-            groupDao.deleteHeld(held.relayId)
-            val inbound = Inbound(held.relayId, held.senderId, held.packet, held.receivedAt, held.senderFingerprint, null)
-            try {
-                when (packet.kind) {
-                    GroupPacket.KIND_MSG, GroupPacket.KIND_REACT, GroupPacket.KIND_UNSEND -> onContent(packet, inbound, fromHeld = true)
-                    GroupPacket.KIND_ROSTER -> onRoster(packet, inbound)
-                    GroupPacket.KIND_INVITE -> onInvite(packet, inbound)
-                    GroupPacket.KIND_ACCEPT, GroupPacket.KIND_REJECT -> onAnswer(packet, inbound)
-                    GroupPacket.KIND_LEAVE -> onLeave(packet, inbound)
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                runCatching { groupDao.hold(held) }
+            if (isContent && blockedUserDao.isBlocked(held.senderId)) {
+                // Blocked since: as if it came now.
+                groupDao.deleteHeld(held.relayId)
+                continue
             }
+            // Left where it is, not taken out and put back: stopped in between, it would be gone.
+            // (A roster that can't be read is onContent's to find, which keeps the packet.)
+            val entry = runCatching { parseRoster(group.roster) }.getOrNull()?.member(held.senderId)
+            if (isContent && entry != null && entry.fingerprint != held.senderFingerprint &&
+                // No keys pinned: removed as a contact since. The list may still come to have these.
+                (contactDao.getByUserId(held.senderId) == null || waitsForVouch(entry, held.senderFingerprint))
+            ) continue
+            // Not cut short: a new run of the outbox replaces this one, and a packet taken out has to get in.
+            withContext(NonCancellable) { letIn(held, packet) }
+        }
+    }
+
+    private suspend fun letIn(held: GroupHeldEntity, packet: GroupPacket) {
+        groupDao.deleteHeld(held.relayId)
+        val inbound = Inbound(held.relayId, held.senderId, held.packet, held.receivedAt, held.senderFingerprint, null)
+        try {
+            when (packet.kind) {
+                GroupPacket.KIND_MSG, GroupPacket.KIND_REACT, GroupPacket.KIND_UNSEND -> onContent(packet, inbound, fromHeld = true)
+                GroupPacket.KIND_ROSTER -> onRoster(packet, inbound)
+                GroupPacket.KIND_INVITE -> onInvite(packet, inbound)
+                GroupPacket.KIND_ACCEPT, GroupPacket.KIND_REJECT -> onAnswer(packet, inbound)
+                GroupPacket.KIND_LEAVE -> onLeave(packet, inbound)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            runCatching { groupDao.hold(held) }
         }
     }
 
@@ -1578,20 +1624,63 @@ class GroupRepositoryImpl @Inject constructor(
         background.launch { runCatching { onKeysRotated(userId) } }
     }
 
-    /** [userId]'s keys changed by an endorsed rotation: in groups we run, the roster vouches for the new ones. */
-    suspend fun onKeysRotated(userId: String) {
-        val me = env.me() ?: return
-        for (membership in groupDao.getMemberships(userId)) {
-            lockFor(membership.groupId).withLock {
-                val group = groupDao.get(membership.groupId) ?: return@withLock
-                if (group.adminId != me || group.frozen || GroupStatus.fromWire(group.status) != GroupStatus.ACTIVE) return@withLock
-                val fp = memberKeys.pinnedFingerprint(userId) ?: return@withLock
-                val roster = parseRoster(group.roster)
-                val entry = roster.member(userId) ?: return@withLock
-                if (entry.fingerprint == fp) return@withLock
-                issue(group, roster.copy(members = roster.members.map { if (it.userId == userId) it.copy(fingerprint = fp) else it }), sendNow = false)
+    /** Our own keys changed: groups we run list the new ones. Nobody waits for it. */
+    fun ownKeysChanged() {
+        background.launch { runCatching { updateListedKeys() } }
+    }
+
+    /**
+     * The keys a group we run lists for member [m], who is [contact] on this phone. Keys pinned
+     * here replace the listed ones only if those endorsed them, or if they are a contact's the
+     * user checked (a share code, in person, in a call), or an accepted contact's when the listed
+     * ones weren't checked either; the relay then has to have the same. Never keys the relay alone answers for in place of checked
+     * ones, nor those of a stranger's first message.
+     */
+    private suspend fun fingerprintToList(m: RosterMember, contact: ContactEntity): String {
+        val pinned = contact.keyFingerprint ?: return m.fingerprint
+        if (pinned == m.fingerprint || contact.wasEndorsedBy(m.fingerprint)) return pinned
+        if (contact.groupOnly) return m.fingerprint
+        val accepted = conversationDao.getByContactId(m.userId)?.isApproved == true
+        if (trustLetter(contact) == RosterMember.TRUST_NONE && !(accepted && m.trust == RosterMember.TRUST_NONE)) return m.fingerprint
+        // Nothing here says which are newer: the listed ones may be, when the admin before us knew
+        // of a change this phone doesn't.
+        return memberKeys.confirmedFingerprint(m.userId) ?: m.fingerprint
+    }
+
+    /** [userId]'s keys changed by an endorsed rotation: groups we run list the new ones. */
+    suspend fun onKeysRotated(userId: String) = updateListedKeys { it == userId }
+
+    /**
+     * In every group we run, the roster lists the keys that are current ([fingerprintToList]):
+     * our own, and the members'. When a change is noticed, and before each run of the outbox: it
+     * may have been noticed where no group hears of it (a call), or while someone else was admin,
+     * and up to 0.8.1 one told by a session reset never got to the groups.
+     *
+     * Not cut short: a new roster stored here but not queued for the members would never reach them.
+     */
+    suspend fun updateListedKeys(of: (String) -> Boolean = { true }) = withContext(NonCancellable) {
+        val me = env.me() ?: return@withContext
+        for (id in groupDao.getAll().filter { it.adminId == me }.map { it.id }) {
+            try {
+                lockFor(id).withLock { updateListedKeysIn(id, me, of) }
+            } catch (e: Exception) {
+                // The other groups, and what waits to be sent, aren't kept back by this one.
+                if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w(TAG, "Listing current keys failed: ${e.message}")
             }
         }
+    }
+
+    private suspend fun updateListedKeysIn(groupId: String, me: String, of: (String) -> Boolean) {
+        val group = groupDao.get(groupId) ?: return
+        if (group.adminId != me || group.frozen || GroupStatus.fromWire(group.status) != GroupStatus.ACTIVE) return
+        val roster = parseRoster(group.roster)
+        val outdated = roster.members.filter { of(it.userId) }.any { m ->
+            val now = if (m.userId == me) env.myFingerprint() ?: m.fingerprint
+            else contactDao.getByUserId(m.userId)?.let { fingerprintToList(m, it) } ?: m.fingerprint
+            now != m.fingerprint
+        }
+        // issue() puts the current ones in.
+        if (outdated) issue(group, roster, sendNow = false)
     }
 
     /** The relay says these copies of ours reached [recipientId]'s phone. */

@@ -33,6 +33,12 @@ internal const val UPDATE_GROUP_PREVIEW_SQL =
         "WHERE messages.conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED'))) " +
         "ELSE unreadCount + :unreadDelta END WHERE id = :id"
 
+/** [UPDATE_GROUP_PREVIEW_SQL]'s count alone. */
+internal const val COUNT_GROUP_UNREAD_SQL =
+    "UPDATE groups SET unreadCount = CASE WHEN :unreadDelta > 0 THEN MAX(unreadCount, MIN(unreadCount + :unreadDelta, (SELECT COUNT(*) FROM messages " +
+        "WHERE messages.conversationId = :id AND isOutgoing = 0 AND state = 'DELIVERED'))) " +
+        "ELSE unreadCount + :unreadDelta END WHERE id = :id"
+
 @Dao
 interface GroupDao {
 
@@ -83,6 +89,10 @@ interface GroupDao {
 
     @Query(UPDATE_GROUP_PREVIEW_SQL)
     suspend fun updatePreview(id: String, preview: String, timestamp: Long, unreadDelta: Int)
+
+    /** [updatePreview]'s count alone: for a message let in late, when newer ones are the group's line. */
+    @Query(COUNT_GROUP_UNREAD_SQL)
+    suspend fun countUnread(id: String, unreadDelta: Int)
 
     @Query("UPDATE groups SET unreadCount = 0 WHERE id = :id")
     suspend fun clearUnread(id: String)

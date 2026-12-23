@@ -1145,6 +1145,8 @@ class MessageRepositoryImpl @Inject constructor(
         )
     }
 
+    override suspend fun keysChanged(peerId: String) = recordRemoteRotation(peerId)
+
     override suspend fun post(peerId: String, sealed: GroupTransport.Sealed, clientMessageId: String) =
         apiService.sendMessage(
             SendMessageRequest(
@@ -2167,6 +2169,8 @@ class MessageRepositoryImpl @Inject constructor(
                 // Rotated, or the ML-DSA key backfilled for a legacy contact: check again.
                 is KeyCheck.Known -> if (check.rotated || contact.pqcSigningKey.isEmpty()) {
                     rotated = check.rotated
+                    // The usual way to learn of it: groups the user runs must list the new keys.
+                    if (rotated) runCatching { groups.get().keysRotated(dto.senderId) }
                     contact = check.contact
                     sigCheck = checkSignatures(sigPayload, dto.signature, dto.pqcSignature,
                         check.contact.publicSigningKey, check.contact.pqcSigningKey)

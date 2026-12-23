@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 23,
-    "identityHash": "f805a3c3fdf7ff6d49c30c2935dff289",
+    "identityHash": "9d99cb9af486f4232722d1ae8d157af8",
     "entities": [
       {
         "tableName": "messages",
@@ -318,7 +318,7 @@
       },
       {
         "tableName": "contacts",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userId` TEXT NOT NULL, `displayName` TEXT NOT NULL, `publicIdentityKey` BLOB NOT NULL, `publicSigningKey` BLOB NOT NULL, `pqcSigningKey` BLOB NOT NULL, `verified` INTEGER NOT NULL, `pqcEstablished` INTEGER NOT NULL, `signatureRequired` INTEGER NOT NULL, `keyFingerprint` TEXT, `nickname` TEXT, `profileName` TEXT, `louderVoice` INTEGER NOT NULL, `verifiedInPerson` INTEGER NOT NULL, `inPersonWarned` INTEGER NOT NULL, `verifiedByCall` INTEGER NOT NULL, `groupOnly` INTEGER NOT NULL, `publishesPrekeys` INTEGER NOT NULL, `prekeysCreated` INTEGER NOT NULL, PRIMARY KEY(`userId`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userId` TEXT NOT NULL, `displayName` TEXT NOT NULL, `publicIdentityKey` BLOB NOT NULL, `publicSigningKey` BLOB NOT NULL, `pqcSigningKey` BLOB NOT NULL, `verified` INTEGER NOT NULL, `pqcEstablished` INTEGER NOT NULL, `signatureRequired` INTEGER NOT NULL, `keyFingerprint` TEXT, `nickname` TEXT, `profileName` TEXT, `louderVoice` INTEGER NOT NULL, `verifiedInPerson` INTEGER NOT NULL, `inPersonWarned` INTEGER NOT NULL, `verifiedByCall` INTEGER NOT NULL, `groupOnly` INTEGER NOT NULL, `publishesPrekeys` INTEGER NOT NULL, `prekeysCreated` INTEGER NOT NULL, `endorsedBy` TEXT NOT NULL, PRIMARY KEY(`userId`))",
         "fields": [
           {
             "fieldPath": "userId",
@@ -423,6 +423,12 @@
             "fieldPath": "prekeysCreated",
             "columnName": "prekeysCreated",
             "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "endorsedBy",
+            "columnName": "endorsedBy",
+            "affinity": "TEXT",
             "notNull": true
           }
         ],
@@ -896,7 +902,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f805a3c3fdf7ff6d49c30c2935dff289')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '9d99cb9af486f4232722d1ae8d157af8')"
     ]
   }
 }

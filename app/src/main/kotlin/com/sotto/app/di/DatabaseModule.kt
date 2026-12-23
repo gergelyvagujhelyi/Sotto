@@ -474,11 +474,15 @@ object DatabaseModule {
         }
     }
 
-    /** Which contacts publish prekeys, and the newest seen. Nobody has any yet: learned at each lookup. */
+    /**
+     * Which contacts publish prekeys, and the newest seen (nobody has any yet: learned at each
+     * lookup), and which keys endorsed a contact's present ones (for changes from now on).
+     */
     internal val MIGRATION_22_23 = object : Migration(22, 23) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL("ALTER TABLE `contacts` ADD COLUMN `publishesPrekeys` INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE `contacts` ADD COLUMN `prekeysCreated` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `contacts` ADD COLUMN `endorsedBy` TEXT NOT NULL DEFAULT ''")
             db.execSQL("ALTER TABLE `group_outbox` ADD COLUMN `sealedAt` INTEGER NOT NULL DEFAULT 0")
         }
     }

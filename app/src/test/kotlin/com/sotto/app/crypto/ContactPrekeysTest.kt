@@ -147,6 +147,37 @@ class ContactPrekeysTest {
         known().keys.toPeerKeys()
         assertEquals(1000L, contact!!.prekeysCreated)
         assertEquals(new.verified.fingerprintHex, contact!!.keyFingerprint)
+        // Which keys led here, for groups whose list still has the old ones.
+        assertTrue(contact!!.wasEndorsedBy(old.verified.fingerprintHex))
+        assertFalse(contact!!.wasEndorsedBy(new.verified.fingerprintHex))
+        val newer = Keys()
+        bundle = newer.bundle(newer.prekeys(1000), from = new)
+        known()
+        assertTrue(contact!!.wasEndorsedBy(old.verified.fingerprintHex) && contact!!.wasEndorsedBy(new.verified.fingerprintHex))
+    }
+
+    @Test
+    fun `a list with a contact's new keys that comes before this phone knew of them is right`() = runTest {
+        val transport = mockk<com.sotto.app.data.repository.GroupTransport>(relaxed = true)
+        val groupKeys = com.sotto.app.data.repository.GroupKeys(dao, api, verifier, mockk(relaxed = true), { transport })
+        val new = Keys()
+        coEvery { api.fetchKeyBundle(any(), any()) } throws IOException("offline")
+        assertEquals(com.sotto.app.domain.model.GroupKeyState.PENDING, groupKeys.ensure("bob", new.verified.fingerprintHex, "Bob"))
+        coEvery { api.fetchKeyBundle(any(), any()) } answers { bundle }
+        // Keys their old ones didn't endorse: still a mismatch.
+        bundle = new.bundle(null)
+        assertEquals(com.sotto.app.domain.model.GroupKeyState.MISMATCH, groupKeys.ensure("bob", new.verified.fingerprintHex, "Bob"))
+        bundle = new.bundle(null, from = bob)
+        assertEquals(com.sotto.app.domain.model.GroupKeyState.OK, groupKeys.ensure("bob", new.verified.fingerprintHex, "Bob"))
+        io.mockk.coVerify(exactly = 1) { transport.keysChanged("bob") }
+
+        // The same for someone known only through groups: their other groups learn of it as well.
+        val third = Keys()
+        contact = contact!!.copy(groupOnly = true)
+        bundle = third.bundle(null, from = new)
+        assertEquals(com.sotto.app.domain.model.GroupKeyState.OK, groupKeys.ensure("bob", third.verified.fingerprintHex, "Bob"))
+        assertTrue(contact!!.groupOnly && contact!!.wasEndorsedBy(new.verified.fingerprintHex))
+        io.mockk.coVerify(exactly = 2) { transport.keysChanged("bob") }
     }
 
     @Test
@@ -169,7 +200,7 @@ class ContactPrekeysTest {
     @Test
     fun `a group member's key change through the group keeps prekeys required`() = runTest {
         contact = bob.verified.toNewContact(verified = false).copy(groupOnly = true, publishesPrekeys = true, prekeysCreated = 9_000_000)
-        val groupKeys = com.sotto.app.data.repository.GroupKeys(dao, api, verifier, mockk(relaxed = true))
+        val groupKeys = com.sotto.app.data.repository.GroupKeys(dao, api, verifier, mockk(relaxed = true), { mockk(relaxed = true) })
         val new = Keys()
 
         bundle = new.bundle(null)
