@@ -27,6 +27,7 @@ jobs:
       relay: ${{ steps.select.outputs.relay }}
       nginx: ${{ steps.select.outputs.nginx }}
       turn: ${{ steps.select.outputs.turn }}
+      native: ${{ steps.select.outputs.native }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -92,6 +93,41 @@ jobs:
             app/build/reports/tests/testDebugUnitTest/
             app/build/reports/lint-results-debug.html
           if-no-files-found: ignore
+
+  # The post-quantum ratchet's library (native/spqr); the app doesn't use it yet.
+  native:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: native/spqr
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Install protoc and Rust (the version rust-toolchain.toml names)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq protobuf-compiler
+          rustup toolchain install
+
+      - name: Tests, in Rust and through Java
+        run: ./check.sh
+
+      - name: Signal's own tests
+        run: ./test-signal.sh
+
+      - name: Build for phones
+        run: |
+          ndk=29.0.14206865
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk" ./build-android.sh
 
   relay:
     needs: changes
