@@ -45,6 +45,7 @@ class IdentityRepositoryImpl @Inject constructor(
     private val contactNames: ContactNameStore,
     private val prekeyManager: com.sotto.app.crypto.PrekeyManager,
     private val pushTokenRepository: com.sotto.app.domain.repository.PushTokenRepository,
+    private val groups: javax.inject.Provider<GroupRepositoryImpl>,
 ) : IdentityRepository {
 
     override suspend fun hasIdentity(): Boolean = keyManager.hasIdentity()
@@ -140,6 +141,8 @@ class IdentityRepositoryImpl @Inject constructor(
                 runCatching { pushTokenRepository.registerAgain() }
             }
         }
+        // Groups this account runs list its new keys, or their members take nothing from it.
+        groups.get().ownKeysChanged()
         notifyContactsOfRotation()
     }
 
@@ -313,6 +316,8 @@ class IdentityRepositoryImpl @Inject constructor(
             val stored = contactDao.getByUserId(keys.userId) ?: existing
             stored.copy(
                 verified = true,
+                // Known only through a group until now: a contact from here on.
+                groupOnly = false,
                 // Keys their old ones never endorsed aren't the ones checked in person.
                 verifiedInPerson = stored.verifiedInPerson && !keysReplacedByShareCode,
                 verifiedByCall = stored.verifiedByCall && !keysReplacedByShareCode,
@@ -320,6 +325,7 @@ class IdentityRepositoryImpl @Inject constructor(
                 publicSigningKey = keys.publicSigningKey,
                 pqcSigningKey = keys.pqcSigningKey,
                 keyFingerprint = keys.fingerprintHex,
+                endorsedBy = if (keysReplacedByShareCode) "" else stored.endorsedBy,
             )
         } else {
             keys.toNewContact(verified = true)
@@ -338,6 +344,8 @@ class IdentityRepositoryImpl @Inject constructor(
         } else {
             contactDao.upsert(contactEntity)
         }
+        // A group we run that still lists other keys for them takes these.
+        groups.get().keysRotated(keys.userId)
 
         return contactEntity.toContact().copy(verified = true)
     }
@@ -374,6 +382,7 @@ class IdentityRepositoryImpl @Inject constructor(
                 publicSigningKey = added.publicSigningKey,
                 pqcSigningKey = added.pqcSigningKey,
                 keyFingerprint = added.keyFingerprint,
+                endorsedBy = if (sameKeys) now.endorsedBy else added.endorsedBy,
                 groupOnly = added.groupOnly,
                 pqcEstablished = added.pqcEstablished || (sameKeys && now.pqcEstablished),
                 publishesPrekeys = added.publishesPrekeys || now.publishesPrekeys,

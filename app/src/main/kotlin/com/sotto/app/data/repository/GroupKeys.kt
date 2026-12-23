@@ -30,6 +30,12 @@ interface MemberKeys {
     /** The fingerprint pinned for [userId], or null. */
     suspend fun pinnedFingerprint(userId: String): String?
 
+    /**
+     * The fingerprint pinned for [userId] once the relay confirms those are the keys they use now
+     * (after following a change the pinned ones endorsed); null if it can't be asked or has others.
+     */
+    suspend fun confirmedFingerprint(userId: String): String?
+
     /** Pins keys that already verified an envelope from [userId] (a vouched member's first message). */
     suspend fun adopt(keys: VerifiedKeys, name: String)
 }
@@ -40,6 +46,7 @@ class GroupKeys @Inject constructor(
     private val apiService: ApiService,
     private val keyVerifier: ContactKeyVerifier,
     private val cryptoEngine: CryptoEngine,
+    private val transport: dagger.Lazy<GroupTransport>,
 ) : MemberKeys {
 
     override suspend fun ensure(userId: String, fingerprint: String, name: String): GroupKeyState {
@@ -52,9 +59,22 @@ class GroupKeys @Inject constructor(
                 if (keyVerifier.check(userId) is KeyCheck.Unavailable) return GroupKeyState.PENDING
                 pinned = contactDao.getByUserId(userId)?.keyFingerprint
             }
-            return if (pinned == fingerprint) GroupKeyState.OK else GroupKeyState.MISMATCH
+            if (pinned == fingerprint) return GroupKeyState.OK
+            // The admin's phone may have heard of new keys before this one did.
+            val check = keyVerifier.check(userId)
+            if (check is KeyCheck.Unavailable) return GroupKeyState.PENDING
+            if (check is KeyCheck.Known && check.rotated) transport.get().keysChanged(userId)
+            return if (check is KeyCheck.Known && check.contact.keyFingerprint == fingerprint) GroupKeyState.OK else GroupKeyState.MISMATCH
         }
         if (contact != null && contact.keyFingerprint == fingerprint) return GroupKeyState.OK
+        if (contact != null) {
+            // Endorsed by the keys pinned here: taken as such, so that their other groups, whose
+            // lists may still have the old ones, know it too.
+            val check = keyVerifier.check(userId)
+            if (check is KeyCheck.Unavailable) return GroupKeyState.PENDING
+            if (check is KeyCheck.Known && check.rotated) transport.get().keysChanged(userId)
+            if (check is KeyCheck.Known && check.contact.keyFingerprint == fingerprint) return GroupKeyState.OK
+        }
         // Not pinned yet, or the admin now vouches for other keys: take the relay's only if they match.
         val bundle = try {
             apiService.fetchKeyBundle(userId)
@@ -78,6 +98,12 @@ class GroupKeys @Inject constructor(
         keyVerifier.checkPrekeysOf(keys, bundle)
         adopt(keys, name.ifBlank { pinned?.displayName ?: userId.take(8) })
         return GroupKeyState.OK
+    }
+
+    override suspend fun confirmedFingerprint(userId: String): String? {
+        val check = keyVerifier.check(userId) as? KeyCheck.Known ?: return null
+        if (check.rotated) transport.get().keysChanged(userId)
+        return check.contact.keyFingerprint
     }
 
     override suspend fun signingKeys(userId: String): SigningKeys? {

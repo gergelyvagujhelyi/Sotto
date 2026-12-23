@@ -178,6 +178,8 @@ class ContactKeyVerifier @Inject constructor(
                 keyFingerprint = keys.fingerprintHex,
                 // The dates belong to the old keys: whoever stole those may have dated a set ahead.
                 prekeysCreated = 0,
+                endorsedBy = (contact.endorsedBy.split(' ') + (contact.keyFingerprint ?: bundle.rotationPrevFingerprint))
+                    .filter { it.isNotEmpty() }.takeLast(MAX_ENDORSERS).joinToString(" "),
             )
             contactDao.upsert(updated)
             // Sessions were bound to the old identity key; never reuse them.
@@ -266,5 +268,10 @@ class ContactKeyVerifier @Inject constructor(
         } catch (_: Exception) {
             false
         }
+    }
+
+    private companion object {
+        /** How many of a contact's earlier fingerprints are kept (ContactEntity.endorsedBy). */
+        const val MAX_ENDORSERS = 8
     }
 }

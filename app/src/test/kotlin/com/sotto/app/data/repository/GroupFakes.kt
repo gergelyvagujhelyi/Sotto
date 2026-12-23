@@ -58,6 +58,7 @@ class FakeGroupDao : GroupDao {
         duringCount?.also { duringCount = null }?.invoke()
         groups[id]?.let { groups[id] = it.copy(lastMessagePreview = preview, lastMessageTimestamp = timestamp, unreadCount = it.unreadCount + unreadDelta) }
     }
+    override suspend fun countUnread(id: String, unreadDelta: Int) { groups[id]?.let { groups[id] = it.copy(unreadCount = it.unreadCount + unreadDelta) } }
     override suspend fun clearUnread(id: String) {
         duringClear?.also { duringClear = null }?.invoke()
         groups[id]?.let { groups[id] = it.copy(unreadCount = 0) }

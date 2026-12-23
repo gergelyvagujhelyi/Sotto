@@ -32,6 +32,7 @@ class IdentityKeysTest {
     private val keyVerifier = mockk<com.sotto.app.crypto.ContactKeyVerifier>(relaxed = true)
     private val prekeyManager = mockk<com.sotto.app.crypto.PrekeyManager>(relaxed = true)
     private val push = mockk<com.sotto.app.domain.repository.PushTokenRepository>(relaxed = true)
+    private val groups = mockk<GroupRepositoryImpl>(relaxed = true)
     private val repo = IdentityRepositoryImpl(
         cryptoEngine = cryptoEngine,
         pqcProvider = pqcProvider,
@@ -45,6 +46,7 @@ class IdentityKeysTest {
         contactNames = mockk(relaxed = true),
         prekeyManager = prekeyManager,
         pushTokenRepository = push,
+        groups = { groups },
     )
 
     @Before
@@ -247,7 +249,7 @@ class IdentityKeysTest {
         coEvery { cryptoEngine.ensureSession(any()) } returns com.sotto.app.domain.repository.SessionInfo(true)
         coEvery { keyVerifier.fetchPrekeys(any()) } answers {
             // Their first message comes in while we wait for the relay.
-            row = keys.toNewContact(verified = false).copy(displayName = "Freja", profileName = "Freja")
+            row = keys.toNewContact(verified = false).copy(displayName = "Freja", profileName = "Freja", groupOnly = true)
             true
         }
         repo.addContact(keys.shareCode)
@@ -255,6 +257,20 @@ class IdentityKeysTest {
         assertEquals("Freja", row!!.profileName)
         assertTrue(row!!.verified)
         assertTrue(row!!.pqcEstablished)
+        assertEquals(false, row!!.groupOnly)
+        // A group of ours that lists other keys for them takes these.
+        coVerify(exactly = 1) { groups.keysRotated("peer") }
+    }
+
+    @Test
+    fun `groups hear of the account's new keys, also when the change is settled at the next start`() = runTest {
+        stubRotation()
+        repo.rotateIdentityKeys()
+        coVerify(exactly = 1) { groups.ownKeysChanged() }
+        every { keyManager.hasStagedKeys() } returns true
+        every { keyManager.isRotationConfirmedByServer() } returns true
+        repo.resolvePendingRotation()
+        coVerify(exactly = 2) { groups.ownKeysChanged() }
     }
 
     @Test

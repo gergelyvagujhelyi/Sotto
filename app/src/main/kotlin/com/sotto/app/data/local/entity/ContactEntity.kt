@@ -50,7 +50,17 @@ data class ContactEntity(
     val publishesPrekeys: Boolean = false,
     /** When their newest prekeys we saw were made (their clock, epoch ms), for [keyFingerprint]: older ones are refused. */
     val prekeysCreated: Long = 0,
+    /**
+     * The fingerprints that led to [keyFingerprint], oldest first, space-separated: each one's
+     * keys endorsed the next. A group's list that still has one of them may take the new one
+     * ([wasEndorsedBy]). Emptied when keys are replaced any other way.
+     */
+    val endorsedBy: String = "",
 ) {
+    /** The keys of [fingerprint] endorsed the pinned ones, directly or through others between. */
+    fun wasEndorsedBy(fingerprint: String): Boolean = fingerprint in endorsedBy.split(' ')
+
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ContactEntity) return false
@@ -71,7 +81,8 @@ data class ContactEntity(
             verifiedByCall == other.verifiedByCall &&
             groupOnly == other.groupOnly &&
             publishesPrekeys == other.publishesPrekeys &&
-            prekeysCreated == other.prekeysCreated
+            prekeysCreated == other.prekeysCreated &&
+            endorsedBy == other.endorsedBy
     }
 
     override fun hashCode(): Int {
@@ -93,6 +104,7 @@ data class ContactEntity(
         result = 31 * result + groupOnly.hashCode()
         result = 31 * result + publishesPrekeys.hashCode()
         result = 31 * result + prekeysCreated.hashCode()
+        result = 31 * result + endorsedBy.hashCode()
         return result
     }
 }

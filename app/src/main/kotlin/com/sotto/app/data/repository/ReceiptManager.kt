@@ -257,6 +257,7 @@ class ReceiptManager @Inject constructor(
             // only keys endorsed by the ones we trust (as for messages and calls).
             when (val check = keyVerifier.check(receipt.senderId)) {
                 is KeyCheck.Known -> if (check.rotated) {
+                    groups.get().keysRotated(receipt.senderId)
                     valid = cryptoEngine.verify(payload, signature, check.contact.publicSigningKey)
                 }
                 KeyCheck.Unavailable -> return ReceiptResult.Retry

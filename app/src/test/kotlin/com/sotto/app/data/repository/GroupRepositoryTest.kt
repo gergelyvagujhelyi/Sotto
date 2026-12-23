@@ -53,7 +53,7 @@ class GroupRepositoryTest {
     private val accounts = listOf("astrid", "bjorn", "cecilia", "dagny").associateWith { TestAccount(it) }
     private val phones = LinkedHashMap<String, Phone>()
 
-    inner class Phone(val account: TestAccount) {
+    inner class Phone(var account: TestAccount) {
         val me = account.userId
         val groupDao = FakeGroupDao()
         val messageDao = FakeMessageDao().also { groupDao.messages = it; it.groups = groupDao }
@@ -93,6 +93,8 @@ class GroupRepositoryTest {
                 relay.clock += postTakesMs
                 return relay.post(me, peerId, clientMessageId, String(sealed.ciphertext))
             }
+
+            override suspend fun keysChanged(peerId: String) = repo.keysRotated(peerId)
 
             override suspend fun deleteAttachment(attachmentId: String) { deletedAttachments += attachmentId }
 
@@ -140,6 +142,19 @@ class GroupRepositoryTest {
         val fileDrop = mockk<FileDrop>(relaxed = true)
         val transfers = mockk<FileTransfers>(relaxed = true)
 
+        /** The relay's keys against this phone's pins; an endorsed change is [newKeys]' to pin. */
+        val keyVerifier = mockk<ContactKeyVerifier>(relaxed = true) {
+            io.mockk.coEvery { check(any()) } coAnswers {
+                val now = relay.directory.getValue(firstArg())
+                val pin = contactDao.getByUserId(firstArg())
+                when {
+                    now.userId in relay.failBundles -> com.sotto.app.crypto.KeyCheck.Unavailable
+                    pin?.keyFingerprint == now.fingerprint -> com.sotto.app.crypto.KeyCheck.Known(mockk(relaxed = true), pin, rotated = false)
+                    else -> com.sotto.app.crypto.KeyCheck.Mismatch("other keys")
+                }
+            }
+        }
+
         val repo: GroupRepositoryImpl = GroupRepositoryImpl(
             groupDao = groupDao,
             messageDao = messageDao,
@@ -147,8 +162,13 @@ class GroupRepositoryTest {
             conversationDao = conversationDao,
             blockedUserDao = blocked,
             transport = { transport },
-            memberKeys = GroupKeys(contactDao, relay.api(), mockk<ContactKeyVerifier>(relaxed = true), relaxedCrypto()),
-            signatures = account.signatures,
+            memberKeys = GroupKeys(contactDao, relay.api(), keyVerifier, relaxedCrypto(), { transport }),
+            // Asked each time: the account may have got new keys (see newKeys).
+            signatures = object : com.sotto.app.group.GroupSignatures {
+                override fun sign(data: ByteArray) = account.signatures.sign(data)
+                override fun verify(data: ByteArray, signature: String, pqcSignature: String, keys: com.sotto.app.group.SigningKeys) =
+                    account.signatures.verify(data, signature, pqcSignature, keys)
+            },
             env = env,
             mediaStore = mockk<MediaStore>(relaxed = true) {
                 io.mockk.coEvery { save(any(), any()) } returns ByteArray(32)
@@ -199,6 +219,21 @@ class GroupRepositoryTest {
     private val bjorn get() = phone("bjorn")
     private val cecilia get() = phone("cecilia")
     private val dagny get() = phone("dagny")
+
+    /**
+     * [name] gets new keys, endorsed by the old ones: the relay has them, and so does each phone in
+     * [noticedBy] (as ContactKeyVerifier pins them when it meets an envelope signed with them).
+     */
+    private fun newKeys(name: String, noticedBy: List<String>) {
+        val new = TestAccount(name)
+        relay.directory[name] = new
+        phone(name).account = new
+        for (other in noticedBy) {
+            val pin = phone(other).contactDao.rows.getValue(name)
+            phone(other).contactDao.rows[name] = contactOf(new, pin.verifiedInPerson, pin.groupOnly)
+                .copy(endorsedBy = "${pin.endorsedBy} ${pin.keyFingerprint}".trim())
+        }
+    }
 
     private suspend fun fetchAll() {
         repeat(6) { if (phones.values.sumOf { it.fetch() } == 0) return }
@@ -881,6 +916,226 @@ class GroupRepositoryTest {
         kotlinx.coroutines.withTimeout(5_000) { astrid.repo.rename(id, "Fika 2") }
         kotlinx.coroutines.withTimeout(5_000) { astrid.repo.sendText(id, "Still works") }
         assertEquals("Fika 2", astrid.group(id)!!.title)
+    }
+
+    @Test
+    fun `a member's message signed with new keys waits for the admin's list to have them`() = runTest {
+        val id = fika()
+        newKeys("bjorn", noticedBy = listOf("astrid", "cecilia"))
+        bjorn.repo.sendText(id, "Nya nycklar")
+        cecilia.fetch()
+        // Not shown before the admin vouches for the keys, and not lost, however often it's tried.
+        repeat(2) { cecilia.repo.retryHeld() }
+        assertTrue(cecilia.texts(id).isEmpty())
+
+        astrid.fetch()
+        astrid.repo.onKeysRotated("bjorn")
+        astrid.repo.retryHeld()
+        assertEquals(listOf("bjorn" to "Nya nycklar"), astrid.texts(id))
+        astrid.repo.flushOutbox()
+        cecilia.fetch()
+        assertEquals(listOf("bjorn" to "Nya nycklar"), cecilia.texts(id))
+        assertEquals(GroupKeyState.OK.wire, cecilia.groupDao.getMember(id, "bjorn")!!.keyState)
+        // And the other way.
+        astrid.repo.sendText(id, "Välkommen tillbaka")
+        cecilia.repo.sendText(id, "Hej igen")
+        bjorn.fetch()
+        assertEquals(listOf("astrid" to "Välkommen tillbaka", "cecilia" to "Hej igen"), bjorn.texts(id).drop(1))
+    }
+
+    @Test
+    fun `keys of a member that nobody endorsed get no message kept`() = runTest {
+        val id = fika()
+        val packet = GroupPacketCodec.encode(GroupPacket(kind = GroupPacket.KIND_MSG, groupId = id, id = com.sotto.app.group.GroupIds.newId(), sender = "bjorn", to = "cecilia", epoch = cecilia.group(id)!!.epoch, timestamp = relay.clock, body = "Falsk"))
+        cecilia.repo.receive(GroupRepositoryImpl.Inbound("r9", "bjorn", packet, relay.clock, TestAccount("bjorn").fingerprint, null))
+        assertTrue(cecilia.groupDao.held.isEmpty())
+        assertTrue(cecilia.texts(id).isEmpty())
+    }
+
+    @Test
+    fun `an admin's groups that still list a member's old keys are put right by the outbox's run`() = runTest {
+        val id = fika()
+        // As in 0.8.1 and older: the phone took the new keys, no group heard of it, and there's no
+        // record that the old ones endorsed them. He was added by share code.
+        newKeys("bjorn", noticedBy = listOf("astrid", "cecilia"))
+        astrid.contactDao.rows["bjorn"] = astrid.contactDao.rows.getValue("bjorn").copy(endorsedBy = "", verified = true)
+        val epoch = astrid.group(id)!!.epoch
+        astrid.repo.updateListedKeys()
+        astrid.repo.flushOutbox()
+        fetchAll()
+        for (p in listOf(astrid, bjorn, cecilia)) {
+            assertEquals(epoch + 1, p.group(id)!!.epoch)
+            assertEquals(bjorn.account.fingerprint, p.groupDao.getMember(id, "bjorn")!!.fingerprint)
+        }
+        // Nothing to put right: no new list. And nobody but the admin makes one.
+        astrid.repo.updateListedKeys()
+        bjorn.repo.updateListedKeys()
+        assertEquals(epoch + 1, astrid.group(id)!!.epoch)
+        assertEquals(epoch + 1, bjorn.group(id)!!.epoch)
+    }
+
+    @Test
+    fun `a waiting message isn't taken out while it waits, and goes if its keys were replaced again`() = runTest {
+        val id = fika()
+        newKeys("bjorn", noticedBy = listOf("cecilia"))
+        bjorn.repo.sendText(id, "Väntar")
+        cecilia.fetch()
+        val row = cecilia.groupDao.held.values.single()
+        cecilia.repo.retryHeld()
+        assertTrue("the same row, untouched", cecilia.groupDao.held.values.single() === row)
+        newKeys("bjorn", noticedBy = listOf("astrid", "cecilia"))
+        cecilia.repo.retryHeld()
+        assertTrue(cecilia.groupDao.held.isEmpty())
+        assertTrue(cecilia.texts(id).isEmpty())
+    }
+
+    @Test
+    fun `a group whose list can't be renewed keeps no other group back`() = runTest {
+        val broken = fika()
+        val id = astrid.repo.createGroup("Semla", listOf("bjorn"))
+        fetchAll()
+        bjorn.repo.acceptInvitation(id)
+        fetchAll()
+        astrid.repo.flushOutbox()
+        fetchAll()
+        astrid.groupDao.groups[broken] = astrid.group(broken)!!.copy(roster = "not a roster")
+        newKeys("bjorn", noticedBy = listOf("astrid"))
+        astrid.repo.updateListedKeys()
+        assertEquals(bjorn.account.fingerprint, astrid.groupDao.getMember(id, "bjorn")!!.fingerprint)
+    }
+
+    @Test
+    fun `keys the relay alone answers for never get on the list`() = runTest {
+        val id = fika()
+        val listed = astrid.groupDao.getMember(id, "bjorn")!!.fingerprint
+        // Astrid removed him as a contact; a message "from him" then came with keys of the relay's
+        // making, taken on first use, as a stranger's request.
+        val strangers = TestAccount("bjorn")
+        astrid.contactDao.rows["bjorn"] = contactOf(strangers, inPerson = false).copy(verified = false)
+        astrid.conversationDao.rows["bjorn"] = astrid.conversationDao.rows.getValue("bjorn").copy(isApproved = false)
+        astrid.repo.updateListedKeys()
+        // Nor when something else changes the list, nor once she accepts the request: he had been
+        // checked in person, and these keys weren't checked at all.
+        astrid.repo.rename(id, "Fika 2")
+        astrid.conversationDao.rows["bjorn"] = astrid.conversationDao.rows.getValue("bjorn").copy(isApproved = true)
+        astrid.repo.updateListedKeys()
+        assertEquals("Fika 2", astrid.group(id)!!.title)
+        val now = astrid.groupDao.getMember(id, "bjorn")!!
+        assertEquals(listed, now.fingerprint)
+        assertEquals(RosterMember.TRUST_IN_PERSON, now.vouchedTrust)
+        // Verified face to face, they're his, once the relay has them for him too.
+        astrid.contactDao.rows["bjorn"] = astrid.contactDao.rows.getValue("bjorn").copy(verifiedInPerson = true)
+        astrid.repo.updateListedKeys()
+        assertEquals(listed, astrid.groupDao.getMember(id, "bjorn")!!.fingerprint)
+        relay.directory["bjorn"] = strangers
+        astrid.repo.updateListedKeys()
+        assertEquals(astrid.contactDao.rows.getValue("bjorn").keyFingerprint, astrid.groupDao.getMember(id, "bjorn")!!.fingerprint)
+    }
+
+    @Test
+    fun `a message let in late isn't the group's line, and removing its sender meanwhile doesn't lose it`() = runTest {
+        cecilia.knows("bjorn")
+        val id = fika()
+        newKeys("bjorn", noticedBy = listOf("astrid", "cecilia"))
+        bjorn.repo.sendText(id, "På måndag")
+        cecilia.fetch()
+        astrid.repo.sendText(id, "På onsdag")
+        cecilia.fetch()
+        val line = cecilia.group(id)!!
+        cecilia.contactDao.rows.remove("bjorn")
+        cecilia.repo.retryHeld()
+        assertEquals(1, cecilia.groupDao.held.size)
+
+        astrid.repo.updateListedKeys()
+        astrid.repo.flushOutbox()
+        cecilia.fetch()
+        assertTrue("bjorn" to "På måndag" in cecilia.texts(id))
+        val now = cecilia.group(id)!!
+        assertEquals(line.lastMessagePreview, now.lastMessagePreview)
+        assertEquals(line.lastMessageTimestamp, now.lastMessageTimestamp)
+        assertEquals(line.unreadCount + 1, now.unreadCount)
+    }
+
+    @Test
+    fun `a message let in late is the group's line when the newer one has disappeared`() = runTest {
+        val id = fika()
+        newKeys("bjorn", noticedBy = listOf("astrid", "cecilia"))
+        bjorn.repo.sendText(id, "På måndag")
+        cecilia.fetch()
+        astrid.repo.sendText(id, "På onsdag")
+        cecilia.fetch()
+        cecilia.groupDao.groups[id] = cecilia.group(id)!!.copy(lastMessagePreview = null)
+        astrid.repo.updateListedKeys()
+        astrid.repo.flushOutbox()
+        cecilia.fetch()
+        assertTrue(cecilia.group(id)!!.lastMessagePreview!!.contains("På måndag"))
+    }
+
+    @Test
+    fun `a new admin whose phone has a member's old keys leaves the newer ones listed`() = runTest {
+        cecilia.knows("bjorn")
+        val id = fika()
+        newKeys("bjorn", noticedBy = listOf("astrid"))
+        astrid.repo.updateListedKeys()
+        astrid.repo.makeAdmin(id, "cecilia")
+        // Changed twice, or the relay out of reach: her phone can't follow the change.
+        for (unreachable in listOf(false, true)) {
+            if (unreachable) relay.failBundles += "bjorn"
+            fetchAll()
+            cecilia.repo.updateListedKeys()
+            cecilia.repo.rename(id, "Fika $unreachable")
+            assertEquals("cecilia", cecilia.group(id)!!.adminId)
+            assertEquals(bjorn.account.fingerprint, cecilia.groupDao.getMember(id, "bjorn")!!.fingerprint)
+        }
+    }
+
+    @Test
+    fun `a new admin lists the endorsed new keys of a member who's no contact`() = runTest {
+        val id = fika()
+        newKeys("bjorn", noticedBy = listOf("cecilia"))
+        assertTrue(cecilia.contactDao.rows.getValue("bjorn").groupOnly)
+        astrid.repo.makeAdmin(id, "cecilia")
+        fetchAll()
+        cecilia.repo.updateListedKeys()
+        assertEquals(bjorn.account.fingerprint, cecilia.groupDao.getMember(id, "bjorn")!!.fingerprint)
+        assertEquals(GroupKeyState.OK.wire, cecilia.groupDao.getMember(id, "bjorn")!!.keyState)
+    }
+
+    @Test
+    fun `a message that waits is gone once its sender is blocked, and one unreadable list stops nothing`() = runTest {
+        val id = fika()
+        newKeys("bjorn", noticedBy = listOf("cecilia"))
+        bjorn.repo.sendText(id, "Väntar")
+        cecilia.fetch()
+        val good = cecilia.group(id)!!
+        cecilia.groupDao.groups[id] = good.copy(roster = "not a roster")
+        cecilia.repo.retryHeld()
+        assertEquals("kept", 1, cecilia.groupDao.held.size)
+        cecilia.groupDao.groups[id] = good
+        cecilia.blocked.blocked += "bjorn"
+        cecilia.repo.retryHeld()
+        assertTrue(cecilia.groupDao.held.isEmpty())
+        assertTrue(cecilia.texts(id).isEmpty())
+    }
+
+    @Test
+    fun `an admin with new keys lists them, and the group goes on`() = runTest {
+        val id = fika()
+        newKeys("astrid", noticedBy = listOf("bjorn", "cecilia"))
+        // Written before the list went out: it waits for it.
+        astrid.repo.sendText(id, "Direkt efter")
+        fetchAll()
+        assertTrue(bjorn.texts(id).isEmpty())
+        astrid.repo.updateListedKeys()
+        astrid.repo.flushOutbox()
+        fetchAll()
+        assertEquals(listOf("astrid" to "Direkt efter"), bjorn.texts(id))
+        assertEquals(astrid.account.fingerprint, bjorn.groupDao.getMember(id, "astrid")!!.fingerprint)
+        bjorn.repo.sendText(id, "Fint")
+        astrid.repo.rename(id, "Fika 2")
+        fetchAll()
+        assertEquals(listOf("astrid" to "Direkt efter", "bjorn" to "Fint"), astrid.texts(id))
+        assertEquals("Fika 2", cecilia.group(id)!!.title)
     }
 
     @Test
