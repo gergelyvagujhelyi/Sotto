@@ -3,9 +3,11 @@ package com.sotto.app.data.repository
 import android.content.Context
 import com.sotto.app.R
 import com.sotto.app.crypto.ContactKeyVerifier
+import com.sotto.app.crypto.KeyCheck
 import com.sotto.app.crypto.KeyManager
 import com.sotto.app.crypto.PqcProvider
 import com.sotto.app.crypto.SessionResetSender
+import com.sotto.app.domain.repository.PeerKeys
 import com.sotto.app.data.local.dao.BlockedUserDao
 import com.sotto.app.data.local.dao.ContactDao
 import com.sotto.app.data.local.dao.ConversationDao
@@ -159,6 +161,56 @@ class MessageSigningAndResetTest {
         coEvery { contactDao.getByUserId("peer") } returns pqcContact
         coEvery { cryptoEngine.hasSendableSession(any()) } returns true
         coEvery { cryptoEngine.encrypt(any(), any()) } returns EncryptedEnvelope(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6))
+    }
+
+    @Test
+    fun `no message waits for the keys that move a running chat to a new session`() = runTest {
+        stubSendableSession()
+        coEvery { cryptoEngine.moveNeedsKeys(any()) } returns true
+        repo.moveLookupGapMs = 0
+        coEvery { apiService.sendMessage(any()) } returns SendMessageResponse("relay-1", 2_000L)
+        val hang = kotlinx.coroutines.CompletableDeferred<com.sotto.app.crypto.VerifiedKeys?>()
+        coEvery { keyVerifier.unchangedKeys("peer") } coAnswers { hang.await() }
+        repo.sendMessage("conv", "peer", "Hej", null)
+        coVerify(exactly = 1) { apiService.sendMessage(any()) }
+        val keys = PeerKeys("peer", ByteArray(44) { 1 }, ByteArray(8) { 2 })
+        hang.complete(mockk(relaxed = true) { every { toPeerKeys() } returns keys })
+        coVerify(timeout = 5_000) { cryptoEngine.offerMove(keys) }
+
+        coEvery { keyVerifier.unchangedKeys("peer") } throws java.io.IOException("down")
+        repo.sendMessage("conv", "peer", "Hej", null)
+        coVerify(timeout = 5_000, exactly = 2) { keyVerifier.unchangedKeys("peer") }
+        coVerify(exactly = 2) { apiService.sendMessage(any()) }
+    }
+
+    @Test
+    fun `new keys found elsewhere while a message is sealed don't make it fail`() = runTest {
+        stubSendableSession()
+        coEvery { apiService.sendMessage(any()) } returns SendMessageResponse("relay-1", 2_000L)
+        val changed = pqcContact.copy(publicIdentityKey = ByteArray(44) { 9 })
+        val newKeys = PeerKeys("peer", changed.publicIdentityKey, ByteArray(8) { 2 })
+        coEvery { cryptoEngine.encrypt(match { it.publicIdentityKey.contentEquals(pqcContact.publicIdentityKey) }, any()) } answers {
+            // The sessions have moved to the new keys, the contact not yet.
+            coEvery { cryptoEngine.hasSendableSession(any()) } returns false
+            throw SecurityException("No ML-KEM key")
+        }
+        coEvery { keyVerifier.check("peer") } returns
+            KeyCheck.Known(mockk(relaxed = true) { every { toPeerKeys() } returns newKeys }, changed, rotated = false)
+        repo.sendMessage("conv", "peer", "Hej", null)
+        coVerify(exactly = 1) { cryptoEngine.encrypt(newKeys, any()) }
+        coVerify(exactly = 1) { apiService.sendMessage(any()) }
+    }
+
+    @Test
+    fun `a message signed with new keys opens although another check has just taken them up`() = runTest {
+        val changed = pqcContact.copy(publicIdentityKey = ByteArray(44) { 9 }, publicSigningKey = ByteArray(44) { 8 })
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
+        coEvery { cryptoEngine.verify(any(), any(), any()) } answers { thirdArg<ByteArray>().contentEquals(changed.publicSigningKey) }
+        coEvery { keyVerifier.check("peer") } returns KeyCheck.Known(mockk(relaxed = true), changed, rotated = false)
+        coEvery { cryptoEngine.decrypt(any(), any()) } returns "Hej".toByteArray()
+        coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("m1"))
+        repo.fetchPendingAndWait()
+        coVerify(exactly = 1) { cryptoEngine.decrypt(match { it.publicIdentityKey.contentEquals(changed.publicIdentityKey) }, any()) }
     }
 
     // ── ML-DSA signing ──────────────────────────────────────────────────────

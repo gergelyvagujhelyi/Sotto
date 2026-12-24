@@ -39,7 +39,9 @@ import javax.inject.Singleton
  *    step with new ephemeral keys (forward secrecy + break-in recovery).
  *
  * Beside the Double Ratchet runs a post-quantum one (docs/post-quantum-ratchet.md), in sessions that
- * began since Sotto has it and with a peer that has it too. Once a peer has shown it does
+ * began since Sotto has it and with a peer that has it too. A chat from before moves to such a session
+ * once both have it: the peer with the lower identity key offers one in its messages
+ * ([SessionOffer]), and the other accepts by answering in it. Once a peer has shown it does
  * (SessionRecord.knownPq), our sessions with it have post-quantum keys from the first message.
  *
  * Per peer we keep one *current* session (used for sending) plus a few *previous*
@@ -72,6 +74,9 @@ class RatchetSessionManager @Inject constructor(
     /** When [deleteExpiredKeys] last looked (epoch ms). */
     private var expiredKeysCheckedAt = 0L
 
+    /** When [moveNeedsKeys] last said yes, by peer (epoch ms). */
+    private val moveKeysAskedAt = mutableMapOf<String, Long>()
+
     override suspend fun generateIdentity(): KeyPair {
         val signing = classicalKeyAgreement.generateSigningKeyPair()
         val identity = classicalKeyAgreement.generateKeyAgreementKeyPair()
@@ -93,17 +98,7 @@ class RatchetSessionManager @Inject constructor(
         val record = recordFor(peer)
         val state = sendableSession(peer, record)
 
-        val init = if (state.isInitiator && !state.confirmed) {
-            SessionInit(
-                sessionTag = state.sessionTag,
-                kemCiphertext = state.pendingKemCiphertext?.let { Base64.getEncoder().encodeToString(it) },
-                prekeyId = state.prekeyId,
-                ephemeralKey = state.pendingEphemeralKey?.let { Base64.getEncoder().encodeToString(it) },
-                noPrekeys = if (state.prekeyId == null) true else null,
-            )
-        } else null
-
-        val (header, ciphertext) = ratchet.encrypt(state, plaintext, init)
+        val (header, ciphertext) = ratchet.encrypt(state, plaintext, initFor(state), record.offer?.takeIf { canMove(state) })
 
         try {
             persist(peer.userId, record)
@@ -129,6 +124,17 @@ class RatchetSessionManager @Inject constructor(
         )
     }
 
+    /** What our messages in [state] carry until the peer answers, for them to build the session. */
+    private fun initFor(state: RatchetState): SessionInit? = if (state.isInitiator && !state.confirmed) {
+        SessionInit(
+            sessionTag = state.sessionTag,
+            kemCiphertext = state.pendingKemCiphertext?.let { Base64.getEncoder().encodeToString(it) },
+            prekeyId = state.prekeyId,
+            ephemeralKey = state.pendingEphemeralKey?.let { Base64.getEncoder().encodeToString(it) },
+            noPrekeys = if (state.prekeyId == null) true else null,
+        )
+    } else null
+
     override suspend fun decrypt(
         peer: PeerKeys,
         envelope: EncryptedEnvelope,
@@ -148,7 +154,7 @@ class RatchetSessionManager @Inject constructor(
             val known = record.findByTag(init.sessionTag)
             if (known != null) {
                 if (!known.pqcEstablished) throw SecurityException("A session without ML-KEM is no longer accepted")
-                return@withLock decryptInto(peer.userId, record, known, header, envelope.ciphertext, headerBytes)
+                return@withLock decryptInto(peer, record, known, header, envelope.ciphertext, headerBytes)
             }
             if (init.sessionTag in record.seenTags) {
                 throw DuplicateMessageException("Replayed init for an expired session")
@@ -169,7 +175,7 @@ class RatchetSessionManager @Inject constructor(
                 candidate.wipe()
                 throw e
             }
-            if (header.pq != null) record.rememberPq()
+            if (header.showsPq) record.rememberPq()
 
             // Authenticated: adopt the new session.
             record.rememberTag(init.sessionTag)
@@ -196,7 +202,7 @@ class RatchetSessionManager @Inject constructor(
         // Only sessions with ML-KEM: one from before it was required no longer counts.
         for (state in record.all().filter { it.pqcEstablished }) {
             try {
-                return@withLock decryptInto(peer.userId, record, state, header, envelope.ciphertext, headerBytes)
+                return@withLock decryptInto(peer, record, state, header, envelope.ciphertext, headerBytes)
             } catch (e: DuplicateMessageException) {
                 duplicate = e
             } catch (e: LostMessageException) {
@@ -316,6 +322,92 @@ class RatchetSessionManager @Inject constructor(
         val record = loadRecord(peer.userId) ?: return@withLock false
         record.remoteIdentityKey.contentEquals(peer.publicIdentityKey) &&
             record.current?.let { it.sendingChainKey != null && it.pqcEstablished && !needsPrekeyCheck(it) } == true
+    }
+
+    override suspend fun moveNeedsKeys(peer: PeerKeys): Boolean = mutex.withLock {
+        val record = loadRecord(peer.userId) ?: return@withLock false
+        if (!offerDue(peer, record)) return@withLock false
+        val last = moveKeysAskedAt[peer.userId]
+        // Either way: a clock moved back must not put it off.
+        if (last != null && kotlin.math.abs(now() - last) < MOVE_RETRY_MS) return@withLock false
+        moveKeysAskedAt[peer.userId] = now()
+        true
+    }
+
+    override suspend fun offerMove(peer: PeerKeys) = mutex.withLock {
+        val record = loadRecord(peer.userId) ?: return@withLock
+        // Prekeys only, which every app with the ratchet publishes.
+        if (peer.prekeys == null || !offerDue(peer, record)) return@withLock
+        val state = createInitiatorSession(peer, knownPq = true)
+        val (header, body) = ratchet.encrypt(state, ByteArray(0), initFor(state))
+        record.rememberTag(state.sessionTag)
+        record.lastMove = maxOf(now(), record.lastMove + 1)
+        record.offer = SessionOffer(
+            record.lastMove, String(ratchet.headerBytes(header), Charsets.UTF_8), Base64.getEncoder().encodeToString(body),
+        )
+        record.offerTag = state.sessionTag
+        record.offeredAt = now()
+        record.heardSinceOffer = false
+        record.offeredTags.add(state.sessionTag)
+        while (record.offeredTags.size > MAX_OFFERS_KEPT) {
+            // Never answered, and they've written elsewhere since: it mustn't push out sessions they write in.
+            val tag = record.offeredTags.removeAt(0)
+            record.previous.firstOrNull { it.sessionTag == tag && !it.confirmed }?.let {
+                record.previous.remove(it)
+                it.wipe()
+            }
+        }
+        // Kept like a replaced session: nothing is sent in it until the peer answers there. The one
+        // offered before it stays too, as they may be answering in that.
+        record.addPrevious(state)
+        persist(peer.userId, record)
+    }
+
+    /** A session that a chat can move on from, to one with the post-quantum ratchet. */
+    private fun canMove(state: RatchetState): Boolean =
+        state.pq == null && state.pqcEstablished && (!state.isInitiator || state.confirmed)
+
+    /** [peer]'s chat is to move and it's ours to offer it: they have nothing from us yet, or not lately. */
+    private fun offerDue(peer: PeerKeys, record: SessionRecord): Boolean =
+        record.remoteIdentityKey.contentEquals(peer.publicIdentityKey) && record.knownPq &&
+            record.current?.let(::canMove) == true &&
+            // They delete an offer's prekeys at some point, and it's no use to them any more. Until they
+            // write outside it, though, they may have taken it up and just not written yet.
+            (record.offer == null || record.heardSinceOffer && kotlin.math.abs(now() - record.offeredAt) > OFFER_RENEW_MS) &&
+            localWinsTie(peer)
+
+    /**
+     * The peer's [offer], which came in a message that opened in [from], a session without the
+     * post-quantum ratchet: the chat goes on in the new one. If it can't be used (its prekeys are gone)
+     * nothing changes; they offer another one later.
+     */
+    private fun acceptOffer(peer: PeerKeys, record: SessionRecord, from: RatchetState, offer: SessionOffer) {
+        if (from.pq != null || offer.number <= record.lastMove) return
+        // Not if something with the ratchet replaced that session, other than an earlier offer in it, or
+        // if we began a new one ourselves. One without the ratchet may differ: up to 0.8.1 the two
+        // phones could end up sending in different ones, and this brings them together.
+        if (record.movedFrom != from.sessionTag && record.current?.let(::canMove) != true) return
+        if (localWinsTie(peer)) return
+        var state: RatchetState? = null
+        try {
+            val headerBytes = offer.header.toByteArray(Charsets.UTF_8)
+            val header = json.decodeFromString<RatchetHeader>(offer.header)
+            validateHeader(header)
+            val init = header.init
+            if (init?.prekeyId == null || header.pq == null || init.sessionTag in record.seenTags) return
+            state = createResponderSession(peer, init, knownPq = true)
+            ratchet.decrypt(state, header, Base64.getDecoder().decode(offer.body), headerBytes).fill(0)
+            record.rememberTag(init.sessionTag)
+        } catch (e: Exception) {
+            state?.wipe()
+            com.sotto.app.util.Diag.i("RatchetSession", "A chat's move to a new session could not be taken up")
+            return
+        }
+        record.lastMove = offer.number
+        record.makeCurrent(state)
+        record.movedFrom = from.sessionTag
+        // The peer writes in that one until they hear from us.
+        record.keepLongest(from)
     }
 
     override suspend fun sign(data: ByteArray): ByteArray = keyManager.sign(data)
@@ -556,7 +648,7 @@ class RatchetSessionManager @Inject constructor(
 
     /** Decrypt within [target] transactionally; commit the updated copy on success. */
     private fun decryptInto(
-        peerUserId: String,
+        peer: PeerKeys,
         record: SessionRecord,
         target: RatchetState,
         header: RatchetHeader,
@@ -578,11 +670,20 @@ class RatchetSessionManager @Inject constructor(
             working.prekeyId = null
             working.pendingEphemeralKey = null
         }
-        if (header.pq != null) record.rememberPq()
+        if (header.showsPq) record.rememberPq()
         record.replace(target, working)
         target.wipe()
+        record.keepLongest(working)
+        if (working.sessionTag != record.offerTag) record.heardSinceOffer = true
+        // The peer took up our offer: we go on there too. With none on offer (a reset since), any
+        // session they write in that has the ratchet is better than ours without it.
+        val offered = record.offerTag
+        if (working.sessionTag == offered ||
+            offered == null && working.pq != null && working.sendingChainKey != null && record.current?.let(::canMove) == true
+        ) record.makeCurrent(working)
+        header.move?.let { acceptOffer(peer, record, working, it) }
         record.limitSetAside()
-        persist(peerUserId, record)
+        persist(peer.userId, record)
         return plaintext
     }
 
@@ -694,6 +795,14 @@ class RatchetSessionManager @Inject constructor(
         w.strings(record.seenTags)
         w.strings(record.retiredRemoteKeys)
         w.strings(record.pqKeys)
+        w.long(record.lastMove)
+        w.string(record.movedFrom)
+        w.string(record.offerTag)
+        w.long(record.offeredAt)
+        w.bool(record.heardSinceOffer)
+        w.strings(record.offeredTags)
+        w.string(record.offer?.header)
+        w.string(record.offer?.body)
         w.bool(record.current != null)
         record.current?.let { encodeState(w, it) }
         w.int(record.previous.size)
@@ -758,6 +867,18 @@ class RatchetSessionManager @Inject constructor(
             retiredRemoteKeys = r.strings(),
             pqKeys = if (format >= 3) r.strings() else mutableListOf(),
         )
+        if (format >= 4) {
+            fun text() = r.bytesOrNull()?.toString(Charsets.UTF_8)
+            record.lastMove = r.long()
+            record.movedFrom = text()
+            record.offerTag = text()
+            record.offeredAt = r.long()
+            record.heardSinceOffer = r.bool()
+            record.offeredTags.addAll(r.strings())
+            val header = text()
+            val body = text()
+            if (header != null && body != null) record.offer = SessionOffer(record.lastMove, header, body)
+        }
         try {
             if (r.bool()) record.current = decodeState(r, format)
             repeat(r.int().also { require(it in 0..MAX_PREVIOUS_SESSIONS) { "Bad session count" } }) {
@@ -829,10 +950,23 @@ class RatchetSessionManager @Inject constructor(
         val retiredRemoteKeys: MutableList<String> = mutableListOf(),
         /**
          * The peer's identity keys (hex) known to have the post-quantum ratchet, oldest first: a message
-         * with its pieces opened, or such a key endorsed this one. Kept by key, not just for the
+         * that shows it (RatchetHeader.showsPq) opened, or such a key endorsed this one. Kept by key, not just for the
          * current one: while a key change is under way, something may still go by the old key.
          */
         val pqKeys: MutableList<String> = mutableListOf(),
+        /** Number of the last session offered to the peer, or by them, for the chat to move to. */
+        var lastMove: Long = 0,
+        /** What our messages in [current] offer, and the tag of that session, which is in [previous]. */
+        var offer: SessionOffer? = null,
+        var offerTag: String? = null,
+        /** Tags of our last two offers from [current]: the peer may be answering in either, so those sessions go last. */
+        val offeredTags: MutableList<String> = mutableListOf(),
+        /** When (epoch ms). Not [lastMove], which stays ahead if the clock was once. */
+        var offeredAt: Long = 0,
+        /** The peer has written since, in another session than the one on offer (an earlier offer counts too). */
+        var heardSinceOffer: Boolean = false,
+        /** If [current] came from an offer of the peer's: tag of the session that brought it. */
+        var movedFrom: String? = null,
     ) {
         /** The peer has the post-quantum ratchet: no session of theirs without it is answered in. */
         val knownPq: Boolean get() = remoteIdentityKey.toHex() in pqKeys
@@ -850,11 +984,29 @@ class RatchetSessionManager @Inject constructor(
         fun archiveCurrent() {
             current?.let { addPrevious(it) }
             current = null
+            offer = null
+            offerTag = null
+            offeredTags.clear()
+            movedFrom = null
+        }
+
+        /** The peer wrote in [state]: if it's a previous session, all others go before it. */
+        fun keepLongest(state: RatchetState) {
+            if (previous.remove(state)) previous.add(0, state)
+        }
+
+        fun makeCurrent(state: RatchetState) {
+            previous.remove(state)
+            archiveCurrent()
+            current = state
         }
 
         fun addPrevious(state: RatchetState) {
             previous.add(0, state)
-            while (previous.size > MAX_PREVIOUS_SESSIONS) retire(previous.removeAt(previous.lastIndex))
+            while (previous.size > MAX_PREVIOUS_SESSIONS) {
+                val last = previous.indexOfLast { it.sessionTag !in offeredTags }.takeIf { it >= 0 } ?: previous.lastIndex
+                retire(previous.removeAt(last))
+            }
         }
 
         /** Wipe a session that newer ones replaced, remembering its peer ratchet keys. */
@@ -928,7 +1080,7 @@ class RatchetSessionManager @Inject constructor(
     )
 
     companion object {
-        private const val RECORD_FORMAT: Byte = 3
+        private const val RECORD_FORMAT: Byte = 4
         private const val STORAGE_PREFIX = "v2_"
         /**
          * An unanswered session's prekeys are looked up again after this. The peer keeps replaced
@@ -942,8 +1094,13 @@ class RatchetSessionManager @Inject constructor(
         internal const val MAX_SET_ASIDE_BYTES = 1_000_000
         /** Less than the hour between sweeps (ExpirySweeper), or some would come just too soon. */
         private const val EXPIRED_KEYS_CHECK_MS = 50L * 60 * 1000
+        /** How often a chat's move to a new session asks for the peer's keys, while that fails. */
+        internal const val MOVE_RETRY_MS = 60L * 60 * 1000
+        /** An offer nobody took up is replaced after this, by one from the peer's current prekeys. */
+        internal const val OFFER_RENEW_MS = 14L * 24 * 60 * 60 * 1000
         private const val SESSION_TAG_BYTES = 16
         private const val MAX_PREVIOUS_SESSIONS = 4
+        private const val MAX_OFFERS_KEPT = 2
         private const val MAX_SEEN_TAGS = 128
         private const val MAX_PQ_KEYS = 16
         private const val MAX_RETIRED_REMOTE_KEYS = 256

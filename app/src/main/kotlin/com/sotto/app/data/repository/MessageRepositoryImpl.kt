@@ -1354,6 +1354,7 @@ class MessageRepositoryImpl @Inject constructor(
                 // needed. Anything else (no session, identity key differs, no
                 // sending chain) starts a new session and must go through the
                 // verified-keys path below so the ML-KEM key and downgrade latch apply.
+                if (cryptoEngine.moveNeedsKeys(existing)) offerMoveLater(peerId)
                 existing
             } else {
                 val keys = verifiedKeysForNewSession(peerId, allowFirstUse)
@@ -1361,9 +1362,45 @@ class MessageRepositoryImpl @Inject constructor(
                 if (keys.pqcEncapsulationKey.isEmpty()) throw SecurityException("No ML-KEM key for ${peerId.take(8)}")
                 keys.toPeerKeys()
             }
-            val envelope = cryptoEngine.encrypt(peer, plaintext)
+            val envelope = try {
+                cryptoEngine.encrypt(peer, plaintext)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException || peer !== existing || cryptoEngine.hasSendableSession(existing)) throw e
+                // A check elsewhere (a call, a receipt) just found new keys of theirs. It
+                // moves the sessions first and the contact after, so the contact may still have the old ones.
+                cryptoEngine.encrypt(verifiedKeysForNewSession(peerId, allowFirstUse).toPeerKeys(), plaintext)
+            }
             recordSessionPqcStatus(peerId)
             envelope
+        }
+    }
+
+    private val moveLookups =
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+    private val moveLookupTurn = kotlinx.coroutines.sync.Mutex()
+
+    @androidx.annotation.VisibleForTesting
+    internal var moveLookupGapMs = 6_000L
+
+    /**
+     * Offer to move a running chat to a new session. No message waits for the keys, or fails without them.
+     * One at a time and at most ten a minute: a group's members can all be due at once, and the relay
+     * takes 30 lookups a minute from one address, for everything.
+     */
+    private fun offerMoveLater(peerId: String) = moveLookups.launch {
+        moveLookupTurn.withLock {
+            offerMove(peerId)
+            kotlinx.coroutines.delay(moveLookupGapMs)
+        }
+    }
+
+    private suspend fun offerMove(peerId: String) {
+        try {
+            keyVerifier.unchangedKeys(peerId)?.let { cryptoEngine.offerMove(it.toPeerKeys()) }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "No new session offered now: ${e.message}")
         }
     }
 
@@ -1561,12 +1598,11 @@ class MessageRepositoryImpl @Inject constructor(
             when (val check = keyVerifier.check(dto.senderId)) {
                 is KeyCheck.Known -> {
                     if (check.rotated) recordRemoteRotation(dto.senderId)
-                    // Rotated, or the ML-DSA key backfilled for a legacy contact: check again.
-                    if (check.rotated || contact?.pqcSigningKey?.isEmpty() == true) {
-                        contact = check.contact
-                        sigCheck = checkSignatures(sigPayload, dto.signature, dto.pqcSignature,
-                            check.contact.publicSigningKey, check.contact.pqcSigningKey)
-                    }
+                    // Rotated, or the ML-DSA key backfilled for a legacy contact: check again. Always,
+                    // as another check at the same time may have taken up the new keys already.
+                    contact = check.contact
+                    sigCheck = checkSignatures(sigPayload, dto.signature, dto.pqcSignature,
+                        check.contact.publicSigningKey, check.contact.pqcSigningKey)
                 }
                 is KeyCheck.Unknown -> {
                     newSenderKeys = check.keys
@@ -2177,8 +2213,8 @@ class MessageRepositoryImpl @Inject constructor(
             // The peer may have rotated keys and signed with the new ones. Accept
             // only if the new keys are endorsed by the keys we trust.
             when (val check = keyVerifier.check(dto.senderId)) {
-                // Rotated, or the ML-DSA key backfilled for a legacy contact: check again.
-                is KeyCheck.Known -> if (check.rotated || contact.pqcSigningKey.isEmpty()) {
+                // Rotated, or the ML-DSA key backfilled for a legacy contact: check again. Always, as above.
+                is KeyCheck.Known -> {
                     rotated = check.rotated
                     // The usual way to learn of it: groups the user runs must list the new keys.
                     if (rotated) runCatching { groups.get().keysRotated(dto.senderId) }

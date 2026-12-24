@@ -132,6 +132,18 @@ class ContactPrekeysTest {
     }
 
     @Test
+    fun `looking only for unchanged keys doesn't take up new ones, but knows the current prekeys`() = runTest {
+        bundle = bob.bundle(bob.prekeys(1000))
+        assertEquals(1000L, verifier.unchangedKeys("bob")!!.toPeerKeys().prekeys!!.createdMs)
+        val before = contact
+        val new = Keys()
+        bundle = new.bundle(new.prekeys(2000), from = bob)
+        assertNull(verifier.unchangedKeys("bob"))
+        assertEquals(before, contact)
+        assertTrue(known().rotated)
+    }
+
+    @Test
     fun `after a key change the dates start over, but prekeys stay required`() = runTest {
         bundle = bob.bundle(bob.prekeys(9_000_000)) // a thief dated it ahead
         known()

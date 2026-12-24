@@ -135,7 +135,16 @@ class ContactKeyVerifier @Inject constructor(
         return missing
     }
 
-    suspend fun check(userId: String): KeyCheck {
+    suspend fun check(userId: String): KeyCheck = check(userId, takeUpNew = true)
+
+    /**
+     * The contact's keys if they still have the ones we know, with their current prekeys; else null.
+     * New ones are left alone: taking them up drops the sessions and the old signing keys, which
+     * messages on their way may still need.
+     */
+    suspend fun unchangedKeys(userId: String): VerifiedKeys? = (check(userId, takeUpNew = false) as? KeyCheck.Known)?.keys
+
+    private suspend fun check(userId: String, takeUpNew: Boolean): KeyCheck {
         val bundle = try {
             apiService.fetchKeyBundle(userId)
         } catch (_: Exception) {
@@ -170,6 +179,7 @@ class ContactKeyVerifier @Inject constructor(
             return KeyCheck.Known(keys, rememberPrekeys(updated, keys), rotated = false)
         }
 
+        if (!takeUpNew) return KeyCheck.Mismatch("Other keys")
         if (isEndorsedRotation(contact, bundle, keys)) {
             val updated = contact.copy(
                 publicIdentityKey = keys.publicIdentityKey,

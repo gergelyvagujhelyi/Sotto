@@ -594,7 +594,8 @@ class CallManager @Inject constructor(
                     passTurn()
                     val check = keyVerifier.check(signal.senderId)
                     newKeysUnavailable = check is com.sotto.app.crypto.KeyCheck.Unavailable
-                    if (check is com.sotto.app.crypto.KeyCheck.Known && check.rotated) {
+                    // Also if not [rotated]: another check at the same time may have taken up the new keys.
+                    if (check is com.sotto.app.crypto.KeyCheck.Known) {
                         contact = check.contact
                         val rotated = contact
                         valid = withContext(Dispatchers.Default) { cryptoEngine.verify(sigPayload, sig, rotated.publicSigningKey) }

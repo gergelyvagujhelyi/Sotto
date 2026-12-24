@@ -3,6 +3,8 @@ package com.sotto.app.crypto.ratchet
 import com.sotto.app.crypto.AndroidClassicalKeyAgreement
 import com.sotto.app.crypto.BouncyCastlePqcProvider
 import com.sotto.app.crypto.KeyManager
+import com.sotto.app.crypto.PrekeySecrets
+import com.sotto.app.crypto.PublicPrekeys
 import com.sotto.app.domain.repository.DuplicateMessageException
 import com.sotto.app.domain.repository.EncryptedEnvelope
 import com.sotto.app.domain.repository.KeyPair
@@ -40,6 +42,20 @@ class PostQuantumRatchetTest {
     private inner class Peer(val userId: String, private var old: Boolean = false) {
         private var identity: KeyPair = newIdentity()
         private val kem = pqc.generateKemKeyPair()
+        private val prekeySecrets = mutableMapOf<String, Pair<Pair<ByteArray, ByteArray>, com.sotto.app.crypto.KemKeyPair>>()
+        /** What the relay hands out; null: none, or it hides them. */
+        var prekeys: PublicPrekeys? = null
+
+        fun newPrekeys() {
+            val id = "%016x".format(prekeySecrets.size + 1)
+            val x = classical.generateKeyAgreementKeyPair()
+            val k = pqc.generateKemKeyPair()
+            prekeySecrets[id] = x to k
+            prekeys = PublicPrekeys(id, time, x.first, k.encapsulationKey)
+        }
+
+        fun dropPrekeys() = prekeySecrets.clear()
+
         val storage = mutableMapOf<String, ByteArray>()
         /** Nothing can be saved. */
         var full = false
@@ -54,6 +70,11 @@ class PostQuantumRatchetTest {
             every { saveSessionState(any(), any()) } answers { !full && true.also { storage[firstArg()] = secondArg<ByteArray>().copyOf() } }
             every { loadSessionState(any()) } answers { storage[firstArg()]?.copyOf() }
             every { loadLegacySessionState(any()) } returns null
+            every { loadPrekeySecrets(any()) } answers {
+                prekeySecrets[firstArg()]?.let { (x, k) ->
+                    PrekeySecrets(x.first.copyOf(), x.second.copyOf(), k.encapsulationKey.copyOf(), k.decapsulationKey.copyOf())
+                }
+            }
             every { sessionStateIds() } answers { storage.keys.toList() }
             every { removeSessionStatesExcept(any()) } answers { storage.keys.retainAll(firstArg<Set<String>>()); Unit }
             // Thousands of states, up to 1 MB each: MockK would keep them all.
@@ -83,14 +104,25 @@ class PostQuantumRatchetTest {
             restart()
         }
 
+        /** A reset in 0.8.1. */
+        suspend fun forget(peer: Peer) = engine081.resetSession(peer.userId)
+
         fun changeKeys() {
             identity = newIdentity()
         }
 
-        fun keys() = PeerKeys(userId, identity.publicIdentityKey, kem.encapsulationKey)
+        fun keys() = PeerKeys(userId, identity.publicIdentityKey, kem.encapsulationKey, prekeys)
 
-        suspend fun send(to: Peer, text: String): EncryptedEnvelope =
-            if (old) engine081.encrypt(to.keys(), text.toByteArray()) else engine.encrypt(to.keys(), text.toByteArray())
+        /** As the app has them without asking the relay. */
+        fun known() = PeerKeys(userId, identity.publicIdentityKey)
+
+        /** As the app does it, keys for a move looked up at once. */
+        suspend fun send(to: Peer, text: String): EncryptedEnvelope {
+            if (old) return engine081.encrypt(to.keys(), text.toByteArray())
+            if (!engine.hasSendableSession(to.known())) return engine.encrypt(to.keys(), text.toByteArray())
+            if (engine.moveNeedsKeys(to.known())) engine.offerMove(to.keys())
+            return engine.encrypt(to.known(), text.toByteArray())
+        }
 
         suspend fun receive(from: Peer, env: EncryptedEnvelope): String =
             String(if (old) engine081.decrypt(from.keys(), env) else engine.decrypt(from.keys(), env))
@@ -359,30 +391,412 @@ class PostQuantumRatchetTest {
             val late = alice.send(bob, "late")
             peers[first].update()
             chat(alice, bob)
+            assertNull("only one has it", peers[first].state(peers[1 - first]).pq)
             peers[1 - first].update()
+            peers.forEach { it.newPrekeys() }
             chat(alice, bob)
             assertEquals("late", bob.receive(alice, late))
-            // The running session can't gain it; the next one has it.
-            assertNull(alice.state(bob).pq)
-            alice.engine.resetSession("bob")
-            chat(alice, bob)
-            assertNotNull(alice.state(bob).pq)
+            // It has moved to a session with the ratchet, once.
+            val tag = alice.state(bob).sessionTag
+            chat(alice, bob, rounds = 10)
+            for ((a, b) in listOf(alice to bob, bob to alice)) {
+                assertTrue(a.state(b).pqRequired)
+                assertEquals(tag, a.state(b).sessionTag)
+                assertEquals("the old one and this", 2, a.engine.sessionsOf(b.userId).size)
+            }
+        }
+    }
+
+    /**
+     * Two whose chat began on 0.8.1 and who both updated since. The first is the one to offer the
+     * move, and has heard from the other.
+     */
+    private suspend fun updatedPair(): Pair<Peer, Peer> {
+        val alice = Peer("alice", old = true)
+        val bob = Peer("bob", old = true)
+        chat(alice, bob)
+        for (p in listOf(alice, bob)) {
+            p.update()
+            p.newPrekeys()
+        }
+        fun hex(p: Peer) = p.keys().publicIdentityKey.joinToString("") { "%02x".format(it) }
+        val (mover, other) = if (hex(alice) < hex(bob)) alice to bob else bob to alice
+        assertFalse("nothing heard yet", mover.engine.moveNeedsKeys(other.known()))
+        val hi = other.send(mover, "hi")
+        assertEquals(PQ_VERSION, header(hi).pqv)
+        assertEquals("hi", mover.receive(other, hi))
+        return mover to other
+    }
+
+    private suspend fun assertMoved(a: Peer, b: Peer) {
+        chat(a, b)
+        assertEquals("one session", a.state(b).sessionTag, b.state(a).sessionTag)
+        assertFalse(opensWithoutPostQuantum(b.state(a), a.send(b, "x")))
+    }
+
+    @Test
+    fun `a chat moves when the other answers in the session offered, and nothing on its way is lost`() = runTest {
+        val (mover, other) = updatedPair()
+        // Messages don't wait for the keys.
+        assertTrue(mover.engine.moveNeedsKeys(other.known()))
+        assertFalse("not with every message", mover.engine.moveNeedsKeys(other.known()))
+        assertNull(header(mover.engine.encrypt(other.known(), "lost".toByteArray())).move)
+        time += RatchetSessionManager.MOVE_RETRY_MS
+
+        val offers = (1..3).map { mover.send(other, "offer $it") }
+        mover.restart()
+        val again = mover.send(other, "offer 4")
+        for (env in offers + again) {
+            assertNull("the running session", header(env).init)
+            assertEquals(header(offers[0]).move, header(env).move)
+            val size = Base64.getEncoder().encodeToString(env.nonce).length
+            assertTrue("$size characters", size < 4_096)
+        }
+        val crossing = other.send(mover, "crossing")
+        assertNull(header(crossing).pq)
+        assertEquals("offer 2", other.receive(mover, offers[1]))
+        val answer = other.send(mover, "answer")
+        assertNotNull(header(answer).pq)
+        assertEquals("offer 1", other.receive(mover, offers[0]))
+        val before = mover.send(other, "before the answer")
+        assertEquals("answer", mover.receive(other, answer))
+        assertEquals("crossing", mover.receive(other, crossing))
+        val after = mover.send(other, "after")
+        assertNotNull(header(after).pq)
+        assertNull(header(after).move)
+        assertEquals("after", other.receive(mover, after))
+        assertEquals("before the answer", other.receive(mover, before))
+        assertEquals("offer 3", other.receive(mover, offers[2]))
+        assertEquals("offer 4", other.receive(mover, again))
+        assertMoved(mover, other)
+    }
+
+    @Test
+    fun `without the other's prekeys, or once they've deleted them, the chat just goes on`() = runTest {
+        val (mover, other) = updatedPair()
+        val prekeys = other.prekeys
+        other.prekeys = null
+        assertNull(header(mover.send(other, "hidden")).move)
+        chat(mover, other)
+        // A set whose private half is gone: the offer is of no use, the messages with it open.
+        other.prekeys = prekeys
+        time += RatchetSessionManager.MOVE_RETRY_MS
+        other.dropPrekeys()
+        val useless = mover.send(other, "1")
+        assertNotNull(header(useless).move)
+        assertEquals("1", other.receive(mover, useless))
+        chat(mover, other, rounds = 5)
+        assertNull(mover.state(other).pq)
+        // Two weeks later another offer, from the current prekeys.
+        time += RatchetSessionManager.OFFER_RENEW_MS + 1
+        other.newPrekeys()
+        assertMoved(mover, other)
+    }
+
+    @Test
+    fun `a new offer and answers to the earlier one bring both into one session, whatever crossed`() = runTest {
+        for (order in 0..3) {
+            val (mover, other) = updatedPair()
+            val word = other.send(mover, "word")
+            val first = mover.send(other, "1")
+            assertEquals("word", mover.receive(other, word))
+            time += RatchetSessionManager.OFFER_RENEW_MS + 1
+            other.newPrekeys()
+            if (order == 0) assertEquals("1", other.receive(mover, first))
+            val answer = if (order == 0) other.send(mover, "a") else null
+            val second = mover.send(other, "2")
+            assertTrue(header(second).move!!.number > header(first).move!!.number)
+            // An answer to the first, when the second is already on offer.
+            if (answer != null) assertEquals("a", mover.receive(other, answer))
+            if (order == 1) assertEquals("1", other.receive(mover, first))
+            if (order == 2) mover.restart()
+            assertEquals("2", other.receive(mover, second))
+            other.restart()
+            assertEquals("b", mover.receive(other, other.send(mover, "b")))
+            // Late, even once the chat has moved.
+            if (order >= 2) assertEquals("1", other.receive(mover, first))
+            assertMoved(mover, other)
         }
     }
 
     @Test
-    fun `a phone that updates before it first answers goes on without the ratchet`() = runTest {
+    fun `many offers whose answers never arrive don't cost the running session`() = runTest {
+        val (mover, other) = updatedPair()
+        val words = (0 until 8).map { other.send(mover, "word $it") }
+        repeat(8) {
+            assertEquals("m$it", other.receive(mover, mover.send(other, "m$it")))
+            assertEquals("word $it", mover.receive(other, words[it]))
+            other.send(mover, "never arrives")
+            time += RatchetSessionManager.OFFER_RENEW_MS + 1
+            other.newPrekeys()
+            mover.restart()
+            other.restart()
+        }
+        assertEquals("last", other.receive(mover, mover.send(other, "last")))
+        assertEquals("b", mover.receive(other, other.send(mover, "b")))
+        assertMoved(mover, other)
+    }
+
+    @Test
+    fun `a reset on either side while a move is on offer ends in one session`() = runTest {
+        for (moverResets in listOf(true, false)) for (offerFirst in listOf(true, false)) {
+            val (mover, other) = updatedPair()
+            val offer = mover.send(other, "offer")
+            if (offerFirst) assertEquals("offer", other.receive(mover, offer))
+            val answer = other.send(mover, "answer")
+            val (resetter, peer) = if (moverResets) mover to other else other to mover
+            resetter.engine.resetSession(peer.userId)
+            assertEquals("new", peer.receive(resetter, resetter.send(peer, "new")))
+            assertEquals("answer", mover.receive(other, answer))
+            if (!offerFirst) assertEquals("offer", other.receive(mover, offer))
+            assertMoved(mover, other)
+        }
+    }
+
+    @Test
+    fun `phones that 0_8_1 left in different sessions come together`() = runTest {
+        for (lowerIsSplit in listOf(true, false)) {
+            var a = Peer("alice", old = true)
+            var b = Peer("bob", old = true)
+            fun hex(p: Peer) = p.keys().publicIdentityKey.joinToString("") { "%02x".format(it) }
+            if ((hex(a) < hex(b)) != lowerIsSplit) a = b.also { b = a }
+            // Held back by the relay until after a reset and an answer in the next session.
+            val held = a.send(b, "held")
+            a.forget(b)
+            chat(a, b)
+            assertEquals("held", b.receive(a, held))
+            chat(a, b)
+            for (p in listOf(a, b)) {
+                p.update()
+                p.newPrekeys()
+            }
+            chat(a, b)
+            assertMoved(a, b)
+        }
+    }
+
+    @Test
+    fun `a move costs neither phone the session the other still writes in, however many there are`() = runTest {
+        for (lowerIsSplit in listOf(true, false)) {
+            var a = Peer("alice", old = true)
+            var b = Peer("bob", old = true)
+            fun hex(p: Peer) = p.keys().publicIdentityKey.joinToString("") { "%02x".format(it) }
+            if ((hex(a) < hex(b)) != lowerIsSplit) a = b.also { b = a }
+            // a goes on in its newest session, b in the oldest that a still has.
+            val held = a.send(b, "held")
+            repeat(4) {
+                a.forget(b)
+                chat(a, b)
+            }
+            assertEquals("held", b.receive(a, held))
+            val (mover, other) = if (lowerIsSplit) a to b else b to a
+            for (p in listOf(a, b)) {
+                p.update()
+                p.newPrekeys()
+            }
+            assertEquals("1", mover.receive(other, other.send(mover, "1")))
+            val onWay = (2..4).map { other.send(mover, "$it") }
+            val offers = (1..3).map { mover.send(other, "offer $it") }
+            assertNotNull(header(offers[0]).move)
+            onWay.forEachIndexed { i, env -> assertEquals("${i + 2}", mover.receive(other, env)) }
+            offers.forEachIndexed { i, env -> assertEquals("offer ${i + 1}", other.receive(mover, env)) }
+            assertMoved(mover, other)
+        }
+    }
+
+    @Test
+    fun `an offered session is kept for the answers, whatever else comes in late`() = runTest {
+        var a = Peer("alice", old = true)
+        var b = Peer("bob", old = true)
+        fun hex(p: Peer) = p.keys().publicIdentityKey.joinToString("") { "%02x".format(it) }
+        if (hex(a) > hex(b)) a = b.also { b = a }
+        val held = (1..4).map {
+            chat(a, b)
+            b.send(a, "held $it").also { a.forget(b) }
+        }
+        chat(a, b)
+        for (p in listOf(a, b)) {
+            p.update()
+            p.newPrekeys()
+        }
+        assertEquals("1", a.receive(b, b.send(a, "1")))
+        assertEquals("2", b.receive(a, a.send(b, "2")))
+        val answer = b.send(a, "answer")
+        assertNotNull(header(answer).pq)
+        held.takeLast(3).forEachIndexed { i, env -> assertEquals("held ${i + 2}", a.receive(b, env)) }
+        time += RatchetSessionManager.OFFER_RENEW_MS + 1
+        b.newPrekeys()
+        a.send(b, "with another offer")
+        a.restart()
+        assertEquals("answer", a.receive(b, answer))
+        assertMoved(a, b)
+    }
+
+    @Test
+    fun `offers nobody takes up don't push out the session the other writes in, nor stay once the chat moved`() = runTest {
+        var a = Peer("alice", old = true)
+        var b = Peer("bob", old = true)
+        fun hex(p: Peer) = p.keys().publicIdentityKey.joinToString("") { "%02x".format(it) }
+        if (hex(a) > hex(b)) a = b.also { b = a }
+        // a goes on in its newer session, b in the one before.
+        val held = a.send(b, "held")
+        a.forget(b)
+        chat(a, b)
+        assertEquals("held", b.receive(a, held))
+        for (p in listOf(a, b)) {
+            p.update()
+            p.newPrekeys()
+        }
+        repeat(6) {
+            assertEquals("1", a.receive(b, b.send(a, "1")))
+            assertNotNull(header(a.send(b, "never arrives")).move)
+            time += RatchetSessionManager.OFFER_RENEW_MS + 1
+            b.newPrekeys()
+            a.restart()
+        }
+        assertEquals("2", a.receive(b, b.send(a, "2")))
+        assertMoved(a, b)
+
+        // Resets after the move: as many earlier sessions are kept as in any chat.
+        val late = (1..4).map {
+            b.send(a, "late $it").also {
+                a.engine.resetSession(b.userId)
+                chat(a, b)
+            }
+        }
+        late.forEachIndexed { i, env -> assertEquals("late ${i + 1}", a.receive(b, env)) }
+    }
+
+    @Test
+    fun `an offer taken up in silence is there when the answer comes, months later`() = runTest {
+        val (mover, other) = updatedPair()
+        val first = mover.send(other, "1")
+        assertEquals("1", other.receive(mover, first))
+        repeat(10) {
+            time += RatchetSessionManager.OFFER_RENEW_MS + 1
+            other.newPrekeys()
+            mover.restart()
+            assertEquals(header(first).move, header(mover.send(other, "lost")).move)
+        }
+        assertEquals("answer", mover.receive(other, other.send(mover, "answer")))
+        assertMoved(mover, other)
+    }
+
+    @Test
+    fun `both come together although the second offer can't be used any more`() = runTest {
+        val (mover, other) = updatedPair()
+        val word = other.send(mover, "word")
+        assertEquals("1", other.receive(mover, mover.send(other, "1")))
+        assertEquals("word", mover.receive(other, word))
+        time += RatchetSessionManager.OFFER_RENEW_MS + 1
+        other.newPrekeys()
+        val second = mover.send(other, "2")
+        // The other writes in the first session offered, and deletes the second one's prekeys.
+        assertEquals("a", mover.receive(other, other.send(mover, "a")))
+        other.dropPrekeys()
+        assertEquals("2", other.receive(mover, second))
+        assertEquals("b", mover.receive(other, other.send(mover, "b")))
+        assertNull("still in the old one", mover.state(other).pq)
+        time += RatchetSessionManager.OFFER_RENEW_MS + 1
+        other.newPrekeys()
+        assertMoved(mover, other)
+    }
+
+    @Test
+    fun `a clock that was ahead when a move was offered doesn't bring an offer every hour`() = runTest {
+        val (mover, other) = updatedPair()
+        time += 30 * DAY
+        val number = header(mover.send(other, "1")).move!!.number
+        assertEquals("a", mover.receive(other, other.send(mover, "a")))
+        time -= 30 * DAY
+        time += RatchetSessionManager.MOVE_RETRY_MS
+        val right = mover.send(other, "2")
+        assertTrue(header(right).move!!.number > number)
+        assertEquals("b", mover.receive(other, other.send(mover, "b")))
+        repeat(3) {
+            time += RatchetSessionManager.MOVE_RETRY_MS
+            assertEquals(header(right).move, header(mover.send(other, "x")).move)
+        }
+        assertEquals("2", other.receive(mover, right))
+        assertMoved(mover, other)
+    }
+
+    @Test
+    fun `an offer counts only as its sender made it, and only from the one whose turn it is`() = runTest {
+        val old = Peer("old", old = true)
+        val new = Peer("new")
+        chat(new, old)
+        val plain = old.send(new, "x")
+        assertRefused<SecurityException> { new.receive(old, withHeader(plain) { copy(pqv = 1) }) }
+        assertEquals("x", new.receive(old, plain))
+        chat(new, old)
+
+        val (mover, other) = updatedPair()
+        other.engine.offerMove(mover.keys())
+        assertNull("not its turn", header(other.send(mover, "y")).move)
+        val env = mover.send(other, "x")
+        val move = header(env).move!!
+        for (changed in listOf(null, move.copy(number = 1), move.copy(body = "AAAA"), move.copy(header = "{}"))) {
+            assertRefused<SecurityException> { other.receive(mover, withHeader(env) { copy(move = changed) }) }
+        }
+        assertEquals("x", other.receive(mover, env))
+        assertMoved(mover, other)
+    }
+
+    @Test
+    fun `any mix of losses, delays and restarts while a chat moves ends in one session, each message opened`() = runTest {
+        repeat(40) { seed ->
+            val random = kotlin.random.Random(seed)
+            val (mover, other) = updatedPair()
+            // What's on its way: receiver to sender, message, text.
+            val onWay = mutableListOf<Triple<Peer, Peer, Pair<EncryptedEnvelope, String>>>()
+            suspend fun deliver(i: Int) {
+                val (to, from, m) = onWay.removeAt(i)
+                assertEquals("seed $seed", m.second, to.receive(from, m.first))
+            }
+            repeat(40) { n ->
+                val (from, to) = if (random.nextBoolean()) mover to other else other to mover
+                when (random.nextInt(10)) {
+                    in 0..3 -> onWay += Triple(to, from, from.send(to, "$n") to "$n")
+                    in 4..7 -> if (onWay.isNotEmpty()) deliver(random.nextInt(onWay.size))
+                    8 -> from.restart()
+                    9 -> {
+                        time += random.nextLong(RatchetSessionManager.OFFER_RENEW_MS / 8)
+                        if (random.nextInt(3) == 0) to.newPrekeys()
+                        if (random.nextInt(4) == 0 && onWay.isNotEmpty()) onWay.removeAt(random.nextInt(onWay.size))
+                    }
+                }
+            }
+            // Nothing older than the week that keys of missing messages are kept would open.
+            while (onWay.isNotEmpty()) {
+                val i = random.nextInt(onWay.size)
+                val (to, from, m) = onWay.removeAt(i)
+                try {
+                    assertEquals("seed $seed", m.second, to.receive(from, m.first))
+                } catch (e: LostMessageException) {
+                    // missing for more than a week
+                }
+            }
+            time += RatchetSessionManager.OFFER_RENEW_MS + 1
+            mover.newPrekeys()
+            other.newPrekeys()
+            assertMoved(mover, other)
+        }
+    }
+
+    @Test
+    fun `a phone that updates before it first answers gets the ratchet with a move`() = runTest {
         val alice = Peer("alice")
         val bob = Peer("bob", old = true)
         assertEquals("1", bob.receive(alice, alice.send(bob, "1")))
         bob.update()
         assertEquals("2", bob.receive(alice, alice.send(bob, "2")))
         chat(alice, bob)
-        assertNull(alice.state(bob).pq)
-        // Alice's pieces showed she has it.
-        bob.engine.resetSession("alice")
-        bob.send(alice, "x")
-        assertTrue(bob.state(alice).pqRequired)
+        assertNull("this session can't have it", alice.state(bob).pq)
+        alice.newPrekeys()
+        bob.newPrekeys()
+        time += RatchetSessionManager.MOVE_RETRY_MS
+        assertMoved(alice, bob)
     }
 
     // ── Late, lost and repeated messages ─────────────────────────────────

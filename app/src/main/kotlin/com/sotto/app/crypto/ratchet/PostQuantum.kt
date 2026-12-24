@@ -7,6 +7,9 @@ import java.util.Base64
 // The post-quantum ratchet beside the Double Ratchet (docs/post-quantum-ratchet.md). Signal's code
 // does it (native/spqr); here is how a session starts it and how its keys go into a message's.
 
+/** What [RatchetHeader.pqv] says: this app has the ratchet. */
+internal const val PQ_VERSION = 1
+
 /** How many of the ratchet's own messages go with each of ours. */
 internal const val PQ_PIECES = 8
 
