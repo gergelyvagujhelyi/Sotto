@@ -56,6 +56,39 @@ class CallKeyHygieneTest {
     }
 
     @Test
+    fun `call keys are derived exactly as with Bouncy Castle's KMAC, as older apps do`() {
+        val random = java.util.Random(1)
+        fun bytes(size: Int) = ByteArray(size).also(random::nextBytes)
+        // Around the hash's block of 136 bytes, up to the 255 the library takes.
+        for (ikm in listOf(1, 31, 32, 64, 108, 130, 131, 132, 133, 135, 136, 137, 255)) {
+            for (salt in listOf(0, 32, 50, 136)) for (length in listOf(32, 64, 200)) {
+                val key = bytes(ikm)
+                val x = bytes(salt)
+                val info = bytes(1 + random.nextInt(40))
+                val kmac = org.bouncycastle.crypto.macs.KMAC(256, info)
+                kmac.init(org.bouncycastle.crypto.params.KeyParameter(key))
+                kmac.update(x, 0, x.size)
+                val expected = ByteArray(length).also { kmac.doFinal(it, 0, length) }
+                assertArrayEquals("ikm $ikm, salt $salt, length $length", expected, shake256Kdf(key, x, info, length))
+            }
+        }
+    }
+
+    @Test
+    fun `the hash call keys go through keeps nothing after its reset`() {
+        val hash = org.bouncycastle.crypto.digests.CSHAKEDigest(256, "KMAC".toByteArray(), "info".toByteArray())
+        fun field(name: String) = org.bouncycastle.crypto.digests.KeccakDigest::class.java.getDeclaredField(name)
+            .apply { isAccessible = true }.get(hash)
+        val state = (field("state") as LongArray).toList()
+        val queue = field("dataQueue") as ByteArray
+        hash.update(key, 0, key.size)
+        assertTrue("the key goes through here", queue.toList().windowed(key.size).any { it == key.toList() })
+        hash.reset()
+        assertEquals(state, (field("state") as LongArray).toList())
+        assertTrue(queue.toList().windowed(8).none { w -> key.toList().windowed(8).any { it == w } })
+    }
+
+    @Test
     fun `every signal gets a nonce of its own`() {
         val random = SecureRandom()
         val nonces = List(50) { sealCallSignal(key.copyOf(), offer, random).first.toList() }

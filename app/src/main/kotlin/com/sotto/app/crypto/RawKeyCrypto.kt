@@ -89,7 +89,10 @@ internal fun rawX25519KeyPair(random: java.security.SecureRandom): Pair<ByteArra
     try {
         X25519.generatePrivateKey(random, private)
         X25519.generatePublicKey(private, 0, public, 0)
-        return (X25519_X509_HEADER + public) to (X25519_PKCS8_V2 + private + PKCS8_V2_PUBLIC_KEY_TAG + public)
+        // Put together in one array: each + would leave a copy of the private key behind.
+        val encoded = java.nio.ByteBuffer.allocate(PKCS8_HEADER_SIZE + 32 + PKCS8_V2_PUBLIC_KEY_TAG.size + 32)
+            .put(X25519_PKCS8_V2).put(private).put(PKCS8_V2_PUBLIC_KEY_TAG).put(public).array()
+        return (X25519_X509_HEADER + public) to encoded
     } finally {
         private.fill(0)
     }
