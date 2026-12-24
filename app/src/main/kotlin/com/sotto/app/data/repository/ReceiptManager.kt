@@ -256,10 +256,8 @@ class ReceiptManager @Inject constructor(
             // The peer may have rotated keys and signed with the new ones: accept
             // only keys endorsed by the ones we trust (as for messages and calls).
             when (val check = keyVerifier.check(receipt.senderId)) {
-                is KeyCheck.Known -> if (check.rotated) {
-                    groups.get().keysRotated(receipt.senderId)
-                    valid = cryptoEngine.verify(payload, signature, check.contact.publicSigningKey)
-                }
+                // Also if not [rotated]: another check at the same time may have taken up the new keys.
+                is KeyCheck.Known -> valid = cryptoEngine.verify(payload, signature, check.contact.publicSigningKey)
                 KeyCheck.Unavailable -> return ReceiptResult.Retry
                 else -> Unit
             }

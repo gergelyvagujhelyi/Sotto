@@ -20,13 +20,14 @@ class RemoveContactTest {
     private val messageDao = mockk<MessageDao>(relaxed = true)
     private val contactDao = mockk<ContactDao>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
+    private val messages = mockk<com.sotto.app.domain.repository.MessageRepository>(relaxed = true)
     private val repository = ConversationRepositoryImpl(
         conversationDao = conversationDao,
         messageDao = messageDao,
         contactDao = contactDao,
         notificationManager = dagger.Lazy { notifications },
         blockedUserDao = mockk<BlockedUserDao>(relaxed = true),
-        messages = dagger.Lazy { mockk() },
+        messages = dagger.Lazy { messages },
         arrivals = ArrivalTurn(),
     )
 
@@ -58,5 +59,7 @@ class RemoveContactTest {
 
         coVerify(exactly = 0) { conversationDao.delete(any()) }
         coVerify(exactly = 1) { contactDao.delete("peer-2") }
+        // Added again, they start without a line about keys from before.
+        coVerify(exactly = 1) { messages.forgetOwedKeyChange("peer-2") }
     }
 }

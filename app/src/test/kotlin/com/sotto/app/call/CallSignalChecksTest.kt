@@ -239,6 +239,21 @@ class CallSignalChecksTest {
     }
 
     @Test
+    fun `a call signed with new keys rings although another check has just taken them up`() {
+        // Signed with keys this phone doesn't have yet; their old ones endorse them.
+        val checks = java.util.concurrent.atomic.AtomicInteger()
+        ed25519 = { checks.incrementAndGet() > 1 }
+        keyLookup = com.sotto.app.crypto.KeyCheck.Known(
+            mockk(relaxed = true),
+            ContactEntity(CALLER, "Astrid", byteArrayOf(4), byteArrayOf(5), pqcSigningKey = byteArrayOf(6)),
+            rotated = false,
+        )
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
+    }
+
+    @Test
     fun `a hangup whose checks are done before its offer's still comes after the offer`() {
         val hangupChecked = CountDownLatch(1)
         ed25519 = { signature ->

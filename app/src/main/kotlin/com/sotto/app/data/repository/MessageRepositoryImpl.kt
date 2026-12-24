@@ -1147,7 +1147,54 @@ class MessageRepositoryImpl @Inject constructor(
         )
     }
 
-    override suspend fun keysChanged(peerId: String) = recordRemoteRotation(peerId)
+    override suspend fun keysChanged(peerId: String) {
+        // In groups the user runs, the roster now vouches for the new keys. Later, on its own:
+        // this can run while a group's lock is held (sealing a copy for that group).
+        runCatching { groups.get().keysRotated(peerId) }
+        keyLineLock.withLock {
+            keyManager.setOwedKeyChange(peerId, kotlin.time.Clock.System.now().toEpochMilliseconds())
+            writeOwedKeyChange(peerId)
+        }
+    }
+
+    /** From reading what is owed to clearing it: a newer change can't be cleared with an older one's line. */
+    private val keyLineLock = kotlinx.coroutines.sync.Mutex()
+
+    override suspend fun showOwedKeyChange(peerId: String) {
+        if (keyManager.getOwedKeyChange(peerId) != 0L) keyLineLock.withLock { writeOwedKeyChange(peerId) }
+    }
+
+    override suspend fun forgetOwedKeyChange(peerId: String) = keyLineLock.withLock { keyManager.clearOwedKeyChange(peerId) }
+
+    private suspend fun writeOwedKeyChange(peerId: String) {
+        try {
+            val at = keyManager.getOwedKeyChange(peerId)
+            if (at == 0L) return
+            // Not for a member known only through a group: they have no chat with the user.
+            if (contactDao.getByUserId(peerId)?.groupOnly == false) {
+                // A chat the user deleted isn't brought back for this line: it waits for the next one.
+                val conversationId = conversationDao.getByContactId(peerId)?.id ?: return
+                messageDao.insert(MessageEntity(
+                    id = "keychange-$peerId-$at", // the same if it's written again: one line
+                    conversationId = conversationId,
+                    senderId = peerId,
+                    recipientId = keyManager.getUserId() ?: "",
+                    encryptedBody = ByteArray(0),
+                    nonce = ByteArray(0),
+                    plaintext = "",
+                    state = MessageState.KEY_ROTATED_REMOTE.name,
+                    // Not [at]: with a history limit, a late line would be deleted before it's seen.
+                    timestamp = kotlin.time.Clock.System.now().toEpochMilliseconds(),
+                    expiresAt = null,
+                    isOutgoing = false,
+                ))
+            }
+            keyManager.clearOwedKeyChange(peerId)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            com.sotto.app.util.Diag.i("MessageRepo", "Couldn't note new keys in the chat: ${e::class.simpleName}")
+        }
+    }
 
     override suspend fun post(peerId: String, sealed: GroupTransport.Sealed, clientMessageId: String) =
         apiService.sendMessage(
@@ -1371,7 +1418,6 @@ class MessageRepositoryImpl @Inject constructor(
     private suspend fun verifiedKeysForNewSession(peerId: String, allowFirstUse: Boolean = true): VerifiedKeys {
         return when (val check = keyVerifier.check(peerId)) {
             is KeyCheck.Known -> {
-                if (check.rotated) recordRemoteRotation(peerId)
                 check.keys
             }
             is KeyCheck.Unknown -> {
@@ -1399,31 +1445,6 @@ class MessageRepositoryImpl @Inject constructor(
                 contactDao.upsert(contact.copy(pqcEstablished = true))
             }
         }
-    }
-
-    /** Insert a "keys changed" event after a verified (endorsed) remote key rotation. */
-    private suspend fun recordRemoteRotation(peerId: String) {
-        // In groups the user runs, the roster now vouches for the new keys. Later, on its own:
-        // this can run while a group's lock is held (sealing a copy for that group).
-        runCatching { groups.get().keysRotated(peerId) }
-        // A member known only through a group has no chat with the user to note it in.
-        if (contactDao.getByUserId(peerId)?.groupOnly == true) return
-        val localUserId = keyManager.getUserId() ?: ""
-        val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
-        val conversationId = getOrCreateConversationId(peerId)
-        messageDao.insert(MessageEntity(
-            id = "keychange-$peerId-$now",
-            conversationId = conversationId,
-            senderId = peerId,
-            recipientId = localUserId,
-            encryptedBody = ByteArray(0),
-            nonce = ByteArray(0),
-            plaintext = "",
-            state = MessageState.KEY_ROTATED_REMOTE.name,
-            timestamp = now,
-            expiresAt = null,
-            isOutgoing = false,
-        ))
     }
 
     override suspend fun loadMedia(messageId: String): ByteArray? {
@@ -1560,13 +1581,11 @@ class MessageRepositoryImpl @Inject constructor(
         if (contact == null || sigCheck == SigCheck.INVALID) {
             when (val check = keyVerifier.check(dto.senderId)) {
                 is KeyCheck.Known -> {
-                    if (check.rotated) recordRemoteRotation(dto.senderId)
-                    // Rotated, or the ML-DSA key backfilled for a legacy contact: check again.
-                    if (check.rotated || contact?.pqcSigningKey?.isEmpty() == true) {
-                        contact = check.contact
-                        sigCheck = checkSignatures(sigPayload, dto.signature, dto.pqcSignature,
-                            check.contact.publicSigningKey, check.contact.pqcSigningKey)
-                    }
+                    // Rotated, or the ML-DSA key backfilled for a legacy contact: check again. Always,
+                    // as another check at the same time may have taken up the new keys already.
+                    contact = check.contact
+                    sigCheck = checkSignatures(sigPayload, dto.signature, dto.pqcSignature,
+                        check.contact.publicSigningKey, check.contact.pqcSigningKey)
                 }
                 is KeyCheck.Unknown -> {
                     newSenderKeys = check.keys
@@ -2024,7 +2043,10 @@ class MessageRepositoryImpl @Inject constructor(
     /** [getOrCreateConversationId], and whether this call made the chat. */
     private suspend fun obtainConversation(contactId: String): Pair<String, Boolean> {
         val existing = conversationDao.getByContactId(contactId)
-        if (existing != null) return existing.id to false
+        if (existing != null) {
+            showOwedKeyChange(contactId)
+            return existing.id to false
+        }
 
         // New inbound conversation. Someone we added via share code (verified) goes
         // straight in; anyone else is a message request.
@@ -2044,6 +2066,7 @@ class MessageRepositoryImpl @Inject constructor(
                 isApproved = contact?.verified == true,
             )
         )
+        showOwedKeyChange(contactId)
         // A new request just after our live QR code was on screen: likely whoever scanned it.
         // Open it (only that; it's still a request to accept or not).
         if (stored == id && contact?.verified != true) {
@@ -2171,17 +2194,13 @@ class MessageRepositoryImpl @Inject constructor(
         val sigPayload = buildMessageSigPayload(dto.senderId, localUserId, nonceBytes, ByteArray(0))
         var sigCheck = checkSignatures(sigPayload, dto.signature, dto.pqcSignature,
             contact.publicSigningKey, contact.pqcSigningKey)
-        var rotated = false
 
         if (sigCheck == SigCheck.INVALID && !isAccountDeleted) {
             // The peer may have rotated keys and signed with the new ones. Accept
             // only if the new keys are endorsed by the keys we trust.
             when (val check = keyVerifier.check(dto.senderId)) {
-                // Rotated, or the ML-DSA key backfilled for a legacy contact: check again.
-                is KeyCheck.Known -> if (check.rotated || contact.pqcSigningKey.isEmpty()) {
-                    rotated = check.rotated
-                    // The usual way to learn of it: groups the user runs must list the new keys.
-                    if (rotated) runCatching { groups.get().keysRotated(dto.senderId) }
+                // Rotated, or the ML-DSA key backfilled for a legacy contact: check again. Always, as above.
+                is KeyCheck.Known -> {
                     contact = check.contact
                     sigCheck = checkSignatures(sigPayload, dto.signature, dto.pqcSignature,
                         check.contact.publicSigningKey, check.contact.pqcSigningKey)
@@ -2241,8 +2260,7 @@ class MessageRepositoryImpl @Inject constructor(
         }
 
         // A member known only through a group has no 1:1 chat to note it in: none is opened.
-        if ((isAccountDeleted || rotated) && contact?.groupOnly != true) {
-            val eventState = if (isAccountDeleted) MessageState.ACCOUNT_DELETED else MessageState.KEY_ROTATED_REMOTE
+        if (isAccountDeleted && contact?.groupOnly != true) {
             val conversationId = getOrCreateConversationId(dto.senderId)
             messageDao.insert(MessageEntity(
                 id = "keychange-${dto.messageId}",
@@ -2252,7 +2270,7 @@ class MessageRepositoryImpl @Inject constructor(
                 encryptedBody = ByteArray(0),
                 nonce = ByteArray(0),
                 plaintext = "",
-                state = eventState.name,
+                state = MessageState.ACCOUNT_DELETED.name,
                 timestamp = now,
                 expiresAt = null,
                 isOutgoing = false,

@@ -4,6 +4,19 @@ import com.sotto.app.domain.model.Message
 import kotlinx.coroutines.flow.Flow
 
 interface MessageRepository {
+    /**
+     * [peerId]'s keys changed, endorsed by the old ones, and [com.sotto.app.crypto.ContactKeyVerifier]
+     * has just taken them up: noted in their chat, now or once there is one, and in groups we run. A
+     * failure to note it is only logged.
+     */
+    suspend fun keysChanged(peerId: String)
+
+    /** Whoever makes or looks up a chat with [peerId] calls this: it gets the line about new keys that it doesn't have yet. */
+    suspend fun showOwedKeyChange(peerId: String)
+
+    /** The contact is removed: added again, they start without a line about earlier keys. */
+    suspend fun forgetOwedKeyChange(peerId: String)
+
     fun getMessages(conversationId: String): Flow<List<Message>>
     /** Send [plaintext]; with [replyTo], as a reply to that message of this chat. */
     suspend fun sendMessage(conversationId: String, recipientId: String, plaintext: String, replyTo: Message? = null): Message

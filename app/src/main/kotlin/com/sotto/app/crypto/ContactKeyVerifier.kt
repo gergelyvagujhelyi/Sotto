@@ -9,6 +9,11 @@ import com.sotto.app.domain.repository.PeerKeys
 import java.util.Base64
 import javax.inject.Inject
 import javax.inject.Singleton
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** Public keys of a peer whose fingerprint has been computed locally. */
 class VerifiedKeys(
@@ -82,7 +87,10 @@ class VerifiedKeys(
 }
 
 sealed interface KeyCheck {
-    /** Stored contact; the server bundle matches it (or is a properly endorsed rotation). */
+    /**
+     * Stored contact; the server bundle matches it (or is a properly endorsed rotation). Check a
+     * signature again also if not [rotated]: another lookup may have taken up the new keys just now.
+     */
     data class Known(val keys: VerifiedKeys, val contact: ContactEntity, val rotated: Boolean) : KeyCheck
     /** No stored contact: keys come from the server unverified (trust on first use). */
     data class Unknown(val keys: VerifiedKeys) : KeyCheck
@@ -104,6 +112,9 @@ sealed interface KeyCheck {
  *   (Ed25519, plus ML-DSA-65 when the contact has a PQC signing key).
  *
  * Anything else is a [KeyCheck.Mismatch]; callers must refuse to use the keys.
+ *
+ * New keys taken up here are noted in the contact's chat and passed on to the groups the user runs,
+ * whoever asked.
  */
 @Singleton
 class ContactKeyVerifier @Inject constructor(
@@ -112,6 +123,7 @@ class ContactKeyVerifier @Inject constructor(
     private val classicalKeyAgreement: ClassicalKeyAgreement,
     private val pqcProvider: PqcProvider,
     private val cryptoEngine: CryptoEngine,
+    private val messages: javax.inject.Provider<com.sotto.app.domain.repository.MessageRepository>,
 ) {
 
     /**
@@ -136,6 +148,17 @@ class ContactKeyVerifier @Inject constructor(
     }
 
     suspend fun check(userId: String): KeyCheck {
+        val before = contactDao.getByUserId(userId)?.keyFingerprint
+        val result = checkOnce(userId)
+        // Another check took up new keys while this one had the relay's answer from before: ask again.
+        if (result !is KeyCheck.Mismatch) return result
+        val now = contactDao.getByUserId(userId)?.keyFingerprint
+        if (now == null || now == before) return result
+        // Refused keys never become first-use ones, also if the contact is removed right now.
+        return checkOnce(userId).takeUnless { it is KeyCheck.Unknown } ?: result
+    }
+
+    private suspend fun checkOnce(userId: String): KeyCheck {
         val bundle = try {
             apiService.fetchKeyBundle(userId)
         } catch (_: Exception) {
@@ -151,6 +174,14 @@ class ContactKeyVerifier @Inject constructor(
             bundle.pqcEncapsulationKey, bundle.pqcSigningKey,
         ) ?: return KeyCheck.Mismatch("Malformed key bundle")
 
+        // A call's signals are checked side by side, and each can be the first to need the new keys.
+        return storing.computeIfAbsent(userId) { Mutex() }.withLock { compare(userId, bundle, keys) }
+    }
+
+    private val storing = ConcurrentHashMap<String, Mutex>()
+
+    /** One at a time per contact: only the check that takes up new keys says [KeyCheck.Known.rotated]. */
+    private suspend fun compare(userId: String, bundle: KeyBundleDto, keys: VerifiedKeys): KeyCheck {
         val contact = contactDao.getByUserId(userId) ?: run {
             checkPrekeys(bundle, keys, publishes = false, newest = 0)
             return KeyCheck.Unknown(keys)
@@ -181,9 +212,14 @@ class ContactKeyVerifier @Inject constructor(
                 endorsedBy = (contact.endorsedBy.split(' ') + (contact.keyFingerprint ?: bundle.rotationPrevFingerprint))
                     .filter { it.isNotEmpty() }.takeLast(MAX_ENDORSERS).joinToString(" "),
             )
-            // Sessions were bound to the old identity key; never reuse them.
-            cryptoEngine.moveToEndorsedKeys(userId, contact.publicIdentityKey, keys.publicIdentityKey)
-            contactDao.upsert(updated)
+            // All of it, also if whoever asked is gone meanwhile (a closed screen): no later check sees
+            // the change any more. The sessions first: if that fails, the next check starts over.
+            withContext(NonCancellable) {
+                // Sessions were bound to the old identity key; never reuse them.
+                cryptoEngine.moveToEndorsedKeys(userId, contact.publicIdentityKey, keys.publicIdentityKey)
+                contactDao.upsert(updated)
+                messages.get().keysChanged(userId)
+            }
             checkPrekeys(bundle, keys, contact.publishesPrekeys, newest = 0)
             return KeyCheck.Known(keys, rememberPrekeys(updated, keys), rotated = true)
         }

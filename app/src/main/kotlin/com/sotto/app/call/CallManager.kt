@@ -607,7 +607,8 @@ class CallManager @Inject constructor(
                     passTurn()
                     val check = keyVerifier.check(signal.senderId)
                     newKeysUnavailable = check is com.sotto.app.crypto.KeyCheck.Unavailable
-                    if (check is com.sotto.app.crypto.KeyCheck.Known && check.rotated) {
+                    // Also if not [rotated]: another check at the same time may have taken up the new keys.
+                    if (check is com.sotto.app.crypto.KeyCheck.Known) {
                         contact = check.contact
                         val rotated = contact
                         valid = withContext(Dispatchers.Default) { cryptoEngine.verify(sigPayload, sig, rotated.publicSigningKey) }
@@ -1745,7 +1746,10 @@ class CallManager @Inject constructor(
 
     private suspend fun getOrCreateConversationId(contactId: String): String {
         val existing = conversationDao.getByContactId(contactId)
-        if (existing != null) return existing.id
+        if (existing != null) {
+            messages.get().showOwedKeyChange(contactId)
+            return existing.id
+        }
 
         val contact = contactDao.getByUserId(contactId)
         val displayName = contact?.displayName ?: contactId.take(8)
@@ -1762,7 +1766,7 @@ class CallManager @Inject constructor(
                 isEncrypted = true,
                 isApproved = true,
             )
-        )
+        ).also { messages.get().showOwedKeyChange(contactId) }
     }
 
     private suspend fun updateConversationPreview(
