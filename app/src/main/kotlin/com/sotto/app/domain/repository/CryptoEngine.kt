@@ -32,6 +32,7 @@ interface CryptoEngine {
      * that fails to decrypt never changes or deletes session state.
      *
      * @throws DuplicateMessageException for replays / already-consumed messages.
+     * @throws LostMessageException for a message that came after its keys were deleted.
      */
     suspend fun decrypt(peer: PeerKeys, envelope: EncryptedEnvelope): ByteArray
 
@@ -42,8 +43,18 @@ interface CryptoEngine {
     /** Forget all session state for a peer. */
     suspend fun deleteSession(peerUserId: String)
 
-    /** Forget all session state (e.g. after our own key rotation). */
+    /**
+     * [peerUserId] has new keys, endorsed by the old ones: sessions with the old keys go. Call it
+     * before the contact gets the new keys: this can be repeated, that can't. Whether they have the post-quantum ratchet stays known (docs/post-quantum-ratchet.md); with keys
+     * that came any other way it's forgotten.
+     */
+    suspend fun moveToEndorsedKeys(peerUserId: String, oldIdentityKey: ByteArray, newIdentityKey: ByteArray)
+
+    /** Forget all sessions, after our own key change. Who has the post-quantum ratchet stays known. */
     suspend fun clearAllSessions()
+
+    /** Deletes what's kept for messages that have been missing for a week, in every chat. Looks at most hourly. */
+    suspend fun deleteExpiredKeys()
 
     /** Info about the current session with a peer, or null if there is none. */
     suspend fun sessionInfo(peerUserId: String): SessionInfo?
@@ -88,6 +99,12 @@ data class SessionInfo(val pqcEstablished: Boolean)
 
 /** A message whose key was already used: a replay or duplicate delivery. Safe to drop silently. */
 class DuplicateMessageException(message: String) : SecurityException(message)
+
+/**
+ * A message that came after the keys kept for it were deleted. It can't be opened, but the session is
+ * in step: no reason for a new one.
+ */
+class LostMessageException(message: String) : SecurityException(message)
 
 data class KeyPair(
     val publicSigningKey: ByteArray,

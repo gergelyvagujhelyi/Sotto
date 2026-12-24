@@ -35,6 +35,7 @@ import com.sotto.app.domain.model.quoteText
 import com.sotto.app.domain.repository.CryptoEngine
 import com.sotto.app.domain.repository.DuplicateMessageException
 import com.sotto.app.domain.repository.EncryptedEnvelope
+import com.sotto.app.domain.repository.LostMessageException
 import com.sotto.app.domain.repository.MessageRepository
 import com.sotto.app.domain.repository.PeerKeys
 import com.sotto.app.group.GroupPacketCodec
@@ -173,6 +174,7 @@ class MessageRepositoryImpl @Inject constructor(
         ).firstOrNull()
         correctCounts()
         tryOrNull { groups.get().prune() }
+        tryOrNull { cryptoEngine.deleteExpiredKeys() }
         refreshOutdatedNotifications()
         sweepMedia()
         // Passed on once the rest is done: a background job that asked tries again.
@@ -1633,6 +1635,13 @@ class MessageRepositoryImpl @Inject constructor(
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Dropping duplicate message ${dto.messageId}")
             receivedIds.add(dto.messageId)
             return
+        } catch (e: LostMessageException) {
+            // It came after its keys were deleted. Trying again won't help, and the session is
+            // fine: no reset.
+            storeUndecryptable(dto.messageId, dto.senderId, localUserId, dto.timestamp)
+            receiveRetries.clear(decryptKey(dto.messageId))
+            receivedIds.add(dto.messageId)
+            return
         } catch (e: Exception) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.e("MessageRepo", "Decrypt failed from ${dto.senderId}: ${e.message}", e)
             countDecryptFailure(dto.messageId, dto.senderId, localUserId, dto.timestamp, receivedIds)
@@ -2052,26 +2061,8 @@ class MessageRepositoryImpl @Inject constructor(
     ) {
         val failures = receiveRetries.bump(decryptKey(messageId))
         if (failures >= MAX_DECRYPT_RETRIES) {
-            // Permanently failed — store as DECRYPT_FAILED so the user
-            // sees a tombstone instead of silently losing the message.
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Giving up on message $messageId after $failures attempts")
-            // A member known only through a group: no 1:1 chat for the tombstone (the session reset below still goes).
-            if (contactDao.getByUserId(senderId)?.groupOnly != true) {
-            val conversationId = getOrCreateConversationId(senderId)
-            messageDao.insert(MessageEntity(
-                id = messageId,
-                conversationId = conversationId,
-                senderId = senderId,
-                recipientId = localUserId,
-                encryptedBody = ByteArray(0),
-                nonce = ByteArray(0),
-                plaintext = "",
-                state = MessageState.DECRYPT_FAILED.name,
-                timestamp = timestamp,
-                expiresAt = null,
-                isOutgoing = false,
-            ))
-            }
+            storeUndecryptable(messageId, senderId, localUserId, timestamp)
             receivedIds.add(messageId)
             receiveRetries.clear(decryptKey(messageId))
 
@@ -2088,6 +2079,26 @@ class MessageRepositoryImpl @Inject constructor(
                 }
             }
         }
+    }
+
+    /** Store as DECRYPT_FAILED, so the user sees a tombstone instead of silently losing the message. */
+    private suspend fun storeUndecryptable(messageId: String, senderId: String, localUserId: String, timestamp: Long) {
+        // A member known only through a group: no 1:1 chat for the tombstone.
+        if (contactDao.getByUserId(senderId)?.groupOnly == true) return
+        val conversationId = getOrCreateConversationId(senderId)
+        messageDao.insert(MessageEntity(
+            id = messageId,
+            conversationId = conversationId,
+            senderId = senderId,
+            recipientId = localUserId,
+            encryptedBody = ByteArray(0),
+            nonce = ByteArray(0),
+            plaintext = "",
+            state = MessageState.DECRYPT_FAILED.name,
+            timestamp = timestamp,
+            expiresAt = null,
+            isOutgoing = false,
+        ))
     }
 
     /** Store a tombstone for a message that was rejected outright (not retriable). */

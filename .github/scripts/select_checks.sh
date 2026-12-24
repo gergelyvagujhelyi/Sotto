@@ -47,9 +47,10 @@ if git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
       app=true release=true
     fi
     case "$path" in
-      .github/workflows/checks.yml|.github/scripts/select_checks.sh|.github/scripts/develop_checked.sh|.gitattributes)
+      .github/workflows/checks.yml|.github/scripts/select_checks.sh|.github/scripts/develop_checked.sh|.github/scripts/install_native_tools.sh|.gitattributes)
         app=true release=true relay=true nginx=true turn=true native=true ;;
-      native/*) native=true ;;
+      native/*.md) native=true ;;
+      native/*) native=true app=true release=true ;;
       app/build.gradle.kts) app=true release=true relay=true ;;
       gradle/*|gradlew*|*.gradle.kts|gradle.properties|app/*.pro|app/src/release/*|.github/scripts/placeholder_google_services.sh)
         app=true release=true ;;

@@ -376,6 +376,18 @@ class MessageSigningAndResetTest {
     }
 
     @Test
+    fun `a message whose keys were deleted shows as unopenable at once, without a session reset`() = runTest {
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
+        coEvery { cryptoEngine.decrypt(any(), any()) } throws com.sotto.app.domain.repository.LostMessageException("late")
+        coEvery { apiService.fetchPendingMessages() } returns (1..5).map { chatDto("m$it") } andThen emptyList()
+
+        repo.fetchPendingAndWait()
+
+        coVerify(exactly = 5) { messageDao.insert(match { it.state == MessageState.DECRYPT_FAILED.name }) }
+        coVerify(exactly = 0) { sessionResetSender.send(any(), any(), any()) }
+    }
+
+    @Test
     fun `a session that breaks again after working gets another reset`() = runTest {
         coEvery { contactDao.getByUserId("peer") } returns pqcContact
 

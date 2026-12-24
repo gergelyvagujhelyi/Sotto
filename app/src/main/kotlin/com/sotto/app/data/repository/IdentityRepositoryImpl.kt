@@ -115,6 +115,16 @@ class IdentityRepositoryImpl @Inject constructor(
 
     /** Promote confirmed staged keys and drop sessions bound to the old identity key. */
     private suspend fun promoteConfirmedRotation() {
+        // Before too: stopped in here, the next start does all of this again; once the keys are
+        // promoted it doesn't, and sessions with the old ones would stay. After it, only what a
+        // message made in between is left to clear. Should this fail, the keys must be promoted all
+        // the same: the relay takes only the new ones.
+        try {
+            cryptoEngine.clearAllSessions()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            android.util.Log.w("IdentityRepo", "Sessions not cleared before the key change: ${e.message}")
+        }
         keyManager.promoteStagedKeys()
         keyManager.getUserId()?.let {
             keyManager.withIdentityKeyPair { kp ->

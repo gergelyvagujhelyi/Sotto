@@ -1,7 +1,7 @@
 # Post-quantum ratchet: design
 
-Status, 2026-12-24: the owner has decided to have it. The simulation and the library are done (steps 1 and 2
-below, `native/spqr`). The app doesn't use it yet.
+Status, 2026-12-24: the owner has decided to have it. The simulation, the library (`native/spqr`) and the
+app's part for new sessions are done (steps 1 to 3 below). No release has it: the outside review comes first.
 
 ## Summary
 
@@ -33,8 +33,7 @@ below, `native/spqr`). The app doesn't use it yet.
 - The interface suits Sotto: `initial_state`, `send`, `recv`. State goes in as bytes and comes back as
   new bytes, so it fits decryption that only commits when a message authenticates.
 - **Licence:** AGPL-3.0-only. Sotto is GPL-3.0, and section 13 of the GPLv3 allows combining the two.
-  The AGPL then applies to that part. Sotto's source is already public. The README has to say so once the
-  app has it.
+  The AGPL then applies to that part. Sotto's source is already public. The README says so.
 - **Cost:** the app gets its first Rust code: a JNI library for arm64-v8a and armeabi-v7a, about 0.9 MB in
   the APK for both, and Rust in CI and on the build machine.
 
@@ -91,9 +90,11 @@ So Sotto keeps more itself, without changing Signal's code:
 
 - When a message shows that others before it are missing (the Double Ratchet skips keys), the SPQR state
   from just before it is **set aside**, with the numbers of the missing messages.
-- A late message is opened with the state set aside for it, which then moves on like any other.
-- A set-aside state is deleted once its messages have come, or with their `ec_mk` after 7 days. At most 64
-  per chat are kept, the newest: about 400 KB if every gap is short.
+- A late message is opened with the state set aside for it. That state stays as it is: like any state, it opens
+  each of them whether or not the others came.
+- A set-aside state is deleted once its messages have come, or with their `ec_mk` after 7 days. At most
+  1 MB per chat is kept, enough for about 140 short gaps. Beyond that the oldest go, those of replaced
+  sessions first.
 - A message that comes after its state was dropped is lost, and shown as one that couldn't be opened. It
   doesn't count towards a session reset: nothing is out of step.
 - The 7 days need a clean-up of their own, by the clock. Today old skipped keys go only when the same
@@ -176,12 +177,17 @@ the same secret at the same moment. So:
 This happens **once** per contact. A new session is weaker until the first reply, which is why the
 prekeys come first.
 
+This isn't built yet. In a session from before the ratchet, pieces that come are ignored: they do come if a
+phone updates while the other still waits for the first answer.
+
 **No going back.** A phone remembers which contacts have the ratchet: any whose pieces came in a message that
 opened. This lasts until the contact's keys are replaced by ones the old keys didn't endorse (a new phone, an app
 set up again). With such a contact:
 
-- New sessions start with keys (lowest version 1), and a message that begins a session without pieces is
-  refused. Sessions from before the ratchet never have pieces and stay readable until they're retired.
+- Our new sessions start with keys (lowest version 1). A session they began without pieces dates from before they
+  updated and comes late: it's read, but never answered in. (At first it was to be refused. That lost such messages
+  and gained nothing: only the contact's own keys can start one.) Sessions from before the ratchet stay readable
+  until they're retired.
 - **A session that began with keys has them in every message.** It did if we started it so, or if a message
   that still carries the session's set-up data has keys. The session record keeps that, and our library then
   neither takes nor sends a message without them. Signal's code alone would: it takes a message sent before the
@@ -196,7 +202,7 @@ requires the ratchet everywhere.
 ## Tests
 
 - Signal's own test suite, in our CI, for the version we pin
-- old and new apps in every combination, with real 0.8.x headers and stored states
+- old and new apps in every combination, with 0.8.1's own session code (a copy in the tests, `ratchet081`)
 - messages lost, repeated, late (also after 1,000 others) and out of order; both starting at once; thousands of random runs
 - recovery: copy a phone's state, continue the chat, and show that the copy, *given every X25519
   private key*, stops opening messages; count how many it took
@@ -209,7 +215,8 @@ requires the ratchet everywhere.
 
 1. ~~Simulate recovery with 1, 4 and 8 pieces per message.~~ Done: 8.
 2. ~~The Rust library, its JNI border and the CI build, not used by the app yet.~~ Done: `native/spqr`.
-3. The combined ratchet and its tests, with new sessions only.
+3. ~~The combined ratchet and its tests, with new sessions only.~~ Done: `PostQuantum.kt`, `DoubleRatchet.kt`,
+   `RatchetSessionManager.kt`.
 4. **Outside review.** Before any release. This is the one part I'd not ship on my review alone.
 5. Release; then the one-time switch for existing chats in a second release.
 6. Require it once everyone has updated.

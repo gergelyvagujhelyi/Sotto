@@ -24,6 +24,11 @@ data class RatchetHeader(
      * even if earlier messages were lost.
      */
     val init: SessionInit? = null,
+    /**
+     * The message's part of the post-quantum ratchet (docs/post-quantum-ratchet.md, [encodePieces]).
+     * Null: from an app, or in a session, without it.
+     */
+    val pq: String? = null,
 )
 
 @Serializable

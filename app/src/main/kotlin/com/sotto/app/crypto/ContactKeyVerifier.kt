@@ -181,9 +181,9 @@ class ContactKeyVerifier @Inject constructor(
                 endorsedBy = (contact.endorsedBy.split(' ') + (contact.keyFingerprint ?: bundle.rotationPrevFingerprint))
                     .filter { it.isNotEmpty() }.takeLast(MAX_ENDORSERS).joinToString(" "),
             )
-            contactDao.upsert(updated)
             // Sessions were bound to the old identity key; never reuse them.
-            cryptoEngine.deleteSession(userId)
+            cryptoEngine.moveToEndorsedKeys(userId, contact.publicIdentityKey, keys.publicIdentityKey)
+            contactDao.upsert(updated)
             checkPrekeys(bundle, keys, contact.publishesPrekeys, newest = 0)
             return KeyCheck.Known(keys, rememberPrekeys(updated, keys), rotated = true)
         }

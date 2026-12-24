@@ -40,6 +40,17 @@ ratchet step with fresh ephemeral X25519 keys. If both sides initiate simultaneo
 session created by the peer with the lower identity key wins and both converge on it;
 messages from the losing session are still decrypted.
 
+**Post-quantum ratchet** (docs/post-quantum-ratchet.md; not in a release yet). New sessions between phones that both have it
+run Signal's Sparse Post-Quantum Ratchet beside the Double Ratchet:
+```
+SK_pq = HKDF-SHA256(IKM = SK, salt = "Sotto-spqr-v1", info = "post-quantum-ratchet", length = 32)
+key of a message = HKDF-SHA256(IKM = Double Ratchet's key, salt = k1 || ... || k8, info = "Sotto-triple-ratchet-v1", length = 32)
+```
+`k1` to `k8` come from eight of that ratchet's messages in the header (`pq`), which the encryption and both signatures
+cover. The first messages of a chat, up to the first answer, have none, unless the contact has already shown
+that their app has it. From then on we answer in no new session without it, so the relay can't take it out of
+new sessions. Chats that began before both phones had it go on without.
+
 - **Classical component**: X25519 (Curve25519 ECDH). Well-vetted, widely deployed.
 - **Post-quantum component**: ML-KEM-768 (NIST FIPS 203) via Bouncy Castle 1.79+. Production post-quantum key encapsulation is active for all hybrid sessions.
 - **Key derivation**: HKDF-SHA256 (RFC 5869) combines both shared secrets.
@@ -85,7 +96,7 @@ messages from the losing session are still decrypted.
 | **Passive network observer** | Sees encrypted traffic between device and relay server | TLS 1.3, certificate pinning, encrypted payloads inside TLS |
 | **Relay server operator** | Sees encrypted envelopes, routing metadata, timing | E2E encryption means server cannot read content. Metadata minimization: no PII stored, messages deleted after ACK |
 | **Stolen/seized device** | Physical access to device storage | SQLCipher database encryption, EncryptedSharedPreferences, Android Keystore for key material, FLAG_SECURE, auto-wipe option |
-| **Quantum adversary (future)** | Harvest-now-decrypt-later of key exchanges | Hybrid key establishment with ML-KEM-768 (Bouncy Castle 1.79+). Production PQC active since v0.2.0 |
+| **Quantum adversary (future)** | Harvest-now-decrypt-later of key exchanges | Hybrid key establishment with ML-KEM-768 (Bouncy Castle 1.79+). Production PQC active since v0.2.0. A copy of a chat's keys *and* a quantum computer: the post-quantum ratchet shuts it out again after some messages from both sides (new sessions, not in a release yet) |
 | **Call peer** | Takes part in your call; learns the addresses its phone connects to | Calls between earlier contacts who both have direct calls on (the default since 0.5.8) go direct, and each side sees the other's IP addresses. Turning it off on either phone keeps a call relayed, and so does calling anyone who isn't an earlier contact: then the peer sees only the relay's address |
 | **Malicious contact** | Can send messages, attempt abuse | Share-code-based discovery limits spam. Block/report mechanisms (future). No address book exposure |
 | **Stranger with the public app** | Installs the app from GitHub and tries to use someone's relay | Invite-only sign-up (0.5.17): a relay creates accounts only with a member's one-time invite, and the app comes with no relay address |
@@ -120,7 +131,8 @@ messages from the losing session are still decrypted.
 The `RatchetSessionManager` implements a Signal-style Double Ratchet:
 - **Per-message forward secrecy**: Each message uses a unique key derived from a symmetric chain ratchet. Used keys are deleted.
 - **Break-in recovery**: DH ratchet steps generate new ephemeral X25519 keypairs, so even if session state is compromised, future messages become secure after the next ratchet step.
-- **Out-of-order tolerance**: Up to 256 skipped message keys are cached for messages that arrive out of order.
+- **Post-quantum break-in recovery** (not in a release yet): the same against someone who can also break X25519, more slowly: in simulations half the chats needed 17 to 52 messages from both people together, the slowest 125. A chat where one person never answers doesn't recover.
+- **Out-of-order tolerance**: Up to 256 skipped message keys per chain are kept for messages that arrive out of order, for a week. With each gap the post-quantum ratchet's state from before it is kept as long (at most 1 MB per contact, about 140 gaps). While a message is missing, a copy of the phone's keys together with a quantum computer could therefore also open the messages sent around that gap. What is older than a week is deleted by an hourly clean-up while the app runs, also in chats nobody writes in.
 - **Persistence**: One session record per peer (current session, up to 4 receive-only previous sessions, seen session tags) is persisted to EncryptedSharedPreferences and survives app restarts. Initial chain keys are never stored separately. Full DB-backed persistence for ratchet chains is a future improvement for multi-device support.
 - **Transactional decryption**: Decryption runs on a copy of the session state that is committed only if the message authenticates. Tampered, forged or replayed messages never change or delete a session.
 - **Replay detection**: Already-consumed message keys, past ratchet chains and previously seen session tags are recognised; such messages are dropped silently and never trigger a session reset.

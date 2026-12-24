@@ -6,6 +6,8 @@ import java.util.Base64
 import com.sotto.app.crypto.ClassicalKeyAgreement
 import com.sotto.app.crypto.hkdfSha256
 import com.sotto.app.domain.repository.DuplicateMessageException
+import com.sotto.app.domain.repository.LostMessageException
+import com.sotto.spqr.Spqr
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.security.SecureRandom
@@ -23,12 +25,15 @@ import java.security.SecureRandom
  * 1. A **DH ratchet** (X25519): new ephemeral keys on each turn of the conversation.
  * 2. A **symmetric ratchet** (HMAC-SHA256 chain): per-message key derivation within a turn.
  *
- * Each message is encrypted with AES-256-GCM using a unique message key derived from the chain.
+ * Each message is encrypted with AES-256-GCM using a unique message key derived from the chain. In
+ * a session that has the post-quantum ratchet ([RatchetState.pq]), its keys are mixed into that one
+ * (docs/post-quantum-ratchet.md).
  *
  * Reference: https://signal.org/docs/specifications/doubleratchet/
  */
 class DoubleRatchet(
     private val classicalKeyAgreement: ClassicalKeyAgreement,
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val secureRandom = SecureRandom()
     private val json = Json { ignoreUnknownKeys = true }
@@ -96,7 +101,9 @@ class DoubleRatchet(
         val chainKey = state.sendingChainKey
             ?: throw IllegalStateException("No sending chain — session not fully initialized")
 
-        val messageKey = chainKey.messageKey()
+        // First, as it may refuse: nothing has changed then.
+        val pq = state.pq?.let { Spqr.send(it, state.pqRequired, PQ_PIECES) }
+        val messageKey = mixMessageKey(chainKey.messageKey(), pq?.keys ?: emptyArray())
         val nextChain = chainKey.next()
 
         val header = RatchetHeader(
@@ -104,6 +111,7 @@ class DoubleRatchet(
             previousChainLength = state.previousSendingChainLength,
             messageNumber = chainKey.index,
             init = init,
+            pq = pq?.let { encodePieces(it.pieces) },
         )
 
         // Include header as AAD to prevent tampering (per Signal spec)
@@ -113,6 +121,10 @@ class DoubleRatchet(
         state.sendingChainKey = nextChain
         chainKey.key.fill(0)
         messageKey.fill(0)
+        if (pq != null) {
+            state.pq?.fill(0)
+            state.pq = pq.state
+        }
 
         return header to ciphertext
     }
@@ -129,6 +141,7 @@ class DoubleRatchet(
      *
      * @throws DuplicateMessageException if the message key was already consumed
      *   (replay or duplicate delivery).
+     * @throws LostMessageException if the keys of this message are gone: it came too late.
      */
     fun decrypt(
         state: RatchetState,
@@ -148,13 +161,25 @@ class DoubleRatchet(
         val skippedMapKey = senderKeyHex to header.messageNumber
         val skippedKey = state.skippedMessageKeys[skippedMapKey]
         if (skippedKey != null) {
-            val plaintext = aesGcmDecrypt(skippedKey, ciphertext, headerAad)
+            val pqKeys = if (state.pq == null) emptyArray() else {
+                // The ratchet as it was before the gap; as it is now it may have forgotten this message's keys.
+                val aside = state.setAside.firstOrNull { skippedMapKey in it.missing }
+                    ?: throw SecurityException("No post-quantum state for a missing message")
+                val pq = Spqr.receive(aside.state, state.pqRequired, header.pieces())
+                pq.state.fill(0)
+                pq.keys
+            }
+            val messageKey = mixMessageKey(skippedKey.copyOf(), pqKeys)
+            val plaintext = try {
+                aesGcmDecrypt(messageKey, ciphertext, headerAad)
+            } finally {
+                messageKey.fill(0)
+            }
             // Only consume the skipped key once the message authenticated
-            state.skippedMessageKeys.remove(skippedMapKey)
-            state.skippedKeyTimestamps.remove(skippedMapKey)
-            skippedKey.fill(0)
+            state.forget(skippedMapKey)
             return plaintext
         }
+        if (skippedMapKey in state.lost) throw LostMessageException("The message came after its keys were deleted")
 
         val remote = state.remoteDhPublicKey
         val isCurrentChain = remote != null && senderPublicKey.contentEquals(remote)
@@ -171,11 +196,14 @@ class DoubleRatchet(
             throw DuplicateMessageException("Message from an already-consumed ratchet chain")
         }
 
+        // The messages this one shows are missing
+        val missing = mutableSetOf<Pair<String, Int>>()
+
         // If the sender's DH key is new, perform a DH ratchet step
         if (!isCurrentChain) {
             // Skip any remaining messages in the current receiving chain
             if (state.receivingChainKey != null) {
-                skipMessageKeys(state, header.previousChainLength)
+                missing += skipMessageKeys(state, header.previousChainLength)
             }
 
             // DH ratchet step
@@ -183,13 +211,13 @@ class DoubleRatchet(
         }
 
         // Skip messages in the new receiving chain up to this message number
-        skipMessageKeys(state, header.messageNumber)
+        missing += skipMessageKeys(state, header.messageNumber)
 
         // Derive and consume the message key
         val chainKey = state.receivingChainKey
             ?: throw IllegalStateException("No receiving chain after ratchet step")
 
-        val messageKey = chainKey.messageKey()
+        val messageKey = mixMessageKey(chainKey.messageKey(), receivePostQuantum(state, header, missing))
         state.receivingChainKey = chainKey.next()
         chainKey.key.fill(0)
 
@@ -197,6 +225,33 @@ class DoubleRatchet(
         val plaintext = aesGcmDecrypt(messageKey, ciphertext, headerAad)
         messageKey.fill(0)
         return plaintext
+    }
+
+    /**
+     * Moves the post-quantum ratchet on with a message's pieces and returns its keys (none: nothing
+     * is mixed in). Sets the state from before aside if messages are [missing].
+     */
+    private fun receivePostQuantum(
+        state: RatchetState,
+        header: RatchetHeader,
+        missing: MutableSet<Pair<String, Int>>,
+    ): Array<ByteArray> {
+        // Without it, pieces mean nothing: they come if this phone got the ratchet with an update
+        // while the other was still waiting for the first answer.
+        val before = state.pq ?: return emptyArray()
+        val received = Spqr.receive(before, state.pqRequired, header.pieces())
+        if (Spqr.status(received.state) == Spqr.OFF) {
+            // The other phone doesn't have it: this session goes on without.
+            received.state.fill(0)
+            before.fill(0)
+            state.pq = null
+            return received.keys
+        }
+        state.pq = received.state
+        // Keys before the first answer: the other phone began the session with them.
+        if (header.init != null && received.keys.isNotEmpty()) state.pqRequired = true
+        if (missing.isEmpty()) before.fill(0) else state.setAside.add(SetAside(before, missing))
+        return received.keys
     }
 
     private fun dhRatchetStep(state: RatchetState, newRemotePublicKey: ByteArray) {
@@ -237,31 +292,31 @@ class DoubleRatchet(
         state.sendingChainKey = ChainKey(sendingChainKey, 0)
     }
 
-    private fun skipMessageKeys(state: RatchetState, until: Int) {
-        val chainKey = state.receivingChainKey ?: return
+    /** Keeps the keys of the messages before [until] that haven't come, and returns which those are. */
+    private fun skipMessageKeys(state: RatchetState, until: Int): Set<Pair<String, Int>> {
+        val chainKey = state.receivingChainKey ?: return emptySet()
         if (until < chainKey.index || until - chainKey.index > RatchetState.MAX_SKIP) {
             throw SecurityException("Too many skipped messages (possible attack)")
         }
 
         // Purge expired skipped keys before adding new ones
-        val now = System.currentTimeMillis()
-        val expired = state.skippedKeyTimestamps.filter { now - it.value > RatchetState.SKIPPED_KEY_TTL_MS }.keys
-        for (key in expired) {
-            state.skippedMessageKeys.remove(key)?.fill(0)
-            state.skippedKeyTimestamps.remove(key)
-        }
+        val time = now()
+        state.loseExpired(time)
 
+        val missing = mutableSetOf<Pair<String, Int>>()
         var current = chainKey
         while (current.index < until) {
             val remoteKeyHex = state.remoteDhPublicKey?.toHex() ?: break
             val mapKey = remoteKeyHex to current.index
             state.skippedMessageKeys[mapKey] = current.messageKey()
-            state.skippedKeyTimestamps[mapKey] = now
+            state.skippedKeyTimestamps[mapKey] = time
+            missing += mapKey
             val next = current.next()
             current.key.fill(0)
             current = next
         }
         state.receivingChainKey = current
+        return missing
     }
 
     /** KDF_RK: Derive new root key and chain key from root key + DH output. */

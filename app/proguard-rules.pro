@@ -31,6 +31,9 @@
 # Crypto - keep all crypto engine implementations
 -keep class com.sotto.app.crypto.** { *; }
 
+# The post-quantum ratchet: its library finds these by name
+-keep class com.sotto.spqr.** { *; }
+
 # Bouncy Castle - algorithms loaded via JCA reflection (Ed25519, X25519, ML-KEM)
 -keep class org.bouncycastle.** { *; }
 -dontwarn org.bouncycastle.**

@@ -56,6 +56,10 @@ internal class SecretStore(
         check(tmp.renameTo(File(dir, name))) { "Could not store $name" }
     }
 
+    /** The names of everything stored. */
+    @Synchronized
+    fun names(): List<String> = dir.list().orEmpty().filterNot { it.endsWith(".tmp") }
+
     fun contains(name: String): Boolean = File(dir, checkName(name)).exists()
 
     @Synchronized
@@ -66,9 +70,12 @@ internal class SecretStore(
         }
     }
 
+    fun deleteAll() = deleteAllExcept(emptySet())
+
+    /** Also what writes that were cut off left. */
     @Synchronized
-    fun deleteAll() {
-        dir.listFiles()?.forEach { it.delete() }
+    fun deleteAllExcept(names: Set<String>) {
+        dir.listFiles()?.filterNot { it.name in names }?.forEach { it.delete() }
     }
 
     private fun checkName(name: String): String =

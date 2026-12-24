@@ -34,7 +34,7 @@ The person who invited you becomes your first contact. Each member can have 5 in
 
 - **App:** Kotlin, Jetpack Compose + Material 3 with a custom design system, Clean Architecture + MVVM, Hilt, WorkManager
 - **Storage:** Room + SQLCipher (AES-256 encrypted database)
-- **Crypto:** hybrid X25519 + ML-KEM-768 key establishment, Double Ratchet, AES-256-GCM, Ed25519 + ML-DSA-65 signatures
+- **Crypto:** hybrid X25519 + ML-KEM-768 key establishment, Double Ratchet with Signal's post-quantum ratchet beside it, AES-256-GCM, Ed25519 + ML-DSA-65 signatures
 - **Calls:** WebRTC voice calls with frame-level media encryption (FrameCryptor). Between contacts who both have direct calls on (the default), audio goes straight between the phones, and each sees the other's IP address. Otherwise it goes through the relay's own TURN server, and neither phone learns the other's address. That covers turning direct calls off on either phone (Settings > Privacy), apps older than 0.5.8, and anyone who isn't a contact
 - **Network:** Ktor client and WebSocket to a Python FastAPI relay in `server/`. FCM push is only a wake-up signal, addressed to the app's Firebase installation ID; it carries no sender and never any message content.
 
@@ -48,11 +48,13 @@ You need Android Studio Meerkat (2024.3.1) or later (the project uses Android Gr
    cd Sotto
    ```
 
-2. **Add a Firebase config.** The build applies the `google-services` plugin, which needs `app/google-services.json`. That file is gitignored, so bring your own: create a Firebase project at https://console.firebase.google.com, add an Android app with the package name `com.vagujhelyigergely.sotto`, and put its `google-services.json` in `app/`. CI writes the file from the `GOOGLE_SERVICES_JSON` secret (base64-encoded). To build without Firebase, see [Without a server or Firebase](#without-a-server-or-firebase).
+2. **Install Rust and `protoc`.** The post-quantum ratchet is Signal's Rust code, which the build compiles: install [rustup](https://rustup.rs), `protoc` (on a Mac `brew install protobuf`, on Debian or Ubuntu `apt install protobuf-compiler`), and the NDK 29.0.14206865 with Android Studio's SDK Manager. The app then runs on ARM phones and ARM emulators, not on x86 ones. More in [native/spqr/README.md](native/spqr/README.md).
 
-3. **Name your relay (optional).** The app treats one relay as its owner's: the only one it lets wake it through push (it must hold the Firebase project's key), the one whose invite links open the app directly, and the one whose certificate chain it pins. That address stays out of the repository: put `sotto.ownerRelayHost=relay.example.com` in `local.properties` (gitignored) or `~/.gradle/gradle.properties`. CI reads it from the `OWNER_RELAY_HOST` secret. Without it, the app works with any relay, just without push.
+3. **Add a Firebase config.** The build applies the `google-services` plugin, which needs `app/google-services.json`. That file is gitignored, so bring your own: create a Firebase project at https://console.firebase.google.com, add an Android app with the package name `com.vagujhelyigergely.sotto`, and put its `google-services.json` in `app/`. CI writes the file from the `GOOGLE_SERVICES_JSON` secret (base64-encoded). To build without Firebase, see [Without a server or Firebase](#without-a-server-or-firebase).
 
-4. Build and install on a connected device, or press Run in Android Studio:
+4. **Name your relay (optional).** The app treats one relay as its owner's: the only one it lets wake it through push (it must hold the Firebase project's key), the one whose invite links open the app directly, and the one whose certificate chain it pins. That address stays out of the repository: put `sotto.ownerRelayHost=relay.example.com` in `local.properties` (gitignored) or `~/.gradle/gradle.properties`. CI reads it from the `OWNER_RELAY_HOST` secret. Without it, the app works with any relay, just without push.
+
+5. Build and install on a connected device, or press Run in Android Studio:
    ```bash
    ./gradlew installDebug
    ```
@@ -102,4 +104,4 @@ The app works with any Sotto relay, so you can run one for your own people:
 
 ## License
 
-See [LICENSE](LICENSE).
+Sotto is under the GPL-3.0, see [LICENSE](LICENSE). The app also contains Signal's [Sparse Post-Quantum Ratchet](https://github.com/signalapp/SparsePostQuantumRatchet), which is under the AGPL-3.0, and so is the library around it ([native/spqr](native/spqr)). Section 13 of the GPL-3.0 allows combining the two; the AGPL then applies to that part.

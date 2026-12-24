@@ -60,6 +60,10 @@ jobs:
       - name: Placeholder google-services.json
         run: .github/scripts/placeholder_google_services.sh
 
+      # The app contains the post-quantum ratchet's library, and its tests run it.
+      - name: Install protoc, Rust and the NDK
+        run: .github/scripts/install_native_tools.sh
+
       # The release build shrinks the app with R8 (release.yml builds it only at a release): a
       # library update that wants new keep rules breaks it, and its tests and lint don't notice.
       # Signed with a throwaway key; without the owner relay's host (a release secret).
@@ -94,7 +98,7 @@ jobs:
             app/build/reports/lint-results-debug.html
           if-no-files-found: ignore
 
-  # The post-quantum ratchet's library (native/spqr); the app doesn't use it yet.
+  # The post-quantum ratchet's library (native/spqr) by itself.
   native:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
@@ -112,10 +116,8 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Install protoc and Rust (the version rust-toolchain.toml names)
-        run: |
-          sudo apt-get update -q && sudo apt-get install -yq protobuf-compiler
-          rustup toolchain install
+      - name: Install protoc, Rust and the NDK
+        run: ../../.github/scripts/install_native_tools.sh
 
       - name: Tests, in Rust and through Java
         run: ./check.sh
@@ -124,10 +126,7 @@ jobs:
         run: ./test-signal.sh
 
       - name: Build for phones
-        run: |
-          ndk=29.0.14206865
-          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
-          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk" ./build-android.sh
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" ./build-android.sh
 
   relay:
     needs: changes

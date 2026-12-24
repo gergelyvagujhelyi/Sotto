@@ -49,7 +49,46 @@ data class RatchetState(
     var pendingEphemeralKey: ByteArray? = null,
     /** Initiator only: when the peer's prekeys were last looked up for this session (epoch ms). */
     var prekeysCheckedAt: Long = 0,
+    /**
+     * The post-quantum ratchet's state ([startPostQuantum]). Null: this session goes on without, as it
+     * began before Sotto had it or the other phone doesn't.
+     */
+    var pq: ByteArray? = null,
+    /** The session began with post-quantum keys: a message of it without them is refused, and never sent. */
+    var pqRequired: Boolean = false,
+    /** States of the post-quantum ratchet kept for messages that are missing, oldest first. */
+    val setAside: MutableList<SetAside> = mutableListOf(),
+    /** Missing messages (as in [skippedMessageKeys]) whose keys are gone, oldest first. */
+    val lost: MutableList<Pair<String, Int>> = mutableListOf(),
 ) {
+    /** The key of a missing message goes, and the state set aside for it with the last one. */
+    fun forget(message: Pair<String, Int>) {
+        skippedMessageKeys.remove(message)?.fill(0)
+        skippedKeyTimestamps.remove(message)
+        setAside.removeAll { aside ->
+            aside.missing.remove(message)
+            aside.missing.isEmpty().also { if (it) aside.state.fill(0) }
+        }
+    }
+
+    /** Gives up on missing messages: should one still come, it can't be opened. */
+    fun lose(messages: Collection<Pair<String, Int>>) {
+        for (message in messages.toList()) {
+            forget(message)
+            lost.add(message)
+        }
+        while (lost.size > MAX_LOST) lost.removeAt(0)
+    }
+
+    /** Gives up on messages missing for longer than [SKIPPED_KEY_TTL_MS]. True if there were any. */
+    fun loseExpired(now: Long): Boolean {
+        // Not those from the future: a phone may start with its clock years back until it has the
+        // time from the network, and must not lose them all to that.
+        val expired = skippedKeyTimestamps.filter { now - it.value > SKIPPED_KEY_TTL_MS }.keys
+        lose(expired)
+        return expired.isNotEmpty()
+    }
+
     /** Independent copy (all key material duplicated) for transactional decryption. */
     fun deepCopy(): RatchetState = RatchetState(
         dhKeyPair = DhKeyPair(dhKeyPair.publicKey.copyOf(), dhKeyPair.privateKey.copyOf()),
@@ -69,6 +108,10 @@ data class RatchetState(
         prekeyId = prekeyId,
         pendingEphemeralKey = pendingEphemeralKey?.copyOf(),
         prekeysCheckedAt = prekeysCheckedAt,
+        pq = pq?.copyOf(),
+        pqRequired = pqRequired,
+        setAside = setAside.mapTo(mutableListOf()) { SetAside(it.state.copyOf(), it.missing.toMutableSet()) },
+        lost = lost.toMutableList(),
     )
 
     /** Best-effort zeroization of all secret material in this state. */
@@ -78,6 +121,8 @@ data class RatchetState(
         sendingChainKey?.key?.fill(0)
         receivingChainKey?.key?.fill(0)
         skippedMessageKeys.values.forEach { it.fill(0) }
+        pq?.fill(0)
+        setAside.forEach { it.state.fill(0) }
     }
 
     companion object {
@@ -89,8 +134,17 @@ data class RatchetState(
         const val SKIPPED_KEY_TTL_MS = 7L * 24 * 60 * 60 * 1000
         /** How many past remote ratchet keys to remember for duplicate detection. */
         const val MAX_PREVIOUS_REMOTE_KEYS = 32
+        /** How many messages whose keys are gone to remember, to tell them from repeated ones. */
+        const val MAX_LOST = 512
     }
 }
+
+/**
+ * The post-quantum ratchet as it was just before a message that showed others were [missing]. It
+ * forgets old keys sooner than messages may come late, so those are opened with this. It stays as it
+ * is while one of them is missing: each opens with it whether or not the others came.
+ */
+class SetAside(val state: ByteArray, val missing: MutableSet<Pair<String, Int>>)
 
 data class DhKeyPair(
     val publicKey: ByteArray,
