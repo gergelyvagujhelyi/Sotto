@@ -1,15 +1,18 @@
 package com.sotto.app.call
 
 import com.sotto.app.crypto.ClassicalKeyAgreement
+import com.sotto.app.crypto.KeyFingerprint
 import com.sotto.app.crypto.KeyManager
 import com.sotto.app.crypto.PqcProvider
 import com.sotto.app.crypto.VerifiedKeys
 import com.sotto.app.domain.repository.SessionKeys
+import org.bouncycastle.crypto.digests.CSHAKEDigest
+import org.bouncycastle.crypto.digests.XofUtils
 
 /**
  * The media keys of a call with one peer: X25519 between the identity keys, plus ML-KEM
  * when both sides publish it (the caller encapsulates, the callee decapsulates the
- * ciphertext from the offer), combined with KMACXOF256 into a send and a receive chain.
+ * ciphertext from the offer), combined with KMAC256 into a send and a receive chain.
  * Apart from [CallManager] so it can be tested without a call.
  */
 internal class CallKeyDerivation(
@@ -19,9 +22,16 @@ internal class CallKeyDerivation(
 ) {
     /**
      * The keys; for a caller encapsulating, the KEM ciphertext to send with the offer; and
-     * whether we're the initiator (the side with the smaller identity key).
+     * whether we're the initiator (the side with the smaller identity key). The fingerprints are
+     * of the two accounts' keys the call uses, for its fresh keys ([FreshCallKeys]).
      */
-    class Result(val keys: SessionKeys, val outboundKemCiphertext: ByteArray?, val initiator: Boolean)
+    class Result(
+        val keys: SessionKeys,
+        val outboundKemCiphertext: ByteArray?,
+        val initiator: Boolean,
+        val myFingerprint: ByteArray,
+        val peerFingerprint: ByteArray,
+    )
 
     /**
      * Keys for a call with [peerId], whose keys are [verified]. [inboundKem]: the KEM
@@ -32,7 +42,14 @@ internal class CallKeyDerivation(
 
         // Private keys are only needed for the X25519 agreement (wiped right after,
         // also if it throws).
+        var myFingerprint = ByteArray(0)
         val (classicalSecret, isInitiator) = keyManager.withIdentityKeyPair { local ->
+            myFingerprint = KeyFingerprint.compute(
+                local.publicIdentityKey,
+                local.publicSigningKey,
+                keyManager.getPqcEncapsulationKey() ?: ByteArray(0),
+                keyManager.getMlDsaPublicKey() ?: ByteArray(0),
+            )
             classicalKeyAgreement.agree(
                 privateKey = local.privateIdentityKey,
                 remotePublicKey = remotePubIdKey,
@@ -73,7 +90,7 @@ internal class CallKeyDerivation(
 
             val isPqcEstablished = pqcSecret.isNotEmpty()
 
-            // Combine classical + PQC secrets via KMACXOF256 KDF (the inputs are wiped below)
+            // Combine classical + PQC secrets with KMAC256 (the inputs are wiped below)
             val ikm = if (isPqcEstablished) classicalSecret + pqcSecret else classicalSecret.copyOf()
 
             val sharedSecret = shake256Kdf(
@@ -106,6 +123,8 @@ internal class CallKeyDerivation(
                 ),
                 outboundKemCiphertext = outboundKemCiphertext,
                 initiator = isInitiator,
+                myFingerprint = myFingerprint,
+                peerFingerprint = verified.fingerprint,
             )
         } finally {
             classicalSecret.fill(0)
@@ -115,23 +134,38 @@ internal class CallKeyDerivation(
 }
 
 /**
- * KMACXOF256-based KDF (NIST SP 800-185).
+ * Key derivation with KMAC256 (NIST SP 800-185).
  *
- * KMACXOF256 provides built-in domain separation and input encoding,
+ * KMAC256 provides built-in domain separation and input encoding,
  * eliminating the need for manual length-prefixing.
  *
- * Mapping: KMACXOF256(K=ikm, X=salt, S=info, L=length*8)
+ * Mapping: KMAC256(K=ikm, X=salt, S=info, L=length*8)
  *
- * Note: BC's [KMAC.doFinal(out, off, len)] uses the XOF variant (right_encode(0)),
- * which supports arbitrary output lengths.
+ * Written out on Bouncy Castle's cSHAKE256 instead of its KMAC class: that one keeps copies of
+ * the key that can't be wiped. Here the key goes straight into the hash's state, which the reset
+ * clears. The results are the KMAC class's (CallKeyHygieneTest); older apps depend on them.
  */
 internal fun shake256Kdf(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray {
-    val kmac = org.bouncycastle.crypto.macs.KMAC(256, info)
-    kmac.init(org.bouncycastle.crypto.params.KeyParameter(ikm))
-    kmac.update(salt, 0, salt.size)
-    val output = ByteArray(length)
-    kmac.doFinal(output, 0, length)
-    return output
+    val hash = CSHAKEDigest(256, "KMAC".toByteArray(Charsets.US_ASCII), info)
+    try {
+        // bytepad(encode_string(K), 136) || X || right_encode(L)
+        val prefix = XofUtils.leftEncode(CSHAKE256_RATE.toLong()) + XofUtils.leftEncode(ikm.size * 8L)
+        hash.update(prefix, 0, prefix.size)
+        hash.update(ikm, 0, ikm.size)
+        val padding = ByteArray(Math.floorMod(-(prefix.size + ikm.size), CSHAKE256_RATE))
+        hash.update(padding, 0, padding.size)
+        hash.update(salt, 0, salt.size)
+        val end = XofUtils.rightEncode(length * 8L)
+        hash.update(end, 0, end.size)
+        val output = ByteArray(length)
+        hash.doFinal(output, 0, length)
+        return output
+    } finally {
+        hash.reset()
+    }
 }
+
+/** Bytes cSHAKE256 takes in at a time. */
+private const val CSHAKE256_RATE = 136
 
 internal fun ByteArray.toCallHex(): String = joinToString("") { "%02x".format(it) }

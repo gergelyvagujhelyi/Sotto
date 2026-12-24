@@ -30,4 +30,19 @@ class CallPayloadCompatTest {
         val json = CallPayloadJson.encodeToString(SdpPayload("v=0", caps = 1, direct = 1))
         assertEquals(OldSdpPayload("v=0"), CallPayloadJson.decodeFromString<OldSdpPayload>(json))
     }
+
+    /** What 0.8.1 decodes. */
+    @Serializable
+    private data class SdpPayload081(val sdp: String, val caps: Int = 0, val direct: Int = 0, val quality: Int = 0)
+
+    @Test
+    fun `0_8_1 reads an offer with fresh keys, and its payloads read as without`() {
+        val fresh = FreshKeys(1, "eA==", "a2Vt")
+        val json = CallPayloadJson.encodeToString(SdpPayload("v=0", caps = 1, quality = 1, fresh = fresh))
+        assertEquals("""{"sdp":"v=0","caps":1,"quality":1,"fresh":{"v":1,"x":"eA==","kem":"a2Vt"}}""", json)
+        assertEquals(SdpPayload081("v=0", caps = 1, quality = 1), CallPayloadJson.decodeFromString<SdpPayload081>(json))
+        assertEquals(fresh, CallPayloadJson.decodeFromString<SdpPayload>(json).fresh)
+        val old = CallPayloadJson.encodeToString(SdpPayload081("v=0", caps = 1))
+        assertEquals(null, CallPayloadJson.decodeFromString<SdpPayload>(old).fresh)
+    }
 }

@@ -1,23 +1,23 @@
 # Fresh keys for each call: design
 
-Status: proposal, 2026-12-23. Nothing here is built.
+Status: built on 2026-12-24 (steps 0 to 3 below), not released yet. Step 4, requiring it, is left.
 
 ## Summary
 
-- Sotto's own call encryption uses keys derived from the two accounts' long-term keys. Someone who
+- Up to 0.8.1 Sotto's own call encryption uses keys derived from the two accounts' long-term keys. Someone who
   recorded a call's signals and later got the called phone's long-term private keys could work out that
   call's key.
 - The audio has a second layer underneath, WebRTC's DTLS-SRTP, with one-time keys. From the library's
   source, that layer has been post-quantum too since Sotto 0.7.60 (WebRTC 150.7871.10), when both
-  phones have it. This hasn't been confirmed on a real call.
+  phones have it. Confirmed on 2026-12-24: a handshake captured between two copies of the app on an
+  emulator negotiated DTLS 1.3 with X25519MLKEM768.
 - So this change is a second safeguard, not the fix for an open hole. It makes Sotto's own layer
   enough by itself, whatever WebRTC does or changes later.
 - It needs one new field in the offer and one in the answer. No relay change, no database change.
 - **Recommendation: build the rotating prekeys for first messages before this.** Those messages have
   no second end-to-end layer: under Sotto's encryption there is only TLS, which ends at the relay.
-  For calls, first confirm the DTLS version on a real call and correct the comments (step 0).
 
-## Today
+## Before (up to 0.8.1)
 
 `CallKeyDerivation.derive` computes the call secret from:
 
@@ -60,7 +60,7 @@ media key  = secret[0:32]
 tag        = shake256Kdf(ikm = secret[32:64], salt = transcript, info = "callee-confirm", length = 32)
 ```
 
-`LP` is the length prefix already used for signatures; `shake256Kdf` is the existing KMACXOF256.
+`LP` is the length prefix already used for signatures; `shake256Kdf` is the existing KMAC256.
 
 - **Today's key stays in the mix**, so the result is never weaker than now, even if the new part had
   a flaw.
@@ -74,7 +74,10 @@ tag        = shake256Kdf(ikm = secret[32:64], salt = transcript, info = "callee-
 Only the audio. The offer and answer have to travel before the fresh key exists. ICE candidates and
 the verify-by-phone steps could move to it, but signals arrive out of order, are resent, and can come
 before the answer, so two keys in use at once would bring back the kind of call-setup bugs fixed in
-0.7.63. What they hold is mostly network addresses, which the relay sees anyway. They stay as they are.
+0.7.63. They stay as they are. So the called phone's long-term keys, stolen
+later, still open recorded signals. These hold mostly network addresses. In a direct call some of them
+are ones the relay doesn't see otherwise: each phone's address on its own network, and its public IPv6
+address (the relay is reached over IPv4 only).
 
 ### Installing the key
 
@@ -85,8 +88,9 @@ key then replaces it at index 0 with `setSharedKey`:
 - caller: after the tag is checked, before `handleRemoteAnswer`.
 
 Audio can't flow before the caller applies the answer, so no audio should use the old key. In the
-library's source `SetSharedKey` also updates cryptors that already exist. **To prove first, on a real
-call:** the replacement takes effect on both the sending and the receiving side.
+library's source `SetSharedKey` also updates cryptors that already exist. **Checked on 2026-12-24** in calls between
+two copies of the app, on an emulator and on a Galaxy Note 9: with the replacement on both sides each
+decrypts the other's audio; in a build whose caller skips it, neither does.
 
 An ICE restart changes the network path, not the key: the fresh key lasts for the whole call.
 
@@ -129,7 +133,9 @@ has the new version, a later release refuses calls without `fresh` and says whic
 - Offer: about 2.2 KB more on the wire (an ML-KEM key is about 1.6 KB in base64, then encrypted and
   encoded again). Answer: about 2.1 KB more. The relay's limit is 64 KB per payload.
 - One ML-KEM key generation and one X25519 for the caller before the offer, and one encapsulation and
-  one X25519 for the callee on accept. To be measured on the Note 9.
+  one X25519 for the callee on accept. On a Galaxy Note 9 (debug
+  build, 2026-12-24): 8 to 62 ms before the offer, 6 to 140 ms on accept, 6 to 90 ms when
+  the answer arrives; the first call after a start is the slowest.
 
 ## Tests
 
@@ -146,6 +152,10 @@ Unit tests:
 On phones: new to new, both directions with 0.8.0, relayed and direct, Wi-Fi to mobile during a call,
 both calling at once, and an answer that arrives late.
 
+Done by 2026-12-24, all with two copies on one device and a direct path: new to new, both directions with
+0.8.1, and a wrong tag, which ends the call on both. **Left for two real phones:** a relayed call, Wi-Fi to
+mobile during a call, both calling at once, and a late answer.
+
 ## Order of work
 
 0. **Check and correct (small, worth doing now).** Log `tlsVersion` and `dtlsCipher` from WebRTC's
@@ -160,8 +170,7 @@ both calling at once, and an answer that arrives late.
 ## Decision
 
 2026-12-23: the prekeys come first, then the [post-quantum ratchet](post-quantum-ratchet.md), then this.
-Step 0 isn't done on its own: the text is corrected with the prekeys, and the handshake is captured the
-next time two phones are tested.
+Step 0's handshake was captured with the rest, on 2026-12-24.
 
 ## Sources
 
