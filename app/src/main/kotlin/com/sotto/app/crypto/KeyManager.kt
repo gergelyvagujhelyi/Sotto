@@ -314,6 +314,17 @@ class KeyManager @Inject constructor(
         encryptedPrefs.edit().putLong(CTRL_TS_PREFIX + peerId, timestamp).apply()
     }
 
+    /** When [peerId]'s keys changed, if their chat doesn't show it yet (there was none); else 0. */
+    fun getOwedKeyChange(peerId: String): Long = encryptedPrefs.getLong(KEY_CHANGE_PREFIX + peerId, 0L)
+
+    fun setOwedKeyChange(peerId: String, at: Long) {
+        encryptedPrefs.edit().putLong(KEY_CHANGE_PREFIX + peerId, at).apply()
+    }
+
+    fun clearOwedKeyChange(peerId: String) {
+        encryptedPrefs.edit().remove(KEY_CHANGE_PREFIX + peerId).apply()
+    }
+
     /**
      * Get or create the SQLCipher database encryption key.
      *
@@ -726,6 +737,7 @@ class KeyManager @Inject constructor(
         private const val RECV_KEY_PREFIX = "session_rk_"
         private const val RATCHET_PREFIX = "ratchet_"
         private const val CTRL_TS_PREFIX = "ctrl_ts_"
+        private const val KEY_CHANGE_PREFIX = "key_change_"
         private const val KEY_SESSION_STORAGE_V2 = "session_storage_v2"
         private const val PENDING_PUBLIC_SIGNING = "pending_pub_sign"
         private const val PENDING_PRIVATE_SIGNING = "pending_priv_sign"

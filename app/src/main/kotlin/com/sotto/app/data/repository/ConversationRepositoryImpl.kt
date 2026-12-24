@@ -49,6 +49,7 @@ class ConversationRepositoryImpl @Inject constructor(
         if (existing != null) {
             // Auto-approve if user explicitly adds this contact
             if (!existing.isApproved) accept(existing.id)
+            messages.get().showOwedKeyChange(contactId)
             return existing.id
         }
 
@@ -66,6 +67,7 @@ class ConversationRepositoryImpl @Inject constructor(
                 isApproved = true,
             )
         )
+        messages.get().showOwedKeyChange(contactId)
         // Another path (an incoming message request) created it first: the user
         // added this contact, so approve it as above.
         if (actualId != id) accept(actualId)
@@ -152,6 +154,7 @@ class ConversationRepositoryImpl @Inject constructor(
             // Otherwise the stranger stays in the contacts list and keeps receiving
             // our key-rotation / account-deleted notices.
             contactDao.delete(contactId)
+            messages.get().forgetOwedKeyChange(contactId)
             // Keep the ratchet session. Deleting it kept its session tag as "seen"
             // (replay protection) while the sender, who never got a reply, keeps
             // sending on that same session: every later message was then dropped
@@ -165,6 +168,7 @@ class ConversationRepositoryImpl @Inject constructor(
         conversationDao.getByContactId(userId)?.let { deleteConversation(it.id) }
         // As in rejectMessageRequest: the contact goes, the ratchet session stays.
         contactDao.delete(userId)
+        messages.get().forgetOwedKeyChange(userId)
     }
 
     override suspend fun blockUser(userId: String, displayName: String) {
