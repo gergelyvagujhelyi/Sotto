@@ -1,6 +1,7 @@
 # Post-quantum ratchet: design
 
-Status: in the app since 0.9.0, for new and existing chats. No independent cryptographer has reviewed Sotto's
+Status: in the app since 0.9.0, for new and existing chats, and required in new sessions since the version after
+0.9.1. No independent cryptographer has reviewed Sotto's
 part of it yet (step 4 below).
 
 ## Summary
@@ -162,6 +163,10 @@ use isn't Signal's, and it is a question for the outside reviewer.
 
 ## Older versions and existing chats
 
+**Required** (step 6): since the version after 0.9.1 all our new sessions start with keys, and one that begins
+without the ratchet is read but never answered in. Running chats that haven't moved go on and are moved as below,
+now offered as soon as the contact has prekeys. The rest of this section says how it was up to then.
+
 **New sessions.** SPQR has version negotiation built in. A new app starts with "version 1, lowest 0":
 until the other side has replied, no post-quantum key is mixed in. If the reply carries `pq`, both
 continue with it; if it doesn't, that session goes on as today. Old apps ignore the unknown field.
@@ -232,7 +237,7 @@ requires the ratchet everywhere.
    `RatchetSessionManager.kt`.
 4. **Outside review.** Still to do. It was planned before the first release; 0.9.0 came out without it.
 5. ~~Release, with the one-time switch for existing chats.~~ Done: 0.9.0.
-6. Require it once everyone has updated.
+6. ~~Require it once everyone has updated.~~ Done for new sessions; running chats move over.
 
 ## Open points
 

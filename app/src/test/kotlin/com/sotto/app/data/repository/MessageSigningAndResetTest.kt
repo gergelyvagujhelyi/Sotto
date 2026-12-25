@@ -165,6 +165,27 @@ class MessageSigningAndResetTest {
     }
 
     @Test
+    fun `setting a chat up again leaves the running session alone if the contact has no prekeys`() = runTest {
+        val keys = com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(8) { 4 }, ByteArray(1952) { 3 })
+        coEvery { keyVerifier.check("peer") } returns KeyCheck.Known(keys, pqcContact, rotated = false)
+        try {
+            repo.reEstablishSession("peer")
+            fail("Nothing can take the session's place")
+        } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
+        }
+        coVerify(exactly = 0) { cryptoEngine.resetSession(any()) }
+        coVerify(exactly = 0) { conversationDao.setNeedsSessionReset("peer", false) }
+
+        keys.prekeys = com.sotto.app.crypto.PublicPrekeys("0123456789abcdef", 1L, ByteArray(44), ByteArray(8))
+        repo.reEstablishSession("peer")
+        coVerifyOrder {
+            cryptoEngine.resetSession("peer")
+            cryptoEngine.ensureSession(any())
+            conversationDao.setNeedsSessionReset("peer", false)
+        }
+    }
+
+    @Test
     fun `no message waits for the keys that move a running chat to a new session`() = runTest {
         stubSendableSession()
         coEvery { cryptoEngine.moveNeedsKeys(any()) } returns true

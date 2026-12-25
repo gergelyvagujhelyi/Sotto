@@ -237,6 +237,7 @@ internal fun CopyRow(copy: GroupCopy) {
                 when (copy.error) {
                     com.sotto.app.data.repository.GroupRepositoryImpl.ERROR_KEYS -> R.string.group_copy_failed_keys
                     com.sotto.app.data.repository.GroupRepositoryImpl.ERROR_NO_KEYS -> R.string.group_copy_failed_no_keys
+                    com.sotto.app.data.repository.GroupRepositoryImpl.ERROR_OUTDATED -> R.string.group_copy_failed_outdated
                     else -> R.string.group_copy_failed
                 },
             ),

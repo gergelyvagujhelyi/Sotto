@@ -603,7 +603,7 @@ class ChatViewModel @Inject constructor(
             _sendError.value = null
             sendMessage(conversationId, contactId, text, replyTo)
                 .onFailure { e ->
-                    _sendError.value = UiText.res(R.string.chat_error_send_message)
+                    _sendError.value = sendFailure(e, R.string.chat_error_send_message)
                 }
         }
     }
@@ -660,19 +660,24 @@ class ChatViewModel @Inject constructor(
             try {
                 messageRepository.reEstablishSession(contactId)
             } catch (e: Exception) {
-                _sendError.value = UiText.res(R.string.chat_error_reestablish)
+                _sendError.value = sendFailure(e, R.string.chat_error_reestablish)
             } finally {
                 _isReEstablishing.value = false
             }
         }
     }
 
+    /** What to say when [e] kept a message or a new session from this contact; [other] unless their Sotto is too old. */
+    private fun sendFailure(e: Throwable, other: Int): UiText = UiText.res(
+        if (e is com.sotto.app.domain.repository.PrekeysMissingException) R.string.chat_error_contact_outdated else other,
+    )
+
     fun retrySend(messageId: String) {
         viewModelScope.launch {
             try {
                 messageRepository.retryFailed(messageId)
             } catch (e: Exception) {
-                _sendError.value = UiText.res(R.string.chat_error_retry)
+                _sendError.value = sendFailure(e, R.string.chat_error_retry)
             }
         }
     }

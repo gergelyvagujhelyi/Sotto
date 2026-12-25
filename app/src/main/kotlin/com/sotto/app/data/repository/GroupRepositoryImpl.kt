@@ -584,7 +584,8 @@ class GroupRepositoryImpl @Inject constructor(
             throw e
         } catch (e: Exception) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w(TAG, "Copy to ${copy.recipientId.take(8)} failed: ${e.message}")
-            groupDao.setFailed(copy.id, COPY_FAILED, e.message?.take(120) ?: e.javaClass.simpleName, env.now())
+            val error = if (e is com.sotto.app.domain.repository.PrekeysMissingException) ERROR_OUTDATED else e.message?.take(120) ?: e.javaClass.simpleName
+            groupDao.setFailed(copy.id, COPY_FAILED, error, env.now())
         }
     }
 
@@ -1830,6 +1831,8 @@ class GroupRepositoryImpl @Inject constructor(
         const val ERROR_KEYS = "keys"
         /** A copy waiting for the member's keys (the relay couldn't be asked). */
         const val ERROR_NO_KEYS = "no_keys"
+        /** The member's Sotto is older than 0.9.0. Tried again, as they may update. */
+        const val ERROR_OUTDATED = "outdated"
         private val COPY_RANK = mapOf(COPY_QUEUED to 0, COPY_SEALED to 1, COPY_FAILED to 1, COPY_SENT to 2, COPY_DELIVERED to 3, COPY_READ to 4, COPY_SKIPPED to 5)
         private const val SEND_PARALLELISM = 4
         private const val OUTBOX_BATCH = 200

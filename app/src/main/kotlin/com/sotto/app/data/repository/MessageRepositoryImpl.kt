@@ -2390,10 +2390,13 @@ class MessageRepositoryImpl @Inject constructor(
     override suspend fun reEstablishSession(contactId: String) {
         val peerMutex = peerLocks.computeIfAbsent(contactId) { kotlinx.coroutines.sync.Mutex() }
         peerMutex.withLock {
-            cryptoEngine.resetSession(contactId)
             val keys = verifiedKeysForNewSession(contactId)
             if (keys.pqcEncapsulationKey.isEmpty()) throw SecurityException("No ML-KEM key for ${contactId.take(8)}")
-            cryptoEngine.ensureSession(keys.toPeerKeys())
+            val peer = keys.toPeerKeys()
+            // Before the running session goes: without prekeys no other can take its place.
+            if (peer.prekeys == null) throw com.sotto.app.domain.repository.PrekeysMissingException(contactId)
+            cryptoEngine.resetSession(contactId)
+            cryptoEngine.ensureSession(peer)
             recordSessionPqcStatus(contactId)
         }
 

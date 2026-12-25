@@ -38,6 +38,7 @@ class RatchetSessionManagerTest {
     private inner class Peer(val userId: String) {
         val identity: KeyPair
         val kemPublic: ByteArray
+        private var prekeys: PublicPrekeys? = null
         private val kemPrivate: ByteArray
         /** Session states as KeyManager stores them (bytes), and as stored up to 0.7.3 (JSON text). */
         val storage = mutableMapOf<String, ByteArray>()
@@ -70,13 +71,13 @@ class RatchetSessionManagerTest {
             every { keyManager.removeLegacySessionState(any()) } answers { legacy.remove(firstArg<String>()); Unit }
             every { keyManager.removeSessionStatesExcept(any()) } answers { storage.keys.retainAll(firstArg<Set<String>>()); legacy.clear() }
             engine = RatchetSessionManager(classical, pqc, keyManager)
+            publish()
         }
 
         /** Keys other peers use to talk to this one (as if verified). */
         fun keys() = PeerKeys(userId, identity.publicIdentityKey, kemPublic, prekeys)
 
-        /** From here on this peer's keys come with prekeys, as those of every app with the ratchet do. */
-        fun publish() {
+        private fun publish() {
             val x = classical.generateKeyAgreementKeyPair()
             val k = pqc.generateKemKeyPair()
             prekeys = PublicPrekeys("0123456789abcdef", 1L, x.first, k.encapsulationKey)
@@ -85,7 +86,6 @@ class RatchetSessionManagerTest {
             }
         }
 
-        private var prekeys: PublicPrekeys? = null
 
         /** Simulate an app restart: new engine instance, same persisted storage. */
         fun restart() {
@@ -261,8 +261,8 @@ class RatchetSessionManagerTest {
 
     @Test
     fun `replay from a session that fell out of the history is a duplicate, not a desync`() = runTest {
-        val alice = Peer("alice").apply { publish() }
-        val bob = Peer("bob").apply { publish() }
+        val alice = Peer("alice")
+        val bob = Peer("bob")
         bob.receive(alice, alice.send(bob, "1"))
         val old = bob.send(alice, "old")
         assertEquals("old", alice.receive(bob, old))
@@ -285,8 +285,8 @@ class RatchetSessionManagerTest {
 
     @Test
     fun `reset starts a fresh session while in-flight messages still decrypt`() = runTest {
-        val alice = Peer("alice").apply { publish() }
-        val bob = Peer("bob").apply { publish() }
+        val alice = Peer("alice")
+        val bob = Peer("bob")
         bob.receive(alice, alice.send(bob, "1"))
         alice.receive(bob, bob.send(alice, "2"))
         val oldTag = header(alice.send(bob, "3")).init?.sessionTag // null: confirmed
@@ -369,8 +369,8 @@ class RatchetSessionManagerTest {
 
     @Test
     fun `failed persist on send drops sessions but keeps replay protection`() = runTest {
-        val alice = Peer("alice").apply { publish() }
-        val bob = Peer("bob").apply { publish() }
+        val alice = Peer("alice")
+        val bob = Peer("bob")
 
         val a1 = alice.send(bob, "first")
         assertEquals("first", bob.receive(alice, a1))
@@ -417,11 +417,17 @@ class RatchetSessionManagerTest {
         peer.storage.remove(key)
     }
 
+    /** [a] writes first, on 0.8.1 as [b]; then [a] updates. */
+    private suspend fun startOnOldApps(a: Peer, b: Peer) {
+        b.old.decrypt(a.keys(), a.old.encrypt(b.keys(), "1".toByteArray()))
+        a.restart()
+    }
+
     @Test
     fun `a state stored as JSON text by 0_7_3 is moved over, and the conversation goes on both ways`() = runTest {
         val alice = Peer("alice")
         val bob = Peer("bob")
-        bob.old.decrypt(alice.keys(), alice.send(bob, "1"))
+        startOnOldApps(alice, bob)
         alice.receive(bob, bob.old.encrypt(alice.keys(), "2".toByteArray()))
         val inFlight = alice.send(bob, "3") // sent before bob updates
 
@@ -440,7 +446,8 @@ class RatchetSessionManagerTest {
     fun `the clean-up of old keys reaches a chat silent since 0_7_3`() = runTest {
         val alice = Peer("alice")
         val bob = Peer("bob")
-        bob.old.decrypt(alice.keys(), alice.send(bob, "1"))
+        startOnOldApps(alice, bob)
+        alice.receive(bob, bob.old.encrypt(alice.keys(), "hi".toByteArray()))
         alice.send(bob, "missing")
         bob.old.decrypt(alice.keys(), alice.send(bob, "3"))
         moveToOldStorage(bob, alice)
@@ -463,7 +470,8 @@ class RatchetSessionManagerTest {
     fun `text left over from an interrupted move is removed, and the new state is used`() = runTest {
         val alice = Peer("alice")
         val bob = Peer("bob")
-        bob.old.decrypt(alice.keys(), alice.send(bob, "1"))
+        startOnOldApps(alice, bob)
+        alice.receive(bob, bob.old.encrypt(alice.keys(), "hi".toByteArray()))
         bob.legacy["v2_alice"] = bob.old.legacyJsonFor("alice")!! // stored, not yet removed
         bob.receive(alice, alice.send(bob, "2"))                  // the new state moves on
 

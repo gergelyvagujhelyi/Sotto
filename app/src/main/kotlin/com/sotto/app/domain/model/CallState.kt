@@ -29,6 +29,8 @@ enum class CallStatus {
     PEER_GONE,
     /** The phone has no internet connection, so the call couldn't start. */
     NO_NETWORK,
+    /** The other phone's Sotto is older than 0.9.0: it has no one-time keys for the call's audio. */
+    PEER_OUTDATED,
     ;
 
     /** The call is over. Its end screen may still show for a moment, but a new call can start. */

@@ -2,21 +2,10 @@
 
 ## Cryptographic Design
 
-### Key Establishment (Hybrid, session protocol v2)
-The initiator ("Alice") is whoever sends first; the responder ("Bob") is the other side.
-```
-SK = HKDF-SHA256(
-    IKM  = X25519(IK_local, IK_remote) || ML-KEM-768 shared secret (Alice encapsulates to Bob's ek),
-    salt = "ChatControll-v2-session",
-    info = "hybrid-key-establishment" || LP(IK_Alice) || LP(IK_Bob),
-    length = 32
-)
-Alice: DoubleRatchet.initAlice(SK, IK_Bob)   — fresh ephemeral ratchet key
-Bob:   DoubleRatchet.initBob(SK, IK_Bob)     — identity key acts as initial ratchet key
-```
-That is how a session with a contact whose app publishes no prekeys starts. Otherwise it starts from
-their prekeys (docs/prekeys.md), an X25519 key `SPK` and an ML-KEM-768 key `PQSPK` that their phone
-replaces every week, signed by both their long-term signing keys, and a one-time key `EK` of Alice's:
+### Key Establishment (Hybrid, session protocol v3)
+The initiator ("Alice") is whoever sends first; the responder ("Bob") is the other side. A session starts from
+Bob's prekeys (docs/prekeys.md), an X25519 key `SPK` and an ML-KEM-768 key `PQSPK` that his phone
+replaces every week, signed by both his long-term signing keys, and a one-time key `EK` of Alice's:
 ```
 SK = HKDF-SHA256(
     IKM  = X25519(IK_Alice, SPK_Bob) || X25519(EK_Alice, IK_Bob) || X25519(EK_Alice, SPK_Bob)
@@ -29,30 +18,30 @@ SK = HKDF-SHA256(
 Alice: DoubleRatchet.initAlice(SK, SPK_Bob)     Bob: DoubleRatchet.initBob(SK, SPK_Bob pair)
 ```
 The private half of a replaced set is deleted about 40 days later. From then on, Bob's long-term keys alone no
-longer open first messages that someone recorded. Prekeys that are changed, older than ones already seen,
-or missing for a contact known to publish them stop a new session. For a *new* contact the relay can still
-hide them; the session then starts from the long-term keys, as above.
+longer open first messages that someone recorded. Prekeys that are changed, older than ones already seen, or
+missing stop a new session: the relay can hide them, but no session starts without them. Up to 0.9.1 one with
+a new contact then started from the long-term keys alone (protocol v2). Such a session, from an older app or one
+that was shown no prekeys, is still read, as refusing it would only lose messages already sent, but it's
+never answered in.
 
 Every message Alice sends carries a `SessionInit` (random 128-bit session tag + ML-KEM
-ciphertext; from prekeys also the prekey id and `EK_Alice`, otherwise a mark that none were
-offered) inside the authenticated ratchet header until Bob replies, so a lost first
+ciphertext, prekey id and `EK_Alice`) inside the authenticated ratchet header until Bob replies, so a lost first
 message does not break the session. From Bob's first reply on, every turn performs a DH
 ratchet step with fresh ephemeral X25519 keys. If both sides initiate simultaneously, the
 session created by the peer with the lower identity key wins and both converge on it;
 messages from the losing session are still decrypted.
 
-**Post-quantum ratchet** (docs/post-quantum-ratchet.md; since 0.9.0; Sotto's use of it hasn't been reviewed by an independent cryptographer yet). Sessions that begin when both phones have it
+**Post-quantum ratchet** (docs/post-quantum-ratchet.md; since 0.9.0; Sotto's use of it hasn't been reviewed by an independent cryptographer yet). Sessions
 run Signal's Sparse Post-Quantum Ratchet beside the Double Ratchet:
 ```
 SK_pq = HKDF-SHA256(IKM = SK, salt = "Sotto-spqr-v1", info = "post-quantum-ratchet", length = 32)
 key of a message = HKDF-SHA256(IKM = Double Ratchet's key, salt = k1 || ... || k8, info = "Sotto-triple-ratchet-v1", length = 32)
 ```
 `k1` to `k8` come from eight of that ratchet's messages in the header (`pq`), which the encryption and both signatures
-cover. The first messages of a chat, up to the first answer, have none, unless the contact has already shown
-that their app has it. From then on we answer in no new session without it, so the relay can't take it out of
-new sessions. Chats that began before both phones had it
-move to a new session with it, started from the contact's prekeys, once each has heard from the other. By holding
-back those messages or keys the relay can put that off, but a chat never moves to weaker keys.
+cover. Our sessions need it from the first message. One that begins without it is read, but never answered in,
+so the relay can't take it out of new sessions. Chats that began before both phones had it go on, and move to a
+new session with it, started from the contact's prekeys, once both have written. By holding back those messages
+or keys the relay can put that off, but a chat never moves to weaker keys.
 
 - **Classical component**: X25519 (Curve25519 ECDH). Well-vetted, widely deployed.
 - **Post-quantum component**: ML-KEM-768 (NIST FIPS 203) via Bouncy Castle 1.79+. Production post-quantum key encapsulation is active for all hybrid sessions.
@@ -196,7 +185,7 @@ Call signaling messages (offer, answer, ICE candidates) are signed with Ed25519.
 When a signed message or call signal arrives from an unknown sender, the client fetches the sender's key bundle from the server before verification (trust on first use; see Key Authenticity). If the sender cannot be resolved, the signal is silently dropped. For call signals, the fetched contact is kept in memory during verification and only persisted to the database after the signature is confirmed valid (v0.3.8).
 
 ### PQC Negotiation & Downgrade Protection (v0.3.4+)
-- **Initiator encapsulates**: Whoever starts a session encapsulates to the ML-KEM key in the peer's signed prekeys, or to their (fingerprint-verified) long-term one if they publish none; the responder decapsulates the ciphertext carried in `SessionInit`.
+- **Initiator encapsulates**: Whoever starts a session encapsulates to the ML-KEM key in the peer's signed prekeys; the responder decapsulates the ciphertext carried in `SessionInit`.
 - **Responder-side enforcement**: A client that publishes an ML-KEM key rejects any new session from a peer that lacks an ML-KEM ciphertext.
 - **PQC downgrade rejection**: If a contact was previously established as a hybrid PQ session, any subsequent classical-only session establishment is rejected. This prevents a MITM from silently stripping PQC protection.
 
@@ -222,7 +211,7 @@ send_key = chain_material[0:32]  (initiator) / chain_material[32:64]  (responder
 The entire call encryption path uses SHAKE-256 (SHA-3 family) instead of HMAC-SHA-256 to avoid SHA-2 dependencies in the post-quantum path. KEM ciphertext is attached to the `call_offer` signal and decapsulated by the responder.
 
 **Media encryption**: Frame-level AES-GCM via WebRTC FrameCryptor API. Media keys are derived from session keys using SHAKE-256 KDF with the call ID as salt. The commutative XOR of send/receive keys ensures both peers derive the same media key. That key alone has no forward secrecy, for the same reason as above, so it is only the start:
-- **Fresh keys for each call** (docs/fresh-call-keys.md): the offer and the answer each carry one-time X25519 and ML-KEM-768 parts, inside the encrypted and signed payload. The audio's key is made from both secrets and the key above, bound to the call's id, both accounts' key fingerprints and all the one-time public keys, and the callee confirms it. Both sides wipe the one-time private keys, so stealing the long-term keys later doesn't open a recorded call. It replaces the key above before any audio flows. If the other side's part is wrong the call ends; it never falls back. A call with an older Sotto (up to 0.8.1) uses the key above; the relay can't force that, as removing the field breaks the signature.
+- **Fresh keys for each call** (docs/fresh-call-keys.md): the offer and the answer each carry one-time X25519 and ML-KEM-768 parts, inside the encrypted and signed payload. The audio's key is made from both secrets and the key above, bound to the call's id, both accounts' key fingerprints and all the one-time public keys, and the callee confirms it. Both sides wipe the one-time private keys, so stealing the long-term keys later doesn't open a recorded call. It replaces the key above before any audio flows. If the other side's part is wrong the call ends; it never falls back. There is no call without them: with an older Sotto (up to 0.8.1) it ends, saying that the other phone has to update. The relay can't cause that by removing the field, which breaks the signature.
 - **What it doesn't do:** someone who has the long-term keys *before* a call and controls the relay can still pose as that person.
 - **Underneath** is WebRTC's own DTLS-SRTP, which uses one-time keys too. With two phones on 0.7.60 or later its key exchange is post-quantum as well: a handshake captured on 2026-12-24 between two copies of the app on an emulator negotiated DTLS 1.3 with X25519MLKEM768.
 - **Implementation**: `WebRtcEngine.enableFrameEncryption(key, salt)` creates separate sender and receiver `FrameCryptor` instances with a per-call HKDF salt (call ID) for session binding. Encryption state changes are surfaced via callback for UI feedback.

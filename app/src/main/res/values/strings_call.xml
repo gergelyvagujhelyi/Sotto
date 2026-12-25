@@ -58,6 +58,8 @@
     <string name="call_contact_unavailable">Contact unavailable</string>
     <string name="call_peer_gone">%1$s\'s phone stopped responding</string>
     <string name="call_peer_gone_other_phone">The other phone stopped responding</string>
+    <string name="call_peer_outdated">%1$s needs to update Sotto first</string>
+    <string name="call_peer_outdated_other_phone">The other phone needs to update Sotto first</string>
 
     <!-- Ongoing-call bar -->
     <string name="call_calling">Calling…</string>
