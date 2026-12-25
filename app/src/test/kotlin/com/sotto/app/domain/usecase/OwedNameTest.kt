@@ -12,7 +12,6 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,7 +32,7 @@ class OwedNameTest {
     }
     private val identity = mockk<IdentityRepository>(relaxed = true) { coEvery { getMyName() } returns "Astrid" }
     private val messages = mockk<MessageRepository>(relaxed = true)
-    private val conversations = mockk<ConversationRepository>(relaxed = true) { every { observeBlocked(any()) } returns flowOf(false) }
+    private val conversations = mockk<ConversationRepository>(relaxed = true) { coEvery { isChosen(any()) } returns true }
     private val resend = mockk<ResendScheduler>(relaxed = true)
     private val sendMyName = SendMyNameUseCase(identity, messages, conversations, OwedNames.over(prefs), resend)
 
@@ -55,9 +54,7 @@ class OwedNameTest {
     @Test
     fun `someone removed or blocked meanwhile gets none`() = runTest {
         stored["removed"] = true
-        stored["blocked"] = true
-        coEvery { identity.getContact("removed") } returns null
-        every { conversations.observeBlocked("blocked") } returns flowOf(true)
+        coEvery { conversations.isChosen("removed") } returns false
         assertFalse(sendMyName.sendOwed())
         assertTrue(stored.isEmpty())
         coVerify(exactly = 0) { messages.sendProfile(any(), any()) }

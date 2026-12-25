@@ -78,6 +78,12 @@ class With091Test {
             start()
         }
 
+        /** Its stored sessions are gone. */
+        fun lose() {
+            storage.clear()
+            start()
+        }
+
         fun lower(than: Peer): Boolean = hex() < than.hex()
         private fun hex() = identity.publicIdentityKey.joinToString("") { "%02x".format(it) }
 
@@ -207,7 +213,81 @@ class With091Test {
             assertNotNull(header(env).pq)
             assertEquals("$n", new.receive(old, env))
             if (n == 2) new.update(92) // stored as such too
-            assertEquals("not in that session", null, header(new.send(old, "x")).pq)
+            val answer = header(new.send(old, "x"))
+            assertEquals("in one from their prekeys", ID, answer.init!!.prekeyId)
+        }
+    }
+
+    /** Two on 0.8.1, the first with the lower identity key. */
+    private fun two081(): Pair<Peer, Peer> {
+        val a = Peer("a", 81)
+        val b = Peer("b", 81)
+        return if (a.lower(b)) a to b else b to a
+    }
+
+    @Test
+    fun `someone on 0_8_1 who lost the chat gets no answers they can't open`() = runTest {
+        for (newLower in listOf(true, false)) {
+            val (lower, higher) = two081()
+            val (new, old) = if (newLower) lower to higher else higher to lower
+            chat(old, new)
+            new.update(92)
+            chat(old, new)
+            old.lose()
+            assertEquals("1", new.receive(old, old.send(new, "1")))
+            try {
+                new.send(old, "lost")
+                fail("Sent in the chat they lost")
+            } catch (_: PrekeysMissingException) {
+            }
+            assertEquals("2", new.receive(old, old.send(new, "2")))
+            old.update(92)
+            val answer = new.send(old, "answer")
+            assertEquals(ID, header(answer).init!!.prekeyId)
+            assertEquals("answer", old.receive(new, answer))
+            chat(old, new)
+            assertHasRatchet(old, new)
+        }
+    }
+
+    @Test
+    fun `an old first message that comes late doesn't end the chat with someone on 0_8_1`() = runTest {
+        val (new, old) = two081()
+        val late = old.send(new, "late")
+        assertEquals("hi", old.receive(new, new.send(old, "hi")))
+        chat(old, new)
+        new.update(92)
+        chat(old, new)
+        assertEquals("late", new.receive(old, late))
+        new.update(92) // what it left is stored
+        assertEquals("next", new.receive(old, old.send(new, "next")))
+        chat(new, old)
+    }
+
+    @Test
+    fun `both starting at once, ours without prekeys before our update, end up in one session`() = runTest {
+        for (newLower in listOf(true, false)) {
+            var old = Peer("old", 91)
+            var new = Peer("new", 91)
+            while (new.lower(old) != newLower) {
+                old = Peer("old", 91)
+                new = Peer("new", 91)
+            }
+            old.hidden = true
+            val ours = new.send(old, "ours")
+            assertEquals(true, header(ours).init!!.noPrekeys)
+            old.hidden = false
+            new.update(92)
+            val theirs = old.send(new, "theirs")
+            assertEquals("ours", old.receive(new, ours))
+            assertEquals("theirs", new.receive(old, theirs))
+            chat(old, new)
+            assertHasRatchet(old, new)
+            for ((a, b) in listOf(old to new, new to old)) {
+                val key = header(a.send(b, "lost")).publicKey
+                chat(a, b, rounds = 2)
+                assertTrue("its keys go on changing", key != header(a.send(b, "lost")).publicKey)
+            }
         }
     }
 

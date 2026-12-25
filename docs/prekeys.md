@@ -139,7 +139,7 @@ one the relay accepted.
 |---|---|---|
 | new | new | prekeys |
 | new | old, publishes none | refused: "needs to update Sotto first" |
-| old | new | read, but never answered in: the answer starts a session from their prekeys, once they have some |
+| old | new | read, but never answered in: the answer starts a session from their prekeys, once they have some. Without the ratchet in the chat that was running, nothing more is sent there either, as they may have lost it, unless they write in it again |
 
 The relay has to be updated before the app: on one from before prekeys, two phones that know of each other's
 post-quantum ratchet can't start a new session. An old app ignores the new bundle field. After updating,

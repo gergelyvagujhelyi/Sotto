@@ -10,7 +10,6 @@ import com.sotto.app.worker.ResendScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -52,10 +51,8 @@ class SendMyNameUseCase @Inject constructor(
         for (contactId in owed.all()) {
             try {
                 val name = identityRepository.getMyName()
-                // Removed or blocked since: sending would add them again, or tell them something.
-                if (name != null && identityRepository.getContact(contactId) != null &&
-                    !conversationRepository.observeBlocked(contactId).first()
-                ) messageRepository.sendProfile(contactId, name)
+                // Not to someone removed or blocked since, even if they wrote again or share a group.
+                if (name != null && conversationRepository.isChosen(contactId)) messageRepository.sendProfile(contactId, name)
                 owed.remove(contactId)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e

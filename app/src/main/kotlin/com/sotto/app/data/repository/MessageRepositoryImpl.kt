@@ -1019,7 +1019,8 @@ class MessageRepositoryImpl @Inject constructor(
      */
     override suspend fun sendProfile(recipientId: String, name: String) =
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-            sendUnstored(recipientId, ProfilePayload.encode(name))
+            // To a contact: one removed meanwhile mustn't come back by it.
+            sendUnstored(recipientId, ProfilePayload.encode(name), allowFirstUse = false)
         }
 
     /**

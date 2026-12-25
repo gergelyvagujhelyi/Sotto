@@ -21,6 +21,7 @@ class RemoveContactTest {
     private val contactDao = mockk<ContactDao>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
     private val messages = mockk<com.sotto.app.domain.repository.MessageRepository>(relaxed = true)
+    private val owedNames = mockk<OwedNames>(relaxed = true)
     private val repository = ConversationRepositoryImpl(
         conversationDao = conversationDao,
         messageDao = messageDao,
@@ -29,7 +30,35 @@ class RemoveContactTest {
         blockedUserDao = mockk<BlockedUserDao>(relaxed = true),
         messages = dagger.Lazy { messages },
         arrivals = ArrivalTurn(),
+        owedNames = owedNames,
     )
+
+    @Test
+    fun `only someone the user chose gets a name that waited for them`() = runTest {
+        fun contact(verified: Boolean = false, groupOnly: Boolean = false) = mockk<com.sotto.app.data.local.entity.ContactEntity> {
+            every { this@mockk.verified } returns verified
+            every { this@mockk.groupOnly } returns groupOnly
+        }
+        coEvery { conversationDao.getByContactId(any()) } returns null
+        coEvery { contactDao.getByUserId(any()) } returns null
+        org.junit.Assert.assertFalse("removed", repository.isChosen("peer-1"))
+        coEvery { contactDao.getByUserId("peer-1") } returns contact(verified = true)
+        org.junit.Assert.assertTrue("added", repository.isChosen("peer-1"))
+        coEvery { contactDao.getByUserId("peer-1") } returns contact(verified = true, groupOnly = true)
+        org.junit.Assert.assertFalse("only in a group", repository.isChosen("peer-1"))
+        coEvery { contactDao.getByUserId("peer-1") } returns contact()
+        coEvery { conversationDao.getByContactId("peer-1") } returns mockk { every { isApproved } returns false }
+        org.junit.Assert.assertFalse("a request", repository.isChosen("peer-1"))
+        coEvery { conversationDao.getByContactId("peer-1") } returns mockk { every { isApproved } returns true }
+        org.junit.Assert.assertTrue("accepted", repository.isChosen("peer-1"))
+    }
+
+    @Test
+    fun `a removed contact's waiting name is forgotten`() = runTest {
+        coEvery { conversationDao.getByContactId(any()) } returns null
+        repository.removeContact("peer-1")
+        io.mockk.verify { owedNames.remove("peer-1") }
+    }
 
     @Test
     fun `removing a contact deletes the chat with them, then the contact`() = runTest {

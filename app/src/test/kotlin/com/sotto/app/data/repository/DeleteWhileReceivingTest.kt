@@ -143,6 +143,7 @@ class DeleteWhileReceivingTest {
             blockedUserDao = blockedUserDao,
             messages = dagger.Lazy { repo },
             arrivals = arrivals,
+            owedNames = mockk(relaxed = true),
         )
     }
 

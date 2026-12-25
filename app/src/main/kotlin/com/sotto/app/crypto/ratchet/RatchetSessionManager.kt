@@ -187,6 +187,7 @@ class RatchetSessionManager @Inject constructor(
                 // Simultaneous initiation and our session wins: keep sending on ours,
                 // keep theirs only to read what they already sent.
                 record.addPrevious(candidate)
+                if (readOnly) leaveForStartOver(record)
             } else {
                 record.archiveCurrent()
                 record.current = candidate
@@ -625,6 +626,17 @@ class RatchetSessionManager @Inject constructor(
         return sk
     }
 
+    /**
+     * The peer writes in a session they began that we only read. They may have lost the older one we
+     * send in, so we stop sending there: the next message starts one from their prekeys, or says that
+     * they need to update. If theirs was only late, they write in the older one again, and it goes on.
+     */
+    private fun leaveForStartOver(record: SessionRecord) {
+        val left = record.current?.takeIf(::canMove) ?: return
+        record.archiveCurrent()
+        record.leftTag = left.sessionTag
+    }
+
     /** Decrypt within [target] transactionally; commit the updated copy on success. */
     private fun decryptInto(
         peer: PeerKeys,
@@ -634,6 +646,8 @@ class RatchetSessionManager @Inject constructor(
         ciphertext: ByteArray,
         headerBytes: ByteArray,
     ): ByteArray {
+        // Sent before others we have: says nothing about where they write now.
+        val late = (Base64.getDecoder().decode(header.publicKey).toHex() to header.messageNumber) in target.skippedMessageKeys
         val working = target.deepCopy()
         val plaintext = try {
             ratchet.decrypt(working, header, ciphertext, headerBytes)
@@ -644,6 +658,7 @@ class RatchetSessionManager @Inject constructor(
         if (working.isInitiator && !working.confirmed && header.init == null) {
             // Only the responder sends non-init messages in a session we created:
             // the peer has the session, stop attaching the init data.
+            working.weakStart = startedWithoutPrekeys(working)
             working.confirmed = true
             working.pendingKemCiphertext = null
             working.prekeyId = null
@@ -659,6 +674,13 @@ class RatchetSessionManager @Inject constructor(
         if (working.sessionTag == offered ||
             offered == null && !working.readOnly && working.pq != null && working.sendingChainKey != null && record.current?.let(::canMove) == true
         ) record.makeCurrent(working)
+        if (!late) {
+            if (working.readOnly && header.init != null) leaveForStartOver(record)
+            if (record.current == null && working.sessionTag == record.leftTag) record.makeCurrent(working)
+            // Both began one at once, ours without their prekeys. We send in theirs, but by 0.9.1's tie rule
+            // they stay in ours: no key would ever be answered. The next message starts one for both.
+            if (working.weakStart && record.current !== working && record.current?.isInitiator == false) record.archiveCurrent()
+        }
         header.move?.let { acceptOffer(peer, record, working, it) }
         record.limitSetAside()
         persist(peer.userId, record)
@@ -779,6 +801,7 @@ class RatchetSessionManager @Inject constructor(
         w.strings(record.offeredTags)
         w.string(record.offer?.header)
         w.string(record.offer?.body)
+        w.string(record.leftTag)
         w.bool(record.current != null)
         record.current?.let { encodeState(w, it) }
         w.int(record.previous.size)
@@ -815,6 +838,7 @@ class RatchetSessionManager @Inject constructor(
         w.bytes(state.pq)
         w.bool(state.pqRequired)
         w.bool(state.readOnly)
+        w.bool(state.weakStart)
         w.int(state.setAside.size)
         for (aside in state.setAside) {
             w.bytes(aside.state)
@@ -856,6 +880,7 @@ class RatchetSessionManager @Inject constructor(
             val header = text()
             val body = text()
             if (header != null && body != null) record.offer = SessionOffer(record.lastMove, header, body)
+            if (format >= 5) record.leftTag = text()
         }
         try {
             if (r.bool()) record.current = decodeState(r, format)
@@ -907,6 +932,7 @@ class RatchetSessionManager @Inject constructor(
             pq = if (format >= 3) r.bytesOrNull() else null,
             pqRequired = format >= 3 && r.bool(),
             readOnly = format >= 5 && r.bool(),
+            weakStart = format >= 5 && r.bool(),
             setAside = if (format < 3) mutableListOf() else {
                 MutableList(r.int().also { require(it in 0..MAX_SET_ASIDE) { "Bad count of states set aside" } }) {
                     SetAside(r.bytes(), decodeMessages(r).toMutableSet())
@@ -940,6 +966,8 @@ class RatchetSessionManager @Inject constructor(
         var heardSinceOffer: Boolean = false,
         /** If [current] came from an offer of the peer's: tag of the session that brought it. */
         var movedFrom: String? = null,
+        /** While there's no [current]: tag of the one left as the peer seemed to have started over ([leaveForStartOver]). */
+        var leftTag: String? = null,
     ) {
         fun all(): List<RatchetState> = listOfNotNull(current) + previous
 
@@ -952,6 +980,7 @@ class RatchetSessionManager @Inject constructor(
             offerTag = null
             offeredTags.clear()
             movedFrom = null
+            leftTag = null
         }
 
         /** The peer wrote in [state]: if it's a previous session, all others go before it. */

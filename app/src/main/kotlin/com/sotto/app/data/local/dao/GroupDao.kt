@@ -190,13 +190,28 @@ interface GroupDao {
     /**
      * Failed copies the outbox sends again by itself, oldest first (GroupRepositoryImpl.retriesItself,
      * AutoResend; an unsend always): picked in SQL, so copies that never retry can't fill the batch and starve these.
+     * Not those for members with an old Sotto, which may wait for months: [getOutdatedMembers].
      */
     @Query(
-        "SELECT * FROM group_outbox WHERE state = 'failed' AND (kind = 'unsend' OR (attempts < :maxAttempts " +
+        "SELECT * FROM group_outbox WHERE state = 'failed' AND (lastError IS NULL OR lastError != 'outdated') AND (kind = 'unsend' OR (attempts < :maxAttempts " +
             "AND (lastError IS NULL OR lastError != 'keys') " +
             "AND (messageId IS NULL OR createdAt >= :messagesSince))) ORDER BY createdAt LIMIT :limit"
     )
     suspend fun getRetryableFailed(maxAttempts: Int, messagesSince: Long, limit: Int): List<GroupOutboxEntity>
+
+    /** Members with copies that wait for them to update Sotto, and still go by themselves then. */
+    @Query(
+        "SELECT DISTINCT recipientId FROM group_outbox WHERE state = 'failed' AND lastError = 'outdated' AND (kind = 'unsend' OR " +
+            "(attempts < :maxAttempts AND (messageId IS NULL OR createdAt >= :messagesSince)))"
+    )
+    suspend fun getOutdatedMembers(maxAttempts: Int, messagesSince: Long): List<String>
+
+    /** The copies [getOutdatedMembers] is about for [recipientId], oldest first. */
+    @Query(
+        "SELECT * FROM group_outbox WHERE state = 'failed' AND lastError = 'outdated' AND recipientId = :recipientId AND (kind = 'unsend' OR " +
+            "(attempts < :maxAttempts AND (messageId IS NULL OR createdAt >= :messagesSince))) ORDER BY createdAt LIMIT :limit"
+    )
+    suspend fun getOutdatedCopies(recipientId: String, maxAttempts: Int, messagesSince: Long, limit: Int): List<GroupOutboxEntity>
 
     /** For each of our messages in [groupId]: how many members it goes to, how many have it, how many read it. */
     @Query(

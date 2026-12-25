@@ -650,6 +650,25 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `what waits for a member with an old Sotto can't crowd out a copy for another`() = runTest {
+        val id = fika()
+        repeat(250) { i ->
+            astrid.groupDao.outbox["waits$i"] = com.sotto.app.data.local.entity.GroupOutboxEntity(
+                id = "waits$i", groupId = id, messageId = null, recipientId = "cecilia", kind = "react", packet = "{}",
+                relayId = "r-waits$i", state = "failed", attempts = 0, lastError = GroupRepositoryImpl.ERROR_OUTDATED,
+                createdAt = relay.clock - 1_000, updatedAt = relay.clock - 1_000,
+            )
+        }
+        astrid.outdated += "cecilia"
+        relay.failFor += "bjorn"
+        astrid.repo.sendText(id, "Fika?")
+        relay.failFor.clear()
+        relay.posted.clear()
+        assertTrue("some still wait", astrid.repo.flushOutbox())
+        assertEquals(listOf("bjorn"), relay.posted.map { it.to })
+    }
+
+    @Test
     fun `a failed copy older than a day waits for a tap`() = runTest {
         val id = fika()
         relay.failFor += "cecilia"

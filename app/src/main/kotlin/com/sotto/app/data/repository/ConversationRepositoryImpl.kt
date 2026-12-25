@@ -24,6 +24,7 @@ class ConversationRepositoryImpl @Inject constructor(
     private val messages: dagger.Lazy<com.sotto.app.domain.repository.MessageRepository>,
     /** Accepting a request, deleting, rejecting or blocking, and a received message take turns (#112, #154). */
     private val arrivals: ArrivalTurn,
+    private val owedNames: OwedNames,
 ) : ConversationRepository {
 
     override fun getConversations(): Flow<List<Conversation>> {
@@ -171,6 +172,7 @@ class ConversationRepositoryImpl @Inject constructor(
             // our key-rotation / account-deleted notices.
             contactDao.delete(contactId)
             messages.get().forgetOwedKeyChange(contactId)
+            owedNames.remove(contactId)
             // Keep the ratchet session. Deleting it kept its session tag as "seen"
             // (replay protection) while the sender, who never got a reply, keeps
             // sending on that same session: every later message was then dropped
@@ -185,6 +187,7 @@ class ConversationRepositoryImpl @Inject constructor(
         // As in rejectMessageRequest: the contact goes, the ratchet session stays.
         contactDao.delete(userId)
         messages.get().forgetOwedKeyChange(userId)
+        owedNames.remove(userId)
     }
 
     override suspend fun blockUser(userId: String, displayName: String) = removing block@{
@@ -204,6 +207,12 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     override fun observeBlocked(userId: String): Flow<Boolean> = blockedUserDao.observeIsBlocked(userId)
+
+    override suspend fun isChosen(userId: String): Boolean {
+        val contact = contactDao.getByUserId(userId) ?: return false
+        if (contact.groupOnly || blockedUserDao.isBlocked(userId)) return false
+        return contact.verified || conversationDao.getByContactId(userId)?.isApproved == true
+    }
 
     override fun getBlockedUsers(): Flow<List<com.sotto.app.domain.model.BlockedUser>> =
         blockedUserDao.getAll().map { list ->

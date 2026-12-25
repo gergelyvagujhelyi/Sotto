@@ -35,5 +35,8 @@ interface ConversationRepository {
     suspend fun blockUser(userId: String, displayName: String)
     suspend fun unblockUser(userId: String)
     fun observeBlocked(userId: String): Flow<Boolean>
+
+    /** The user added [userId] or accepted their request, and hasn't removed or blocked them since. */
+    suspend fun isChosen(userId: String): Boolean
     fun getBlockedUsers(): Flow<List<com.sotto.app.domain.model.BlockedUser>>
 }

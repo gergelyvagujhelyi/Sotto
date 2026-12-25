@@ -673,10 +673,33 @@ class GroupRepositoryImpl @Inject constructor(
         }
         val all = waiting + retrying
         deliver(all.mapNotNull { groupDao.getCopy(it.id) })
-        all.mapNotNull { it.messageId }.distinct().forEach { refreshState(it) }
+        val updated = deliverToUpdated()
+        (all + updated).mapNotNull { it.messageId }.distinct().forEach { refreshState(it) }
         groupDao.pruneControlCopies(env.now() - CONTROL_COPY_KEEP_MS)
         groupDao.getByStates(listOf(COPY_QUEUED, COPY_SEALED), 1).isNotEmpty() ||
-            retryableFailed().isNotEmpty()
+            retryableFailed().isNotEmpty() || outdatedMembers().isNotEmpty()
+    }
+
+    private suspend fun outdatedMembers() = groupDao.getOutdatedMembers(MAX_CONTROL_ATTEMPTS, env.now() - AutoResend.WINDOW_MS)
+
+    /**
+     * Copies that waited for members to update Sotto. The first shows whether one has: the rest, which
+     * may be many, only go then. Returns those tried.
+     */
+    private suspend fun deliverToUpdated(): List<GroupOutboxEntity> = outdatedMembers().flatMap { member ->
+        val copies = groupDao.getOutdatedCopies(member, MAX_CONTROL_ATTEMPTS, env.now() - AutoResend.WINDOW_MS, OUTBOX_BATCH)
+        suspend fun send(some: List<GroupOutboxEntity>) {
+            for (copy in some) groupDao.setState(copy.id, if (copy.ciphertext != null) COPY_SEALED else COPY_QUEUED, env.now())
+            deliver(some.mapNotNull { groupDao.getCopy(it.id) })
+        }
+        val first = copies.take(1)
+        send(first)
+        if (first.any { groupDao.getCopy(it.id)?.let { c -> c.state == COPY_FAILED && c.lastError == ERROR_OUTDATED } == true }) {
+            first
+        } else {
+            send(copies.drop(1))
+            copies
+        }
     }
 
     /** Failed copies sent again without a tap, picked in SQL (see GroupDao.getRetryableFailed). */

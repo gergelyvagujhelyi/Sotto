@@ -113,11 +113,19 @@ class FakeGroupDao : GroupDao {
     }
     override suspend fun getRetryableFailed(maxAttempts: Int, messagesSince: Long, limit: Int) =
         outbox.values.filter {
-            it.state == "failed" && (
+            it.state == "failed" && it.lastError != "outdated" && (
                 it.kind == "unsend" ||
                     (it.attempts < maxAttempts && it.lastError != "keys" && (it.messageId == null || it.createdAt >= messagesSince))
                 )
         }.sortedBy { it.createdAt }.take(limit)
+    private fun outdated(maxAttempts: Int, messagesSince: Long) = outbox.values.filter {
+        it.state == "failed" && it.lastError == "outdated" &&
+            (it.kind == "unsend" || it.attempts < maxAttempts && (it.messageId == null || it.createdAt >= messagesSince))
+    }
+    override suspend fun getOutdatedMembers(maxAttempts: Int, messagesSince: Long) =
+        outdated(maxAttempts, messagesSince).map { it.recipientId }.distinct()
+    override suspend fun getOutdatedCopies(recipientId: String, maxAttempts: Int, messagesSince: Long, limit: Int) =
+        outdated(maxAttempts, messagesSince).filter { it.recipientId == recipientId }.sortedBy { it.createdAt }.take(limit)
     override fun observeProgress(groupId: String, maxAttempts: Int, since: Long): Flow<List<com.sotto.app.data.local.dao.GroupCopyProgressRow>> = flow {
         emit(
             outbox.values.filter { it.groupId == groupId && it.messageId != null && it.state != "skipped" }
