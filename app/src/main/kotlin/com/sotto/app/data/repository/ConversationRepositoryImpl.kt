@@ -138,10 +138,13 @@ class ConversationRepositoryImpl @Inject constructor(
 
     /**
      * One turn against messages being received (ArrivalTurn): one is stored before all of [block],
-     * and goes with the chat, or comes after it. Done whole, also when the screen that asked goes.
+     * and goes with the chat, or comes after it. Done whole, also when the screen that asked goes;
+     * that caller is stopped after it, so it doesn't go back from a screen that is gone.
      */
-    private suspend fun <T> removing(block: suspend () -> T): T =
+    private suspend fun removing(block: suspend () -> Unit) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { arrivals.take(block) }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+    }
 
     override suspend fun deleteConversation(conversationId: String) = removing { deleteChat(conversationId) }
 

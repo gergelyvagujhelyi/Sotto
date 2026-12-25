@@ -1584,8 +1584,8 @@ class MessageRepositoryImpl @Inject constructor(
         }
 
         var contact = contactDao.getByUserId(dto.senderId)
-        // For the notes below: a contact now, and none when the note is stored, was removed meanwhile.
-        val wasContact = contact != null
+        // What is gone once this message is stored was removed meanwhile ([sentAway]).
+        val before = KnownBefore(contact = contact != null, chat = conversationDao.getByContactId(dto.senderId) != null)
 
         val envelope = try {
             EncryptedEnvelope(
@@ -1595,7 +1595,7 @@ class MessageRepositoryImpl @Inject constructor(
         } catch (_: IllegalArgumentException) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo",
                 "Rejecting message with invalid Base64 from ${dto.senderId.take(8)}")
-            storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp, wasContact)
+            storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp, before)
             receivedIds.add(dto.messageId)
             return
         }
@@ -1603,7 +1603,7 @@ class MessageRepositoryImpl @Inject constructor(
         // Signatures are mandatory.
         if (dto.signature.isEmpty()) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Rejecting unsigned message from ${dto.senderId.take(8)}")
-            storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp, wasContact)
+            storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp, before)
             receivedIds.add(dto.messageId)
             return
         }
@@ -1633,7 +1633,7 @@ class MessageRepositoryImpl @Inject constructor(
                 is KeyCheck.Mismatch -> {
                     if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo",
                         "Rejecting message: unverifiable key change for ${dto.senderId.take(8)} (${check.reason})")
-                    storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp, wasContact)
+                    storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp, before)
                     receivedIds.add(dto.messageId)
                     return
                 }
@@ -1641,7 +1641,7 @@ class MessageRepositoryImpl @Inject constructor(
                     // The sender's account no longer exists, so its keys can never be
                     // fetched and the message can never be verified. Drop (ACK) it, or
                     // it is re-fetched (and blocks the queue) until the server TTL.
-                    if (contact != null) storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp, wasContact)
+                    if (contact != null) storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp, before)
                     receivedIds.add(dto.messageId)
                     return
                 }
@@ -1664,7 +1664,7 @@ class MessageRepositoryImpl @Inject constructor(
                 val misses = receiveRetries.bump(pqcKey(dto.messageId))
                 if (misses >= MAX_PQC_SIG_MISS_RETRIES) {
                     receiveRetries.clear(pqcKey(dto.messageId))
-                    storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp, wasContact)
+                    storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp, before)
                     receivedIds.add(dto.messageId)
                 }
                 return
@@ -1673,7 +1673,7 @@ class MessageRepositoryImpl @Inject constructor(
                 // Forged or corrupted. This is an authentication failure, not a
                 // session problem: never count it toward a session reset.
                 if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Signature verification failed for ${dto.messageId}")
-                storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp, wasContact)
+                storeRejected(dto.messageId, dto.senderId, localUserId, dto.timestamp, before)
                 receivedIds.add(dto.messageId)
                 return
             }
@@ -1695,13 +1695,13 @@ class MessageRepositoryImpl @Inject constructor(
         } catch (e: LostMessageException) {
             // It came after its keys were deleted. Trying again won't help, and the session is
             // fine: no reset.
-            storeUndecryptable(dto.messageId, dto.senderId, localUserId, dto.timestamp, wasContact)
+            storeUndecryptable(dto.messageId, dto.senderId, localUserId, dto.timestamp, before)
             receiveRetries.clear(decryptKey(dto.messageId))
             receivedIds.add(dto.messageId)
             return
         } catch (e: Exception) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.e("MessageRepo", "Decrypt failed from ${dto.senderId}: ${e.message}", e)
-            countDecryptFailure(dto.messageId, dto.senderId, localUserId, dto.timestamp, wasContact, receivedIds)
+            countDecryptFailure(dto.messageId, dto.senderId, localUserId, dto.timestamp, before, receivedIds)
             return
         }
         // A message that went through: its earlier tries, if any, are forgotten.
@@ -1770,11 +1770,12 @@ class MessageRepositoryImpl @Inject constructor(
             // First contact from this sender, signature and decryption both OK.
             val newcomer = newSenderKeys.toNewContact(verified = false)
             contact = newcomer
-            // Blocked since the look at the start: they don't become a contact.
-            val blocked = arrivals.take {
-                blockedUserDao.isBlocked(dto.senderId).also { if (!it) contactDao.upsert(newcomer) }
+            // Rejected, removed or blocked since the look at the start (their keys may have been
+            // looked up on the relay meanwhile): they don't become a contact.
+            val gone = arrivals.take {
+                sentAway(dto.senderId, before).also { if (!it) contactDao.upsert(newcomer) }
             }
-            if (blocked) {
+            if (gone) {
                 receivedIds.add(dto.messageId)
                 return
             }
@@ -2099,12 +2100,18 @@ class MessageRepositoryImpl @Inject constructor(
         return if (pqcValid) SigCheck.VALID else SigCheck.INVALID
     }
 
+    /** What there was of a sender when their message was first looked at. A request can have a chat and no contact. */
+    private class KnownBefore(val contact: Boolean, val chat: Boolean)
+
     /**
-     * Asked in a turn (ArrivalTurn), about a sender who was a contact and not blocked before it:
-     * whether the user blocked, rejected or removed them meanwhile.
+     * Asked in a turn (ArrivalTurn), about a sender who wasn't blocked [before] it: whether the user
+     * blocked, rejected or removed them meanwhile. Not when only their chat was deleted: the
+     * contact is still there, and what they write starts a new one.
      */
-    private suspend fun sentAway(senderId: String): Boolean =
-        blockedUserDao.isBlocked(senderId) || contactDao.getByUserId(senderId) == null
+    private suspend fun sentAway(senderId: String, before: KnownBefore = KnownBefore(contact = true, chat = false)): Boolean =
+        blockedUserDao.isBlocked(senderId) ||
+            contactDao.getByUserId(senderId) == null &&
+            (before.contact || before.chat && conversationDao.getByContactId(senderId) == null)
 
     private suspend fun getOrCreateConversationId(contactId: String): String = obtainConversation(contactId).first
 
@@ -2148,13 +2155,13 @@ class MessageRepositoryImpl @Inject constructor(
         senderId: String,
         localUserId: String,
         timestamp: Long,
-        wasContact: Boolean,
+        before: KnownBefore,
         receivedIds: MutableList<String>,
     ) {
         val failures = receiveRetries.bump(decryptKey(messageId))
         if (failures >= MAX_DECRYPT_RETRIES) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Giving up on message $messageId after $failures attempts")
-            storeUndecryptable(messageId, senderId, localUserId, timestamp, wasContact)
+            storeUndecryptable(messageId, senderId, localUserId, timestamp, before)
             receivedIds.add(messageId)
             receiveRetries.clear(decryptKey(messageId))
 
@@ -2179,8 +2186,8 @@ class MessageRepositoryImpl @Inject constructor(
         senderId: String,
         localUserId: String,
         timestamp: Long,
-        wasContact: Boolean,
-    ) = storeNote(messageId, senderId, localUserId, timestamp, wasContact, MessageState.DECRYPT_FAILED)
+        before: KnownBefore,
+    ) = storeNote(messageId, senderId, localUserId, timestamp, before, MessageState.DECRYPT_FAILED)
 
     /** Store a tombstone for a message that was rejected outright (not retriable). */
     private suspend fun storeRejected(
@@ -2188,23 +2195,23 @@ class MessageRepositoryImpl @Inject constructor(
         senderId: String,
         localUserId: String,
         timestamp: Long,
-        wasContact: Boolean,
-    ) = storeNote(messageId, senderId, localUserId, timestamp, wasContact, MessageState.REJECTED)
+        before: KnownBefore,
+    ) = storeNote(messageId, senderId, localUserId, timestamp, before, MessageState.REJECTED)
 
     /**
      * A line in the sender's chat for something that can't be shown. In one turn with the chat
-     * being deleted (ArrivalTurn), and not for someone blocked, or a contact ([wasContact])
-     * rejected or removed, meanwhile: it would bring them back.
+     * being deleted (ArrivalTurn), and not for someone blocked, rejected
+     * or removed meanwhile: it would bring them back.
      */
     private suspend fun storeNote(
         id: String,
         senderId: String,
         localUserId: String,
         timestamp: Long,
-        wasContact: Boolean,
+        before: KnownBefore,
         state: MessageState,
     ) = arrivals.take take@{
-        if (if (wasContact) sentAway(senderId) else blockedUserDao.isBlocked(senderId)) return@take
+        if (sentAway(senderId, before)) return@take
         // A member known only through a group: no 1:1 chat is opened for it.
         if (contactDao.getByUserId(senderId)?.groupOnly == true) return@take
         messageDao.insert(MessageEntity(
@@ -2333,7 +2340,7 @@ class MessageRepositoryImpl @Inject constructor(
         }
 
         if (isAccountDeleted) {
-            storeNote("keychange-${dto.messageId}", dto.senderId, localUserId, now, wasContact = true, MessageState.ACCOUNT_DELETED)
+            storeNote("keychange-${dto.messageId}", dto.senderId, localUserId, now, KnownBefore(contact = true, chat = false), MessageState.ACCOUNT_DELETED)
         }
 
         if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.i("MessageRepo",

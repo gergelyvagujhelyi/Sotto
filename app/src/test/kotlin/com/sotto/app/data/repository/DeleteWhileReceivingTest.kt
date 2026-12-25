@@ -51,6 +51,10 @@ class DeleteWhileReceivingTest {
     private val pqcProvider = mockk<PqcProvider>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
     private val messageDao = mockk<MessageDao>(relaxed = true)
+    private val keyVerifier = mockk<ContactKeyVerifier>(relaxed = true)
+    private val newcomersKeys = com.sotto.app.crypto.KeyCheck.Unknown(
+        com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(1184) { 4 }, ByteArray(1952) { 3 }),
+    )
     private val arrivals = ArrivalTurn()
     private lateinit var repo: MessageRepositoryImpl
     private lateinit var chats: ConversationRepositoryImpl
@@ -89,6 +93,7 @@ class DeleteWhileReceivingTest {
         coEvery { cryptoEngine.verify(any(), any(), any()) } returns true
         every { pqcProvider.verify(any(), any(), any()) } returns true
         coEvery { cryptoEngine.sessionInfo(any()) } returns null
+        coEvery { keyVerifier.check("peer") } returns newcomersKeys
         coEvery { contactDao.getByUserId("peer") } answers { contact }
         coEvery { contactDao.upsert(any()) } answers { contact = firstArg() }
         coEvery { contactDao.delete("peer") } answers { contact = null }
@@ -114,11 +119,7 @@ class DeleteWhileReceivingTest {
             pqcProvider = pqcProvider,
             sessionResetSender = mockk<SessionResetSender>(relaxed = true),
             notificationManager = notifications,
-            keyVerifier = mockk<ContactKeyVerifier>(relaxed = true) {
-                coEvery { check("peer") } returns com.sotto.app.crypto.KeyCheck.Unknown(
-                    com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(1184) { 4 }, ByteArray(1952) { 3 }),
-                )
-            },
+            keyVerifier = keyVerifier,
             settingsRepository = javax.inject.Provider { throw IllegalStateException("no settings in this test") },
             blockedUserDao = blockedUserDao,
             contactNames = mockk<ContactNameStore>(relaxed = true),
@@ -278,6 +279,59 @@ class DeleteWhileReceivingTest {
         removedWhileReceiving("", incoming("m1", signature = "")) { chats.rejectMessageRequest("conv") }
 
         nothingLeft()
+    }
+
+    @Test
+    fun `a request rejected while its sender's keys are looked up doesn't come back`() = runTest {
+        chat = chat(approved = false)
+        // Signed with keys we don't have: the relay is asked for them, and meanwhile it's rejected.
+        coEvery { cryptoEngine.verify(any(), any(), any()) } returnsMany listOf(false, true)
+        coEvery { keyVerifier.check("peer") } coAnswers {
+            chats.rejectMessageRequest("conv")
+            newcomersKeys
+        }
+        receive("Hej")
+
+        nothingLeft()
+        assertEquals(null, contact)
+    }
+
+    @Test
+    fun `a request without a contact that is rejected isn't brought back by another message that can't be shown`() = runTest {
+        contact = null
+        chat = chat(approved = false)
+        removedWhileReceiving("", incoming("m1", signature = "")) { chats.rejectMessageRequest("conv") }
+
+        nothingLeft()
+    }
+
+    @Test
+    fun `a stranger's message that can't be shown still makes a request with a note`() = runTest {
+        contact = null
+        receive("", incoming("m1", signature = ""))
+
+        assertEquals(false, chat?.isApproved)
+        assertEquals("REJECTED", rows["m1"]?.state)
+    }
+
+    @Test
+    fun `a screen left while its delete waits isn't told that it's done`() = runTest {
+        chat = chat(approved = true)
+        val other = CompletableDeferred<Unit>()
+        launch { arrivals.take { other.await() } }
+        runCurrent()
+        var wentBack = false
+        val screen = launch {
+            chats.deleteConversation("conv")
+            wentBack = true
+        }
+        runCurrent()
+        screen.cancel()
+        other.complete(Unit)
+        screen.join()
+
+        assertEquals(null, chat)
+        assertEquals(false, wentBack)
     }
 
     private fun reactionToOwnMessage(): String {
