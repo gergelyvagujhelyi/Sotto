@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **The line about new keys also survives a sudden stop** (#226) — If Android stopped Sotto right after it had saved a contact's new keys, their chat never got its "changed their keys" line. Sotto now adds it at the next start.
+
 ## 0.9.0 — 2026-12-25
 
 - **Keys that renew themselves against quantum computers too** — A chat's keys change with every message, so someone who once copied them from a phone is soon shut out again. Until now that didn't hold against someone who also has a quantum computer one day: with recordings of the chat, they could open everything that came after the copy. Chats now also use Signal's post-quantum ratchet, which shuts them out too once both people have written some more: in simulations usually after 17 to 52 messages in all, depending on who writes how much. It needs this version on both phones, and a relay that is up to date: if you run your own, update it first, or new chats between phones with this version can fail to start. Existing chats move over by themselves once both phones have it and have heard from each other; until then they go on as before, and while the move is on offer each message is about 3 kilobytes larger. How Sotto uses the ratchet hasn't been reviewed by an independent cryptographer yet. A message grows by about half a kilobyte and the app by about 0.9 MB. A message that comes more than a week late now shows as one that couldn't be opened; before, it was dropped without a word.

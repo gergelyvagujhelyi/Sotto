@@ -112,6 +112,8 @@ class SottoApp : Application(), Configuration.Provider {
         relayConnectionPolicy.start(this)
 
         appScope.launch {
+            // A contact's new keys that the app was stopped before noting in their chat.
+            try { keyVerifier.get().finishKeyChanges() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
             // Contacts saved without their ML-DSA key get it while their key bundle still matches
             // (ML-DSA signatures are required; see ContactKeyVerifier.backfillMissingMlDsaKeys).
             if (keyManager.hasIdentity()) {

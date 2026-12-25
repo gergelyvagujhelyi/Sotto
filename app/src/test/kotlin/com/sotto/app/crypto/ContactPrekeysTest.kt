@@ -6,6 +6,7 @@ import com.sotto.app.data.remote.ApiService
 import com.sotto.app.data.remote.dto.KeyBundleDto
 import com.sotto.app.data.remote.dto.PrekeysDto
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -29,6 +30,8 @@ class ContactPrekeysTest {
     private val dao = mockk<ContactDao>(relaxed = true)
     private val crypto = mockk<com.sotto.app.domain.repository.CryptoEngine>(relaxed = true)
     private val messages = mockk<com.sotto.app.domain.repository.MessageRepository>(relaxed = true)
+    private val keyManager = mockk<KeyManager>(relaxed = true)
+    private var underWay = listOf<KeyChange>()
     private var contact: ContactEntity? = null
     private var bundle: KeyBundleDto? = null
     private lateinit var verifier: ContactKeyVerifier
@@ -81,7 +84,10 @@ class ContactPrekeysTest {
             contact = contact?.takeIf { it.keyFingerprint == secondArg<String>() }
                 ?.let { it.copy(publishesPrekeys = true, prekeysCreated = maxOf(it.prekeysCreated, thirdArg())) } ?: contact
         }
-        verifier = ContactKeyVerifier(api, dao, classical, pqc, crypto, { messages })
+        every { keyManager.getKeyChangesUnderWay() } answers { underWay }
+        every { keyManager.beginKeyChange(any()) } answers { underWay = underWay + firstArg<KeyChange>() }
+        every { keyManager.endKeyChange(any()) } answers { underWay = underWay.filter { it.userId != firstArg<String>() } }
+        verifier = ContactKeyVerifier(api, dao, classical, pqc, crypto, { messages }, keyManager)
         contact = bob.verified.toNewContact(verified = true)
     }
 
@@ -113,7 +119,76 @@ class ContactPrekeysTest {
         coEvery { crypto.moveToEndorsedKeys(any(), any(), any()) } answers { contact = null }
         assertEquals(KeyCheck.Unavailable, verifier.check("bob"))
         assertNull(contact)
-        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob") }
+        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob", any()) }
+    }
+
+    @Test
+    fun `new keys whose note the app was stopped before get it at the next start, once`() = runTest {
+        class Stopped : Error()
+        suspend fun stopped() = try {
+            verifier.check("bob")
+            fail("The app should have stopped")
+        } catch (_: Stopped) {
+        }
+        val new = Keys()
+        bundle = new.bundle(null, from = bob)
+
+        // Before the new keys were stored: nothing to note, and the next check takes them up.
+        coEvery { dao.takeUpKeys(any(), any(), any(), any(), any(), any(), any()) } throws Stopped()
+        stopped()
+        verifier.finishKeyChanges()
+        io.mockk.coVerify(exactly = 0) { messages.keysChanged(any(), any()) }
+        assertTrue(underWay.isEmpty())
+
+        // Right after: no check sees the change any more.
+        coEvery { dao.takeUpKeys(any(), any(), any(), any(), any(), any(), any()) } answers { takeUp(args); throw Stopped() }
+        stopped()
+        val at = underWay.single().at
+        assertFalse(known().rotated)
+        io.mockk.coVerify(exactly = 0) { messages.keysChanged(any(), any()) }
+        verifier.finishKeyChanges()
+        verifier.finishKeyChanges()
+        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob", at) }
+
+        // While it was being noted: again with the same time, which makes it the same line.
+        coEvery { dao.takeUpKeys(any(), any(), any(), any(), any(), any(), any()) } answers { takeUp(args) }
+        val second = Keys()
+        bundle = second.bundle(null, from = new)
+        val times = mutableListOf<Long>()
+        coEvery { messages.keysChanged(any(), capture(times)) } throws Stopped()
+        stopped()
+        coEvery { messages.keysChanged(any(), capture(times)) } returns Unit
+        verifier.finishKeyChanges()
+        assertEquals(2, times.size)
+        assertEquals(1, times.toSet().size)
+        assertTrue(underWay.isEmpty())
+
+        // Newer keys before the older ones were noted: each has its line.
+        val stored = contact!!.keyFingerprint!!
+        underWay = listOf(KeyChange("bob", stored, 1))
+        val newest = Keys()
+        bundle = newest.bundle(null, from = second)
+        assertTrue(known().rotated)
+        assertEquals(4, times.size)
+        assertEquals(1L, times[2])
+        assertTrue(underWay.isEmpty())
+
+        // They couldn't be stored: nothing is left to note.
+        bundle = Keys().bundle(null, from = newest)
+        coEvery { dao.takeUpKeys(any(), any(), any(), any(), any(), any(), any()) } throws IOException("full")
+        try {
+            known()
+            fail("The failure should come through")
+        } catch (_: IOException) {
+        }
+        assertTrue(underWay.isEmpty())
+
+        // Removed meanwhile: forgotten.
+        underWay = listOf(KeyChange("bob", contact!!.keyFingerprint!!, 1))
+        contact = null
+        verifier.finishKeyChanges()
+        assertEquals(4, times.size)
+        assertTrue(underWay.isEmpty())
     }
 
     private suspend fun known() = verifier.check("bob") as KeyCheck.Known
@@ -181,7 +256,7 @@ class ContactPrekeysTest {
         assertEquals(1, results.count { it.rotated })
         assertTrue(results.all { it.contact.keyFingerprint == new.verified.fingerprintHex })
         assertFalse(known().rotated)
-        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob") }
+        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob", any()) }
     }
 
     @Test
@@ -231,7 +306,7 @@ class ContactPrekeysTest {
         asking.cancel()
         asking.join()
         io.mockk.coVerify(exactly = 1) { crypto.moveToEndorsedKeys("bob", any(), any()) }
-        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob") }
+        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob", any()) }
 
         bundle = Keys().bundle(null, from = new)
         coEvery { crypto.moveToEndorsedKeys("bob", any(), any()) } throws IOException("full")
@@ -241,10 +316,10 @@ class ContactPrekeysTest {
         } catch (_: IOException) {
         }
         assertEquals(new.verified.fingerprintHex, contact!!.keyFingerprint)
-        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob") }
+        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob", any()) }
         coEvery { crypto.moveToEndorsedKeys("bob", any(), any()) } returns Unit
         assertTrue(known().rotated)
-        io.mockk.coVerify(exactly = 2) { messages.keysChanged("bob") }
+        io.mockk.coVerify(exactly = 2) { messages.keysChanged("bob", any()) }
     }
 
     @Test
@@ -296,7 +371,7 @@ class ContactPrekeysTest {
         assertEquals(com.sotto.app.domain.model.GroupKeyState.MISMATCH, groupKeys.ensure("bob", new.verified.fingerprintHex, "Bob"))
         bundle = new.bundle(null, from = bob)
         assertEquals(com.sotto.app.domain.model.GroupKeyState.OK, groupKeys.ensure("bob", new.verified.fingerprintHex, "Bob"))
-        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob") }
+        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob", any()) }
 
         // The same for someone known only through groups: their other groups learn of it as well.
         val third = Keys()
@@ -304,7 +379,7 @@ class ContactPrekeysTest {
         bundle = third.bundle(null, from = new)
         assertEquals(com.sotto.app.domain.model.GroupKeyState.OK, groupKeys.ensure("bob", third.verified.fingerprintHex, "Bob"))
         assertTrue(contact!!.groupOnly && contact!!.wasEndorsedBy(new.verified.fingerprintHex))
-        io.mockk.coVerify(exactly = 2) { messages.keysChanged("bob") }
+        io.mockk.coVerify(exactly = 2) { messages.keysChanged("bob", any()) }
     }
 
     @Test

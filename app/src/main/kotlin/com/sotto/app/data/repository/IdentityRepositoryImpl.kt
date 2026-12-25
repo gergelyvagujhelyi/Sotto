@@ -349,6 +349,8 @@ class IdentityRepositoryImpl @Inject constructor(
             // Sessions were bound to the old keys; start over with the confirmed ones.
             cryptoEngine.deleteSession(keys.userId)
             keyManager.clearPeerSessionFlags(keys.userId)
+            // One the app was stopped in: the line below stands for it too.
+            keyManager.endKeyChange(keys.userId)
             saveAdded(startSession(keys, contactEntity.copy(prekeysCreated = 0)))
             recordKeyChangeConfirmed(keys.userId)
         } else {

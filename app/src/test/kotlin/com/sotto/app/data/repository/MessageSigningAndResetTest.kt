@@ -747,12 +747,12 @@ class MessageSigningAndResetTest {
         val owed = stubOwed()
         coEvery { contactDao.getByUserId("peer") } returns pqcContact
         coEvery { conversationDao.getByContactId("peer") } returns conversation(true)
-        repo.keysChanged("peer")
+        repo.keysChanged("peer", System.currentTimeMillis())
         keyLines(1)
         assertEquals(0L, owed())
 
         coEvery { conversationDao.getByContactId("peer") } returns null
-        repo.keysChanged("peer")
+        repo.keysChanged("peer", System.currentTimeMillis())
         coVerify(exactly = 0) { conversationDao.getOrInsert(any()) }
         keyLines(1)
         coVerify(exactly = 2) { groupRepo.keysRotated("peer") }
@@ -776,7 +776,7 @@ class MessageSigningAndResetTest {
         coEvery { contactDao.getByUserId("peer") } returns pqcContact
         coEvery { conversationDao.getByContactId("peer") } returns conversation(true)
         coEvery { messageDao.insert(any()) } throws java.io.IOException("full")
-        repo.keysChanged("peer")
+        repo.keysChanged("peer", System.currentTimeMillis())
         assertTrue(owed() > 0)
         // Their next message finds the chat, and the line goes in with it.
         coEvery { messageDao.insert(any()) } returns Unit
@@ -787,8 +787,25 @@ class MessageSigningAndResetTest {
         assertEquals(0L, owed())
 
         coEvery { contactDao.getByUserId("peer") } returns pqcContact.copy(groupOnly = true)
-        repo.keysChanged("peer")
+        repo.keysChanged("peer", System.currentTimeMillis())
         assertEquals(0L, owed())
+    }
+
+    @Test
+    fun `the same change said twice is one line, and a removed contact's is forgotten`() = runTest {
+        val owed = stubOwed()
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
+        coEvery { conversationDao.getByContactId("peer") } returns conversation(true)
+        val ids = mutableListOf<MessageEntity>()
+        coEvery { messageDao.insert(capture(ids)) } returns Unit
+        repo.keysChanged("peer", 5)
+        repo.keysChanged("peer", 5) // REPLACE: the same id is the same line
+        assertEquals(listOf("keychange-peer-5", "keychange-peer-5"), ids.map { it.id })
+
+        keyManager.setOwedKeyChange("peer", 7)
+        repo.forgetOwedKeyChange("peer")
+        assertEquals(0L, owed())
+        verify(exactly = 1) { keyManager.endKeyChange("peer") }
     }
 
     @Test
@@ -805,7 +822,7 @@ class MessageSigningAndResetTest {
         val before = System.currentTimeMillis()
         val older = launch { repo.showOwedKeyChange("peer") }
         testScheduler.runCurrent()
-        repo.keysChanged("peer")
+        repo.keysChanged("peer", System.currentTimeMillis())
         older.join()
         assertEquals(2, lines.map { it.id }.toSet().size)
         assertEquals(0L, owed())
@@ -820,7 +837,7 @@ class MessageSigningAndResetTest {
         }
         val again = launch { repo.showOwedKeyChange("peer") }
         testScheduler.runCurrent()
-        repo.keysChanged("peer")
+        repo.keysChanged("peer", System.currentTimeMillis())
         again.join()
         assertTrue(owed() > 1)
     }

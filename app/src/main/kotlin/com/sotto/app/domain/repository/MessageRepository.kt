@@ -7,9 +7,9 @@ interface MessageRepository {
     /**
      * [peerId]'s keys changed, endorsed by the old ones, and [com.sotto.app.crypto.ContactKeyVerifier]
      * has just taken them up: noted in their chat, now or once there is one, and in groups we run. A
-     * failure to note it is only logged.
+     * failure to note it is only logged. Said twice with the same time [at], it's still one line.
      */
-    suspend fun keysChanged(peerId: String)
+    suspend fun keysChanged(peerId: String, at: Long)
 
     /** Whoever makes or looks up a chat with [peerId] calls this: it gets the line about new keys that it doesn't have yet. */
     suspend fun showOwedKeyChange(peerId: String)
