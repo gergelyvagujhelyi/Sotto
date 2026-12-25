@@ -695,6 +695,45 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `a group that lists other keys for a member doesn't hold up what waits for them in another`() = runTest {
+        val first = fika()
+        val second = fika()
+        astrid.outdated += "cecilia"
+        repeat(3) { astrid.repo.sendText(first, "Fika $it?") }
+        astrid.repo.sendText(second, "Lunch?")
+        astrid.outdated.clear()
+        relay.clock += 61_000
+        val member = astrid.groupDao.getMember(first, "cecilia")!!
+        astrid.groupDao.upsertMembers(listOf(member.copy(fingerprint = "0".repeat(64), keyState = GroupKeyState.MISMATCH.wire)))
+        astrid.repo.flushOutdated()
+        val errors = astrid.groupDao.outbox.values.filter { it.groupId == first && it.recipientId == "cecilia" && it.state == "failed" }.map { it.lastError }
+        assertEquals("tried once there", 1, errors.count { it == GroupRepositoryImpl.ERROR_KEYS })
+        fetchAll()
+        assertEquals(1, cecilia.texts(second).size)
+    }
+
+    @Test
+    fun `what another run sent meanwhile isn't sent again`() = runTest {
+        val id = fika()
+        astrid.outdated += "cecilia"
+        repeat(3) { astrid.repo.sendText(id, "Fika $it?") }
+        astrid.outdated.clear()
+        relay.clock += 61_000
+        val before = astrid.seals["cecilia"] ?: 0
+        relay.holdFor += "cecilia"
+        val slow = launch { astrid.repo.flushOutdated() }
+        testScheduler.runCurrent()
+        astrid.repo.flushOutdated() // the other two, while the slow run still has the first
+        relay.gate.complete(Unit)
+        slow.join()
+        assertEquals("each sealed once", before + 3, astrid.seals["cecilia"])
+        val copies = astrid.groupDao.outbox.values.filter { it.recipientId == "cecilia" && it.messageId != null }
+        assertEquals(listOf("sent", "sent", "sent"), copies.map { it.state })
+        fetchAll()
+        assertEquals(3, cecilia.texts(id).size)
+    }
+
+    @Test
     fun `what waited for a member's update goes to the outbox if it then fails for another reason`() = runTest {
         val id = fika()
         astrid.outdated += "cecilia"
