@@ -22,7 +22,7 @@ class ConversationRepositoryImpl @Inject constructor(
     private val blockedUserDao: com.sotto.app.data.local.dao.BlockedUserDao,
     /** Clears an opened chat's count in one step with its messages being counted (#119). */
     private val messages: dagger.Lazy<com.sotto.app.domain.repository.MessageRepository>,
-    /** Accepting a request and a received message take turns (#112). */
+    /** Accepting a request, deleting, rejecting or blocking, and a received message take turns (#112, #154). */
     private val arrivals: ArrivalTurn,
 ) : ConversationRepository {
 
@@ -136,7 +136,20 @@ class ConversationRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun deleteConversation(conversationId: String) {
+    /**
+     * One turn against messages being received (ArrivalTurn): one is stored before all of [block],
+     * and goes with the chat, or comes after it. Done whole, also when the screen that asked goes;
+     * that caller is stopped after it, so it doesn't go back from a screen that is gone.
+     */
+    private suspend fun removing(block: suspend () -> Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { arrivals.take(block) }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+    }
+
+    override suspend fun deleteConversation(conversationId: String) = removing { deleteChat(conversationId) }
+
+    /** In a turn ([removing]). */
+    private suspend fun deleteChat(conversationId: String) {
         val contactId = conversationDao.getByIdOnce(conversationId)?.contactId
         messageDao.deleteAllForConversation(conversationId)
         conversationDao.delete(conversationId)
@@ -145,9 +158,12 @@ class ConversationRepositoryImpl @Inject constructor(
         notificationManager.get().cancelNotification(conversationId, contactId)
     }
 
-    override suspend fun rejectMessageRequest(conversationId: String) {
+    override suspend fun rejectMessageRequest(conversationId: String) = removing { rejectRequest(conversationId) }
+
+    /** In a turn ([removing]). */
+    private suspend fun rejectRequest(conversationId: String) {
         val conversation = conversationDao.getByIdOnce(conversationId)
-        deleteConversation(conversationId)
+        deleteChat(conversationId)
         val contactId = conversation?.contactId ?: return
         val contact = contactDao.getByUserId(contactId) ?: return
         if (!contact.verified) {
@@ -164,14 +180,14 @@ class ConversationRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun removeContact(userId: String) {
-        conversationDao.getByContactId(userId)?.let { deleteConversation(it.id) }
+    override suspend fun removeContact(userId: String) = removing {
+        conversationDao.getByContactId(userId)?.let { deleteChat(it.id) }
         // As in rejectMessageRequest: the contact goes, the ratchet session stays.
         contactDao.delete(userId)
         messages.get().forgetOwedKeyChange(userId)
     }
 
-    override suspend fun blockUser(userId: String, displayName: String) {
+    override suspend fun blockUser(userId: String, displayName: String) = removing block@{
         blockedUserDao.block(
             com.sotto.app.data.local.entity.BlockedUserEntity(
                 userId = userId,
@@ -179,8 +195,8 @@ class ConversationRepositoryImpl @Inject constructor(
                 blockedAt = System.currentTimeMillis(),
             )
         )
-        val conversation = conversationDao.getByContactId(userId) ?: return
-        if (!conversation.isApproved) rejectMessageRequest(conversation.id)
+        val conversation = conversationDao.getByContactId(userId) ?: return@block
+        if (!conversation.isApproved) rejectRequest(conversation.id)
     }
 
     override suspend fun unblockUser(userId: String) {

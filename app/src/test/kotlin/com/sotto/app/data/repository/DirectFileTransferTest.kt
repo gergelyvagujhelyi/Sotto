@@ -44,6 +44,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -367,6 +368,99 @@ class DirectFileTransferTest {
         coVerify(exactly = 0) { fileDrop.receiveDirect(any(), any(), any(), any(), any()) }
     }
 
+    /** An OFFER or ANSWER has this phone's addresses in it (#154). */
+    @Test
+    fun `someone blocked while the receiver gets ready gets no offer, nor any other word`() = runTest {
+        rows["r1"] = incoming
+        coEvery { link.offer() } coAnswers {
+            coEvery { blockedUserDao.isBlocked("peer") } returns true
+            "offer-sdp"
+        }
+
+        repo.receiveDirect("r1")
+
+        assertEquals(emptyList<String>(), sent)
+        assertEquals("gone", rows["r1"]?.mediaState)
+        verify { link.close() }
+    }
+
+    @Test
+    fun `someone blocked before the receiver starts isn't connected to`() = runTest {
+        rows["r1"] = incoming
+        coEvery { blockedUserDao.isBlocked("peer") } returns true
+
+        repo.receiveDirect("r1")
+
+        assertEquals(emptyList<String>(), sent)
+        assertEquals("gone", rows["r1"]?.mediaState)
+        verify(exactly = 0) { fileDrop.newAutomaticLink(any()) }
+    }
+
+    @Test
+    fun `someone blocked while our file is offered to them gets no answer`() = runTest {
+        coEvery { link.answer(any()) } coAnswers {
+            coEvery { blockedUserDao.isBlocked("peer") } returns true
+            "answer-sdp"
+        }
+
+        val job = sendUntilOffered()
+        advanceUntilIdle()
+
+        assertTrue(job.isCompleted && !job.isCancelled)
+        coVerify { link.answer("offer-sdp") }
+        assertFalse(sent.any { "answer-sdp" in it })
+        verify { link.close() }
+    }
+
+    @Test
+    fun `someone blocked before their offer is taken isn't connected to`() = runTest {
+        coEvery { apiService.getIceServers() } coAnswers {
+            coEvery { blockedUserDao.isBlocked("peer") } returns true
+            IceServersResponse(listOf(IceServerDto("stun:stun.example:3478")))
+        }
+
+        val job = sendUntilOffered()
+        advanceUntilIdle()
+
+        assertTrue(job.isCompleted && !job.isCancelled)
+        verify(exactly = 0) { fileDrop.newDirectLink(any()) }
+    }
+
+    @Test
+    fun `someone blocked while their answer is awaited isn't connected to`() = runTest {
+        rows["r1"] = incoming
+        coEvery { link.offer() } coAnswers {
+            backgroundScope.launch {
+                receive("a1", DirectPayload.encode("r1", DirectPayload.Kind.ANSWER, "answer-sdp"))
+                coEvery { blockedUserDao.isBlocked("peer") } returns true
+            }
+            "offer-sdp"
+        }
+
+        repo.receiveDirect("r1")
+
+        coVerify(exactly = 0) { link.acceptAnswer(any()) }
+        assertEquals("gone", rows["r1"]?.mediaState)
+        assertFalse(sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.NO)))
+    }
+
+    @Test
+    fun `someone blocked while their answer is awaited hears no NO when it doesn't come`() = runTest {
+        rows["r1"] = incoming
+        coEvery { link.offer() } coAnswers {
+            backgroundScope.launch {
+                kotlinx.coroutines.delay(1_000)
+                coEvery { blockedUserDao.isBlocked("peer") } returns true
+            }
+            "offer-sdp"
+        }
+
+        repo.receiveDirect("r1")
+
+        assertEquals("gone", rows["r1"]?.mediaState)
+        assertFalse(sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.NO)))
+    }
+
     /** The contact's phone answers the OFFER, so r1 starts coming. */
     private fun TestScope.theContactAnswers() {
         coEvery { link.offer() } coAnswers {
@@ -385,6 +479,21 @@ class DirectFileTransferTest {
         assertEquals("ready", rows["r1"]?.mediaState)
         assertTrue(sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.DONE)))
         verify(exactly = 0) { fileDrop.newDirectLink(any()) } // that one may use mobile data
+    }
+
+    @Test
+    fun `a file that came in full stays, also when its sender was blocked meanwhile and the DONE fails`() = runTest {
+        rows["r1"] = incoming
+        theContactAnswers()
+        coEvery { fileDrop.receiveDirect(any(), any(), any(), any(), any()) } coAnswers {
+            coEvery { blockedUserDao.isBlocked("peer") } returns true
+            coEvery { apiService.sendMessage(any()) } throws java.io.IOException("offline")
+        }
+
+        repo.receiveDirect("r1")
+
+        assertTrue(sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.DONE)))
+        assertEquals("ready", rows["r1"]?.mediaState)
     }
 
     @Test
