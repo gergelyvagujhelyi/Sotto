@@ -171,6 +171,20 @@ class PostQuantumRatchetTest {
         }
     }
 
+    /** Whoever has the ratchet publishes prekeys, so the relay can't push a new session onto the long-term keys. */
+    @Test
+    fun `a contact known to have the ratchet gets no new session without prekeys`() = runTest {
+        val a = Peer("a").apply { newPrekeys() }
+        val b = Peer("b").apply { newPrekeys() }
+        chat(a, b)
+        a.engine.resetSession("b")
+        val real = b.prekeys
+        b.prekeys = null
+        assertRefused<IllegalStateException> { a.engine.encrypt(b.keys(), "x".toByteArray()) }
+        b.prekeys = real
+        assertEquals("y", b.receive(a, a.send(b, "y")))
+    }
+
     // ── New chats ────────────────────────────────────────────────────────
 
     @Test
@@ -213,8 +227,8 @@ class PostQuantumRatchetTest {
 
     @Test
     fun `once a contact has shown it has the ratchet, new sessions have its keys from the first message`() = runTest {
-        val alice = Peer("alice")
-        val bob = Peer("bob")
+        val alice = Peer("alice").apply { newPrekeys() }
+        val bob = Peer("bob").apply { newPrekeys() }
         chat(alice, bob)
         for ((from, to) in listOf(alice to bob, bob to alice)) {
             from.engine.resetSession(to.userId)
@@ -247,11 +261,12 @@ class PostQuantumRatchetTest {
     fun `a session without the ratchet, from a contact known to have it, is read but never answered in`() = runTest {
         for (haveSession in listOf(true, false)) {
             val alice = Peer("alice", old = true)
-            val bob = Peer("bob")
+            val bob = Peer("bob").apply { newPrekeys() }
             // Before Alice updated; it comes last.
             val late = alice.send(bob, "late")
             val late2 = alice.send(bob, "late 2")
             alice.update()
+            alice.newPrekeys()
             alice.engine.resetSession("bob")
             chat(alice, bob)
             if (!haveSession) bob.engine.deleteSession("alice")
@@ -269,8 +284,8 @@ class PostQuantumRatchetTest {
 
     @Test
     fun `it stays known when either side gets new keys, unless the old ones didn't endorse them`() = runTest {
-        val alice = Peer("alice")
-        val bob = Peer("bob")
+        val alice = Peer("alice").apply { newPrekeys() }
+        val bob = Peer("bob").apply { newPrekeys() }
         chat(alice, bob)
         val before = bob.keys().publicIdentityKey
         bob.changeKeys()
@@ -300,8 +315,8 @@ class PostQuantumRatchetTest {
 
     @Test
     fun `it stays known through a key change that fails or is cut off halfway`() = runTest {
-        val alice = Peer("alice")
-        val bob = Peer("bob")
+        val alice = Peer("alice").apply { newPrekeys() }
+        val bob = Peer("bob").apply { newPrekeys() }
         chat(alice, bob)
         val old = bob.keys()
         val inFlight = bob.send(alice, "with the old keys")
@@ -895,8 +910,8 @@ class PostQuantumRatchetTest {
 
     @Test
     fun `after a week what was kept for missing messages goes, also in silent chats and old sessions`() = runTest {
-        val alice = Peer("alice")
-        val bob = Peer("bob")
+        val alice = Peer("alice").apply { newPrekeys() }
+        val bob = Peer("bob").apply { newPrekeys() }
         chat(alice, bob)
         val inOldSession = alice.send(bob, "1")
         bob.receive(alice, alice.send(bob, "2"))

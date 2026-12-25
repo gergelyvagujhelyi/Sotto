@@ -3,6 +3,8 @@ package com.sotto.app.crypto.ratchet
 import com.sotto.app.crypto.AndroidClassicalKeyAgreement
 import com.sotto.app.crypto.BouncyCastlePqcProvider
 import com.sotto.app.crypto.KeyManager
+import com.sotto.app.crypto.PublicPrekeys
+import com.sotto.app.crypto.PrekeySecrets
 import com.sotto.app.domain.repository.DuplicateMessageException
 import com.sotto.app.domain.repository.EncryptedEnvelope
 import com.sotto.app.domain.repository.KeyPair
@@ -71,7 +73,19 @@ class RatchetSessionManagerTest {
         }
 
         /** Keys other peers use to talk to this one (as if verified). */
-        fun keys() = PeerKeys(userId, identity.publicIdentityKey, kemPublic)
+        fun keys() = PeerKeys(userId, identity.publicIdentityKey, kemPublic, prekeys)
+
+        /** From here on this peer's keys come with prekeys, as those of every app with the ratchet do. */
+        fun publish() {
+            val x = classical.generateKeyAgreementKeyPair()
+            val k = pqc.generateKemKeyPair()
+            prekeys = PublicPrekeys("0123456789abcdef", 1L, x.first, k.encapsulationKey)
+            every { keyManager.loadPrekeySecrets("0123456789abcdef") } answers {
+                PrekeySecrets(x.first.copyOf(), x.second.copyOf(), k.encapsulationKey.copyOf(), k.decapsulationKey.copyOf())
+            }
+        }
+
+        private var prekeys: PublicPrekeys? = null
 
         /** Simulate an app restart: new engine instance, same persisted storage. */
         fun restart() {
@@ -247,8 +261,8 @@ class RatchetSessionManagerTest {
 
     @Test
     fun `replay from a session that fell out of the history is a duplicate, not a desync`() = runTest {
-        val alice = Peer("alice")
-        val bob = Peer("bob")
+        val alice = Peer("alice").apply { publish() }
+        val bob = Peer("bob").apply { publish() }
         bob.receive(alice, alice.send(bob, "1"))
         val old = bob.send(alice, "old")
         assertEquals("old", alice.receive(bob, old))
@@ -271,8 +285,8 @@ class RatchetSessionManagerTest {
 
     @Test
     fun `reset starts a fresh session while in-flight messages still decrypt`() = runTest {
-        val alice = Peer("alice")
-        val bob = Peer("bob")
+        val alice = Peer("alice").apply { publish() }
+        val bob = Peer("bob").apply { publish() }
         bob.receive(alice, alice.send(bob, "1"))
         alice.receive(bob, bob.send(alice, "2"))
         val oldTag = header(alice.send(bob, "3")).init?.sessionTag // null: confirmed
@@ -355,8 +369,8 @@ class RatchetSessionManagerTest {
 
     @Test
     fun `failed persist on send drops sessions but keeps replay protection`() = runTest {
-        val alice = Peer("alice")
-        val bob = Peer("bob")
+        val alice = Peer("alice").apply { publish() }
+        val bob = Peer("bob").apply { publish() }
 
         val a1 = alice.send(bob, "first")
         assertEquals("first", bob.receive(alice, a1))

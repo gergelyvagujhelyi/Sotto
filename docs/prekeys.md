@@ -1,7 +1,6 @@
 # Rotating prekeys for first messages: design
 
-Status, 2026-12-23: the relay part is live (step 1 below), except for `fid` in a key change, which
-comes with the app part (steps 2 and 3, built, not released). First of three steps; the
+Status: in the app since 0.9.0 (steps 1 to 3 below). Requiring it (step 4) is left. First of three steps; the
 [post-quantum ratchet](post-quantum-ratchet.md) and [fresh call keys](fresh-call-keys.md) follow.
 
 ## Summary
@@ -122,7 +121,7 @@ still has; a reaction, or a message deleted there meanwhile, would show again.
 |---|---|
 | Swaps the prekeys | Refused: the signatures don't match |
 | Hands out an old set | A remembers the newest `created` it has seen per contact and refuses older ones. For a new contact the message may not open, which is only disruption |
-| Hides the prekeys of a contact A has seen them from | A refuses to start without them |
+| Hides the prekeys of a contact A has seen them from, or whose app has shown it has the [post-quantum ratchet](post-quantum-ratchet.md) | A refuses to start without them |
 | Hides the prekeys of a **new** contact | A starts the way it does today. A's init says "no prekeys were offered" (signed), and B, knowing it published some, notes it in Diagnostics (as a possibility: the chat may have begun before B had any) |
 | Refuses a set, keeps it and hands it out later | The owner may see the warning about someone else's keys although nobody has them. A false alarm. First messages sent to that set can't be opened, as if the relay had dropped them |
 

@@ -1,5 +1,5 @@
 # Signal's post-quantum ratchet behind a small JNI border (docs/post-quantum-ratchet.md).
-# Links Signal's AGPL-3.0 code. Not in the app yet. See README.md.
+# Links Signal's AGPL-3.0 code. See README.md.
 [package]
 name = "sotto-spqr"
 version = "0.1.0"

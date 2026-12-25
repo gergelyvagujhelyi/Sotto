@@ -76,12 +76,44 @@ class ContactPrekeysTest {
         coEvery { api.fetchKeyBundle(any(), any()) } answers { bundle }
         coEvery { dao.getByUserId(any()) } answers { contact }
         coEvery { dao.upsert(any()) } answers { contact = firstArg() }
+        coEvery { dao.takeUpKeys(any(), any(), any(), any(), any(), any(), any()) } answers { takeUp(args) }
         coEvery { dao.prekeysSeen(any(), any(), any()) } answers {
             contact = contact?.takeIf { it.keyFingerprint == secondArg<String>() }
                 ?.let { it.copy(publishesPrekeys = true, prekeysCreated = maxOf(it.prekeysCreated, thirdArg())) } ?: contact
         }
         verifier = ContactKeyVerifier(api, dao, classical, pqc, crypto, { messages })
         contact = bob.verified.toNewContact(verified = true)
+    }
+
+    /** As TAKE_UP_KEYS (TakeUpKeysSqlTest). */
+    private fun takeUp(a: List<Any?>): Int {
+        contact = contact?.takeIf { it.keyFingerprint == a[1] }?.copy(
+            publicIdentityKey = a[2] as ByteArray, publicSigningKey = a[3] as ByteArray, pqcSigningKey = a[4] as ByteArray,
+            keyFingerprint = a[5] as String, endorsedBy = a[6] as String, prekeysCreated = 0,
+        ) ?: return 0
+        return 1
+    }
+
+    @Test
+    fun `new keys leave alone what changed meanwhile`() = runTest {
+        val old = bob
+        val new = Keys()
+        bundle = new.bundle(new.prekeys(1000), from = old)
+        contact = contact!!.copy(groupOnly = true)
+        coEvery { crypto.moveToEndorsedKeys(any(), any(), any()) } answers { contact = contact!!.copy(nickname = "Bosse", groupOnly = false) }
+        val result = known()
+        assertTrue(result.rotated)
+        assertEquals("Bosse", contact!!.nickname)
+        assertFalse(contact!!.groupOnly)
+        assertEquals(new.verified.fingerprintHex, contact!!.keyFingerprint)
+        assertEquals(contact, result.contact)
+
+        // Removed: not brought back, and no line about them.
+        bundle = Keys().bundle(null, from = new)
+        coEvery { crypto.moveToEndorsedKeys(any(), any(), any()) } answers { contact = null }
+        assertEquals(KeyCheck.Unavailable, verifier.check("bob"))
+        assertNull(contact)
+        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob") }
     }
 
     private suspend fun known() = verifier.check("bob") as KeyCheck.Known
@@ -141,9 +173,9 @@ class ContactPrekeysTest {
         val old = bob
         val new = Keys()
         bundle = new.bundle(new.prekeys(1000), from = old)
-        coEvery { dao.upsert(any()) } coAnswers {
+        coEvery { dao.takeUpKeys(any(), any(), any(), any(), any(), any(), any()) } coAnswers {
             kotlinx.coroutines.delay(10)
-            contact = firstArg()
+            takeUp(args)
         }
         val results = List(5) { async { known() } }.awaitAll()
         assertEquals(1, results.count { it.rotated })
@@ -188,10 +220,11 @@ class ContactPrekeysTest {
         val new = Keys()
         bundle = new.bundle(new.prekeys(1000), from = old)
         val stored = kotlinx.coroutines.CompletableDeferred<Unit>()
-        coEvery { dao.upsert(any()) } coAnswers {
-            contact = firstArg()
-            stored.complete(Unit)
-            kotlinx.coroutines.delay(10)
+        coEvery { dao.takeUpKeys(any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+            takeUp(args).also {
+                stored.complete(Unit)
+                kotlinx.coroutines.delay(10)
+            }
         }
         val asking = launch { known() }
         stored.await()

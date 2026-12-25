@@ -1,7 +1,7 @@
 # Post-quantum ratchet: design
 
-Status, 2026-12-24: the owner has decided to have it. The simulation, the library (`native/spqr`) and the
-app's part for new sessions are done (steps 1 to 3 below). No release has it: the outside review comes first.
+Status: in the app since 0.9.0, for new and existing chats. No independent cryptographer has reviewed Sotto's
+part of it yet (step 4 below).
 
 ## Summary
 
@@ -230,9 +230,8 @@ requires the ratchet everywhere.
 2. ~~The Rust library, its JNI border and the CI build, not used by the app yet.~~ Done: `native/spqr`.
 3. ~~The combined ratchet and its tests, with new sessions only.~~ Done: `PostQuantum.kt`, `DoubleRatchet.kt`,
    `RatchetSessionManager.kt`.
-4. **Outside review.** Before any release. This is the one part I'd not ship on my review alone.
-5. Release; then the one-time switch for existing chats in a second release. It's built, and stays in a pull
-   request of its own until the first is out.
+4. **Outside review.** Still to do. It was planned before the first release; 0.9.0 came out without it.
+5. ~~Release, with the one-time switch for existing chats.~~ Done: 0.9.0.
 6. Require it once everyone has updated.
 
 ## Open points

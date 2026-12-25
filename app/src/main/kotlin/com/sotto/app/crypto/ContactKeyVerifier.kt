@@ -210,24 +210,21 @@ class ContactKeyVerifier @Inject constructor(
 
         if (!takeUpNew) return KeyCheck.Mismatch("Other keys")
         if (isEndorsedRotation(contact, bundle, keys)) {
-            val updated = contact.copy(
-                publicIdentityKey = keys.publicIdentityKey,
-                publicSigningKey = keys.publicSigningKey,
-                pqcSigningKey = keys.pqcSigningKey,
-                keyFingerprint = keys.fingerprintHex,
-                // The dates belong to the old keys: whoever stole those may have dated a set ahead.
-                prekeysCreated = 0,
-                endorsedBy = (contact.endorsedBy.split(' ') + (contact.keyFingerprint ?: bundle.rotationPrevFingerprint))
-                    .filter { it.isNotEmpty() }.takeLast(MAX_ENDORSERS).joinToString(" "),
-            )
+            val endorsedBy = (contact.endorsedBy.split(' ') + (contact.keyFingerprint ?: bundle.rotationPrevFingerprint))
+                .filter { it.isNotEmpty() }.takeLast(MAX_ENDORSERS).joinToString(" ")
             // All of it, also if whoever asked is gone meanwhile (a closed screen): no later check sees
             // the change any more. The sessions first: if that fails, the next check starts over.
-            withContext(NonCancellable) {
+            val updated = withContext(NonCancellable) {
                 // Sessions were bound to the old identity key; never reuse them.
                 cryptoEngine.moveToEndorsedKeys(userId, contact.publicIdentityKey, keys.publicIdentityKey)
-                contactDao.upsert(updated)
+                val taken = contactDao.takeUpKeys(
+                    userId, contact.keyFingerprint, keys.publicIdentityKey, keys.publicSigningKey, keys.pqcSigningKey,
+                    keys.fingerprintHex, endorsedBy,
+                )
+                if (taken == 0) return@withContext null
                 messages.get().keysChanged(userId)
-            }
+                contactDao.getByUserId(userId)
+            } ?: return KeyCheck.Unavailable // removed or replaced meanwhile: the next check sees what is there
             checkPrekeys(bundle, keys, contact.publishesPrekeys, newest = 0)
             return KeyCheck.Known(keys, rememberPrekeys(updated, keys), rotated = true)
         }

@@ -29,6 +29,17 @@ interface ContactDao {
     )
     suspend fun prekeysSeen(userId: String, fingerprint: String, created: Long)
 
+    /**
+     * New keys the ones of [oldFingerprint] endorsed (ContactKeyVerifier). Only the keys' own columns, and only
+     * while those are still pinned: a new name stays, and a contact removed meanwhile stays removed. Returns
+     * the rows changed.
+     */
+    @Query(TAKE_UP_KEYS)
+    suspend fun takeUpKeys(
+        userId: String, oldFingerprint: String?, identityKey: ByteArray, signingKey: ByteArray,
+        pqcSigningKey: ByteArray, fingerprint: String, endorsedBy: String,
+    ): Int
+
     /** The user now knows them as a contact (added them, or accepted their request). */
     @Query("UPDATE contacts SET groupOnly = 0 WHERE userId = :userId")
     suspend fun clearGroupOnly(userId: String)
@@ -84,3 +95,9 @@ interface ContactDao {
     @Query("DELETE FROM contacts")
     suspend fun deleteAll()
 }
+
+/** [ContactDao.takeUpKeys]. The prekeys' date belongs to the old keys: whoever stole those may have dated a set ahead. */
+internal const val TAKE_UP_KEYS =
+    "UPDATE contacts SET publicIdentityKey = :identityKey, publicSigningKey = :signingKey, pqcSigningKey = :pqcSigningKey, " +
+        "keyFingerprint = :fingerprint, endorsedBy = :endorsedBy, prekeysCreated = 0 " +
+        "WHERE userId = :userId AND keyFingerprint IS :oldFingerprint"

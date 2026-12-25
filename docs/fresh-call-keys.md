@@ -1,6 +1,6 @@
 # Fresh keys for each call: design
 
-Status: built on 2026-12-24 (steps 0 to 3 below), not released yet. Step 4, requiring it, is left.
+Status: in the app since 0.9.0 (steps 0 to 3 below). Step 4, requiring it, is left.
 
 ## Summary
 
