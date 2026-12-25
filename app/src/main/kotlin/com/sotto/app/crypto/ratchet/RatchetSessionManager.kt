@@ -684,12 +684,13 @@ class RatchetSessionManager @Inject constructor(
             if (working.readOnly && header.init != null) leaveForStartOver(record)
             if (record.current == null && working.sessionTag == record.leftTag) record.makeCurrent(working)
         }
-        // Both began one. We send in theirs, but on 0.9.1 they are in ours if we have the lower key (its tie
-        // rule) or it came after our answer in theirs: no key would ever be answered. The next message starts one for both.
+        // We send in another one, but they go on in this one: on 0.9.1 by its tie rule if we have the lower
+        // key, or because it reached them after what we sent in the other. No key would ever be answered.
+        // The next message starts one for both. A chat without the ratchet moves by offers instead.
         val current = record.current
-        if (answeredWithoutPrekeys && current != null && current !== working && !current.isInitiator && (localWinsTie(peer) || hasSentIn(current))) {
-            record.archiveCurrent()
-        }
+        if (answeredWithoutPrekeys && current != null && current !== working && !canMove(current) &&
+            (current.isInitiator || localWinsTie(peer) || hasSentIn(current))
+        ) record.archiveCurrent()
         header.move?.let { acceptOffer(peer, record, working, it) }
         record.limitSetAside()
         persist(peer.userId, record)
