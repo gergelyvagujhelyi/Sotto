@@ -454,9 +454,7 @@ class RatchetSessionManager @Inject constructor(
         val prekeys = peer.prekeys
         // Every app with the ratchet publishes prekeys: the relay hides them. Not from the long-term
         // keys then, as in VerifiedKeys.toPeerKeys for a contact whose prekeys were seen before.
-        if (knownPq && prekeys == null) {
-            throw IllegalStateException("No session with ${peer.userId.take(8)} for now: the relay sent none of their prekeys")
-        }
+        if (knownPq && prekeys == null) throw com.sotto.app.domain.repository.PrekeysMissingException(peer.userId)
         val enc = pqcProvider.encapsulate(prekeys?.mlkemKey ?: peer.pqcEncapsulationKey)
         val kemSecret = enc.sharedSecret
         val kemCiphertext: ByteArray? = enc.ciphertext

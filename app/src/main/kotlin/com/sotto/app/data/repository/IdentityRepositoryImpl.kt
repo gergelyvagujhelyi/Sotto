@@ -367,7 +367,11 @@ class IdentityRepositoryImpl @Inject constructor(
      */
     private suspend fun startSession(keys: VerifiedKeys, contact: ContactEntity): ContactEntity {
         if (!keyVerifier.fetchPrekeys(keys)) return contact.copy(pqcEstablished = false)
-        val info = cryptoEngine.ensureSession(keys.toPeerKeys())
+        val info = try {
+            cryptoEngine.ensureSession(keys.toPeerKeys())
+        } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
+            return contact.copy(pqcEstablished = false) // known from before they were removed
+        }
         keyManager.setPeerPqcEstablished(keys.userId, info.pqcEstablished)
         return contact.copy(
             pqcEstablished = info.pqcEstablished,

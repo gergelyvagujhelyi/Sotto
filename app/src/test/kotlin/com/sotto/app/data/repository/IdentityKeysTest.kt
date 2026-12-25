@@ -286,6 +286,14 @@ class IdentityKeysTest {
         assertEquals(false, row!!.groupOnly)
         // A group of ours that lists other keys for them takes these.
         coVerify(exactly = 1) { groups.keysRotated("peer") }
+
+        // Someone removed before, whose prekeys the relay doesn't send now: added all the same, without a session yet.
+        row = null
+        coEvery { keyVerifier.fetchPrekeys(any()) } returns true
+        coEvery { cryptoEngine.ensureSession(any()) } throws com.sotto.app.domain.repository.PrekeysMissingException("peer")
+        repo.addContact(keys.shareCode)
+        assertTrue(row!!.verified)
+        assertEquals(false, row!!.pqcEstablished)
     }
 
     @Test

@@ -142,7 +142,8 @@ one the relay accepted.
 | new | old, publishes none | as today |
 | old | new | as today, accepted until prekeys are required |
 
-The relay has to be updated before the app. An old app ignores the new bundle field. After updating,
+The relay has to be updated before the app: on one from before prekeys, two phones that know of each other's
+post-quantum ratchet can't start a new session. An old app ignores the new bundle field. After updating,
 going back to an older app isn't supported: it couldn't open chats started from a prekey.
 
 **Requiring it:** when every account on the relay has published prekeys, a later release refuses new

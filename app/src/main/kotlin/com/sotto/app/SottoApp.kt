@@ -141,6 +141,14 @@ class SottoApp : Application(), Configuration.Provider {
             }
         }
 
+        // Our prekeys too, if the relay couldn't be reached before: contacts who know this app has the
+        // ratchet start no new chat without them. Costs nothing once they're there.
+        appScope.launch {
+            webSocketClient.sessionEpoch.collect {
+                try { prekeyManager.get().refresh() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
+            }
+        }
+
         // Disappearing messages and the history limit, while the app is alive: when the next
         // message is due, hourly, and on coming on screen (ExpirySweeper; SyncWorker sweeps too).
         appScope.launch { expirySweeper.run(relayConnectionPolicy.onScreen, screenOnCount()) }
