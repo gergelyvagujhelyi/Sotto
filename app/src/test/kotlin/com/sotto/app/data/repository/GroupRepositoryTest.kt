@@ -63,6 +63,7 @@ class GroupRepositoryTest {
         val notified = mutableListOf<Pair<String, String>>()
         val invitations = mutableListOf<String>()
         var outboxScheduled = 0
+        var outdatedScheduled = 0
         /** When each copy the relay took was queued (for Diagnostics' slow sends). */
         val notedSent = mutableListOf<Long>()
         /** How long each post takes on the relay's clock (a slow line). */
@@ -133,6 +134,7 @@ class GroupRepositoryTest {
                 else -> if (ours) "You unsent ${album.unsent} photos" else "Unsent ${album.unsent} photos"
             }
             override fun scheduleOutbox() { outboxScheduled++ }
+            override fun scheduleOutdated() { outdatedScheduled++ }
             override fun noteSent(createdAt: Long) { notedSent += createdAt }
         }
 
@@ -618,12 +620,13 @@ class GroupRepositoryTest {
         assertEquals(GroupRepositoryImpl.ERROR_OUTDATED, copy.lastError)
         repeat(20) {
             relay.clock += 61_000
-            assertTrue(astrid.repo.flushOutbox())
+            assertTrue(astrid.repo.flushOutdated())
         }
+        assertEquals("a new job for each new copy, none from the job itself", 3, astrid.outdatedScheduled)
         assertEquals("once a run", 21, astrid.outdatedFound)
         astrid.outdated.clear()
         relay.clock += 61_000
-        assertFalse(astrid.repo.flushOutbox())
+        assertFalse(astrid.repo.flushOutdated())
         fetchAll()
         assertEquals(3, cecilia.texts(id).size)
     }
@@ -664,8 +667,9 @@ class GroupRepositoryTest {
         astrid.repo.sendText(id, "Fika?")
         relay.failFor.clear()
         relay.posted.clear()
-        assertTrue("some still wait", astrid.repo.flushOutbox())
+        assertFalse("nor does it keep the outbox waiting", astrid.repo.flushOutbox())
         assertEquals(listOf("bjorn"), relay.posted.map { it.to })
+        assertTrue("some still wait", astrid.repo.flushOutdated())
     }
 
     @Test

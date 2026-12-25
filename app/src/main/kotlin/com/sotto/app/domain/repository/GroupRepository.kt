@@ -78,4 +78,10 @@ interface GroupRepository {
 
     /** Sends whatever copies are queued or were interrupted, and retries control packets. Returns whether some still wait. */
     suspend fun flushOutbox(): Boolean
+
+    /**
+     * Sends what waited for members to update Sotto to those who have; true if some still wait. Apart
+     * from [flushOutbox]: they may take months, and its waiting would hold up everybody else's copies.
+     */
+    suspend fun flushOutdated(): Boolean
 }

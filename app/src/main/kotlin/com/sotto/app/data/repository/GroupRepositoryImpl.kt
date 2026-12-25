@@ -537,6 +537,12 @@ class GroupRepositoryImpl @Inject constructor(
     /** Members whose Sotto was found too old for a new session, and when. */
     private val outdatedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    private suspend fun waitForUpdate(copy: GroupOutboxEntity) {
+        groupDao.setWaiting(copy.id, COPY_FAILED, ERROR_OUTDATED, env.now())
+        // Only the first time: later tries are that job's own, which backs off.
+        if (copy.lastError != ERROR_OUTDATED) env.scheduleOutdated()
+    }
+
     private suspend fun deliverClaimed(start: GroupOutboxEntity) {
         var copy = groupDao.getCopy(start.id) ?: return
         if (copy.state != COPY_QUEUED && copy.state != COPY_SEALED) return
@@ -569,7 +575,7 @@ class GroupRepositoryImpl @Inject constructor(
                 val packet = copy.packet ?: throw IllegalStateException("Copy without a packet")
                 // Found too old a moment ago: not asked for again with each of their copies.
                 if (outdatedAt[copy.recipientId]?.let { kotlin.math.abs(env.now() - it) < OUTDATED_KEEP_MS } == true) {
-                    groupDao.setWaiting(copy.id, COPY_FAILED, ERROR_OUTDATED, env.now())
+                    waitForUpdate(copy)
                     return
                 }
                 val sealed = transport.get().seal(copy.recipientId, packet)
@@ -593,7 +599,7 @@ class GroupRepositoryImpl @Inject constructor(
             throw e
         } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
             outdatedAt[copy.recipientId] = env.now()
-            groupDao.setWaiting(copy.id, COPY_FAILED, ERROR_OUTDATED, env.now())
+            waitForUpdate(copy)
         } catch (e: Exception) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w(TAG, "Copy to ${copy.recipientId.take(8)} failed: ${e.message}")
             groupDao.setFailed(copy.id, COPY_FAILED, e.message?.take(120) ?: e.javaClass.simpleName, env.now())
@@ -673,19 +679,20 @@ class GroupRepositoryImpl @Inject constructor(
         }
         val all = waiting + retrying
         deliver(all.mapNotNull { groupDao.getCopy(it.id) })
-        val updated = deliverToUpdated()
-        (all + updated).mapNotNull { it.messageId }.distinct().forEach { refreshState(it) }
+        all.mapNotNull { it.messageId }.distinct().forEach { refreshState(it) }
         groupDao.pruneControlCopies(env.now() - CONTROL_COPY_KEEP_MS)
         groupDao.getByStates(listOf(COPY_QUEUED, COPY_SEALED), 1).isNotEmpty() ||
-            retryableFailed().isNotEmpty() || outdatedMembers().isNotEmpty()
+            retryableFailed().isNotEmpty()
     }
 
     private suspend fun outdatedMembers() = groupDao.getOutdatedMembers(MAX_CONTROL_ATTEMPTS, env.now() - AutoResend.WINDOW_MS)
 
-    /**
-     * Copies that waited for members to update Sotto. The first shows whether one has: the rest, which
-     * may be many, only go then. Returns those tried.
-     */
+    override suspend fun flushOutdated(): Boolean = withContext(NonCancellable) {
+        deliverToUpdated().mapNotNull { it.messageId }.distinct().forEach { refreshState(it) }
+        outdatedMembers().isNotEmpty()
+    }
+
+    /** The first copy shows whether a member has updated: the rest, which may be many, only go then. Returns those tried. */
     private suspend fun deliverToUpdated(): List<GroupOutboxEntity> = outdatedMembers().flatMap { member ->
         val copies = groupDao.getOutdatedCopies(member, MAX_CONTROL_ATTEMPTS, env.now() - AutoResend.WINDOW_MS, OUTBOX_BATCH)
         suspend fun send(some: List<GroupOutboxEntity>) {

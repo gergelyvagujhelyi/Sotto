@@ -655,10 +655,12 @@ class RatchetSessionManager @Inject constructor(
             working.wipe()
             throw e
         }
+        // Their first answer in one we began without their prekeys (up to 0.9.1).
+        var answeredWithoutPrekeys = false
         if (working.isInitiator && !working.confirmed && header.init == null) {
             // Only the responder sends non-init messages in a session we created:
             // the peer has the session, stop attaching the init data.
-            working.weakStart = startedWithoutPrekeys(working)
+            answeredWithoutPrekeys = startedWithoutPrekeys(working)
             working.confirmed = true
             working.pendingKemCiphertext = null
             working.prekeyId = null
@@ -677,10 +679,10 @@ class RatchetSessionManager @Inject constructor(
         if (!late) {
             if (working.readOnly && header.init != null) leaveForStartOver(record)
             if (record.current == null && working.sessionTag == record.leftTag) record.makeCurrent(working)
-            // Both began one at once, ours without their prekeys. We send in theirs, but by 0.9.1's tie rule
-            // they stay in ours: no key would ever be answered. The next message starts one for both.
-            if (working.weakStart && record.current !== working && record.current?.isInitiator == false) record.archiveCurrent()
         }
+        // Both began one at once. We send in theirs, but by 0.9.1's tie rule they stay in ours: no key
+        // would ever be answered. The next message starts one for both.
+        if (answeredWithoutPrekeys && record.current !== working && record.current?.isInitiator == false) record.archiveCurrent()
         header.move?.let { acceptOffer(peer, record, working, it) }
         record.limitSetAside()
         persist(peer.userId, record)
@@ -838,7 +840,6 @@ class RatchetSessionManager @Inject constructor(
         w.bytes(state.pq)
         w.bool(state.pqRequired)
         w.bool(state.readOnly)
-        w.bool(state.weakStart)
         w.int(state.setAside.size)
         for (aside in state.setAside) {
             w.bytes(aside.state)
@@ -932,7 +933,6 @@ class RatchetSessionManager @Inject constructor(
             pq = if (format >= 3) r.bytesOrNull() else null,
             pqRequired = format >= 3 && r.bool(),
             readOnly = format >= 5 && r.bool(),
-            weakStart = format >= 5 && r.bool(),
             setAside = if (format < 3) mutableListOf() else {
                 MutableList(r.int().also { require(it in 0..MAX_SET_ASIDE) { "Bad count of states set aside" } }) {
                     SetAside(r.bytes(), decodeMessages(r).toMutableSet())

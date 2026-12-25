@@ -22,7 +22,7 @@ longer open first messages that someone recorded. Prekeys that are changed, olde
 missing stop a new session: the relay can hide them, but no session starts without them. Up to 0.9.1 one with
 a new contact then started from the long-term keys alone (protocol v2). Such a session, from an older app or one
 that was shown no prekeys, is still read, as refusing it would only lose messages already sent, but it's
-never answered in.
+never answered in. One received while the phone was still on 0.9.1 or older counts as a running chat and goes on.
 
 Every message Alice sends carries a `SessionInit` (random 128-bit session tag + ML-KEM
 ciphertext, prekey id and `EK_Alice`) inside the authenticated ratchet header until Bob replies, so a lost first
@@ -40,7 +40,8 @@ key of a message = HKDF-SHA256(IKM = Double Ratchet's key, salt = k1 || ... || k
 `k1` to `k8` come from eight of that ratchet's messages in the header (`pq`), which the encryption and both signatures
 cover. Our sessions need it from the first message. One that begins without it is read, but never answered in,
 so the relay can't take it out of new sessions. Chats that began before both phones had it go on, and move to a
-new session with it, started from the contact's prekeys, once both have written. By holding back those messages
+new session with it, started from the contact's prekeys, once both have written. One that has it stays as it
+is, also if 0.9.0 or 0.9.1 began it without prekeys. By holding back those messages
 or keys the relay can put that off, but a chat never moves to weaker keys.
 
 - **Classical component**: X25519 (Curve25519 ECDH). Well-vetted, widely deployed.

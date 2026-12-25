@@ -265,6 +265,25 @@ class With091Test {
     }
 
     @Test
+    fun `a move they offer in a chat we began without prekeys stays, though they write on in the old one`() = runTest {
+        val (old, new) = two081()
+        new.update(91)
+        assertEquals("hi", old.receive(new, new.send(old, "hi")))
+        new.update(92)
+        assertEquals("answer", new.receive(old, old.send(new, "answer")))
+        chat(new, old)
+        old.update(92)
+        val offers = (1..3).map { old.send(new, "$it") }
+        assertNotNull(header(offers[0]).move)
+        offers.forEachIndexed { i, env -> assertEquals("${i + 1}", new.receive(old, env)) }
+        val next = header(new.send(old, "next"))
+        assertNotNull(next.pq)
+        assertEquals("in the session they offered", null, next.init)
+        chat(new, old)
+        assertHasRatchet(new, old)
+    }
+
+    @Test
     fun `both starting at once, ours without prekeys before our update, end up in one session`() = runTest {
         for (newLower in listOf(true, false)) {
             var old = Peer("old", 91)
