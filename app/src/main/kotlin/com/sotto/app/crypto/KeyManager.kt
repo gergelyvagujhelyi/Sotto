@@ -325,6 +325,29 @@ class KeyManager @Inject constructor(
         encryptedPrefs.edit().remove(KEY_CHANGE_PREFIX + peerId).apply()
     }
 
+    /** Key changes [ContactKeyVerifier] began taking up and hasn't seen through: there are some only if the app was stopped. */
+    fun getKeyChangesUnderWay(): List<KeyChange> = encryptedPrefs.getString(KEY_CHANGES_UNDER_WAY, null)?.let {
+        try {
+            kotlinx.serialization.json.Json.decodeFromString<List<KeyChange>>(it)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }.orEmpty()
+
+    /** Written before this returns: it has to be there if the app is stopped right after. */
+    @Synchronized
+    fun beginKeyChange(change: KeyChange) = storeKeyChanges(getKeyChangesUnderWay().filter { it.userId != change.userId } + change)
+
+    @Synchronized
+    fun endKeyChange(userId: String) {
+        val changes = getKeyChangesUnderWay()
+        if (changes.any { it.userId == userId }) storeKeyChanges(changes.filter { it.userId != userId })
+    }
+
+    private fun storeKeyChanges(changes: List<KeyChange>) {
+        encryptedPrefs.edit().putString(KEY_CHANGES_UNDER_WAY, kotlinx.serialization.json.Json.encodeToString(changes)).commit()
+    }
+
     /**
      * Get or create the SQLCipher database encryption key.
      *
@@ -748,6 +771,7 @@ class KeyManager @Inject constructor(
         private const val RATCHET_PREFIX = "ratchet_"
         private const val CTRL_TS_PREFIX = "ctrl_ts_"
         private const val KEY_CHANGE_PREFIX = "key_change_"
+        private const val KEY_CHANGES_UNDER_WAY = "changes_under_way"
         private const val KEY_SESSION_STORAGE_V2 = "session_storage_v2"
         private const val PENDING_PUBLIC_SIGNING = "pending_pub_sign"
         private const val PENDING_PRIVATE_SIGNING = "pending_priv_sign"

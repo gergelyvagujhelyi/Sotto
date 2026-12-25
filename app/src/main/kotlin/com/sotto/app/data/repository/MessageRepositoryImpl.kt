@@ -1147,12 +1147,12 @@ class MessageRepositoryImpl @Inject constructor(
         )
     }
 
-    override suspend fun keysChanged(peerId: String) {
+    override suspend fun keysChanged(peerId: String, at: Long) {
         // In groups the user runs, the roster now vouches for the new keys. Later, on its own:
         // this can run while a group's lock is held (sealing a copy for that group).
         runCatching { groups.get().keysRotated(peerId) }
         keyLineLock.withLock {
-            keyManager.setOwedKeyChange(peerId, kotlin.time.Clock.System.now().toEpochMilliseconds())
+            keyManager.setOwedKeyChange(peerId, at)
             writeOwedKeyChange(peerId)
         }
     }

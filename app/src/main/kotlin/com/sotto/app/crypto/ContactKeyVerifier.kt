@@ -86,6 +86,10 @@ class VerifiedKeys(
     }
 }
 
+/** A contact's new keys being taken up, since [at] (epoch ms). */
+@kotlinx.serialization.Serializable
+data class KeyChange(val userId: String, val fingerprint: String, val at: Long)
+
 sealed interface KeyCheck {
     /**
      * Stored contact; the server bundle matches it (or is a properly endorsed rotation). Check a
@@ -124,7 +128,24 @@ class ContactKeyVerifier @Inject constructor(
     private val pqcProvider: PqcProvider,
     private val cryptoEngine: CryptoEngine,
     private val messages: javax.inject.Provider<com.sotto.app.domain.repository.MessageRepository>,
+    private val keyManager: KeyManager,
 ) {
+
+    /**
+     * Notes the new keys the app took up but was stopped before noting: no check sees that change
+     * any more. Run at each start.
+     */
+    suspend fun finishKeyChanges() {
+        for (userId in keyManager.getKeyChangesUnderWay().map { it.userId }) {
+            storing.computeIfAbsent(userId) { Mutex() }.withLock {
+                // Read again in our turn: a check may have been taking up new keys just now.
+                val change = keyManager.getKeyChangesUnderWay().find { it.userId == userId } ?: return@withLock
+                // Without the new keys, it was stopped before that: the next check starts over.
+                if (contactDao.getByUserId(userId)?.keyFingerprint == change.fingerprint) messages.get().keysChanged(userId, change.at)
+                keyManager.endKeyChange(userId)
+            }
+        }
+    }
 
     /**
      * Fill in the ML-DSA key of every contact saved without it (by versions that didn't store it),
@@ -217,12 +238,16 @@ class ContactKeyVerifier @Inject constructor(
             val updated = withContext(NonCancellable) {
                 // Sessions were bound to the old identity key; never reuse them.
                 cryptoEngine.moveToEndorsedKeys(userId, contact.publicIdentityKey, keys.publicIdentityKey)
+                // If the app is stopped from here on, [finishKeyChanges] notes the change at the next start.
+                val change = KeyChange(userId, keys.fingerprintHex, System.currentTimeMillis())
+                keyManager.beginKeyChange(change)
                 val taken = contactDao.takeUpKeys(
                     userId, contact.keyFingerprint, keys.publicIdentityKey, keys.publicSigningKey, keys.pqcSigningKey,
                     keys.fingerprintHex, endorsedBy,
                 )
+                if (taken != 0) messages.get().keysChanged(userId, change.at)
+                keyManager.endKeyChange(userId)
                 if (taken == 0) return@withContext null
-                messages.get().keysChanged(userId)
                 contactDao.getByUserId(userId)
             } ?: return KeyCheck.Unavailable // removed or replaced meanwhile: the next check sees what is there
             checkPrekeys(bundle, keys, contact.publishesPrekeys, newest = 0)

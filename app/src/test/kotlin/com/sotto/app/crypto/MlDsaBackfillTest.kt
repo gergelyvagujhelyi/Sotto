@@ -19,7 +19,7 @@ import java.util.Base64
 class MlDsaBackfillTest {
     private val api = mockk<ApiService>()
     private val contacts = mockk<ContactDao>(relaxed = true)
-    private val verifier = ContactKeyVerifier(api, contacts, mockk(relaxed = true), mockk(relaxed = true), mockk<CryptoEngine>(relaxed = true), { mockk(relaxed = true) })
+    private val verifier = ContactKeyVerifier(api, contacts, mockk(relaxed = true), mockk(relaxed = true), mockk<CryptoEngine>(relaxed = true), { mockk(relaxed = true) }, mockk(relaxed = true))
 
     private val id = ByteArray(32) { 1 }
     private val sign = ByteArray(32) { 2 }

@@ -747,12 +747,12 @@ class MessageSigningAndResetTest {
         val owed = stubOwed()
         coEvery { contactDao.getByUserId("peer") } returns pqcContact
         coEvery { conversationDao.getByContactId("peer") } returns conversation(true)
-        repo.keysChanged("peer")
+        repo.keysChanged("peer", System.currentTimeMillis())
         keyLines(1)
         assertEquals(0L, owed())
 
         coEvery { conversationDao.getByContactId("peer") } returns null
-        repo.keysChanged("peer")
+        repo.keysChanged("peer", System.currentTimeMillis())
         coVerify(exactly = 0) { conversationDao.getOrInsert(any()) }
         keyLines(1)
         coVerify(exactly = 2) { groupRepo.keysRotated("peer") }
@@ -776,7 +776,7 @@ class MessageSigningAndResetTest {
         coEvery { contactDao.getByUserId("peer") } returns pqcContact
         coEvery { conversationDao.getByContactId("peer") } returns conversation(true)
         coEvery { messageDao.insert(any()) } throws java.io.IOException("full")
-        repo.keysChanged("peer")
+        repo.keysChanged("peer", System.currentTimeMillis())
         assertTrue(owed() > 0)
         // Their next message finds the chat, and the line goes in with it.
         coEvery { messageDao.insert(any()) } returns Unit
@@ -787,7 +787,7 @@ class MessageSigningAndResetTest {
         assertEquals(0L, owed())
 
         coEvery { contactDao.getByUserId("peer") } returns pqcContact.copy(groupOnly = true)
-        repo.keysChanged("peer")
+        repo.keysChanged("peer", System.currentTimeMillis())
         assertEquals(0L, owed())
     }
 
@@ -805,7 +805,7 @@ class MessageSigningAndResetTest {
         val before = System.currentTimeMillis()
         val older = launch { repo.showOwedKeyChange("peer") }
         testScheduler.runCurrent()
-        repo.keysChanged("peer")
+        repo.keysChanged("peer", System.currentTimeMillis())
         older.join()
         assertEquals(2, lines.map { it.id }.toSet().size)
         assertEquals(0L, owed())
@@ -820,7 +820,7 @@ class MessageSigningAndResetTest {
         }
         val again = launch { repo.showOwedKeyChange("peer") }
         testScheduler.runCurrent()
-        repo.keysChanged("peer")
+        repo.keysChanged("peer", System.currentTimeMillis())
         again.join()
         assertTrue(owed() > 1)
     }
