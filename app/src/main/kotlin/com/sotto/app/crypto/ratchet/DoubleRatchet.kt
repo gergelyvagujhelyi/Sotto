@@ -91,12 +91,13 @@ class DoubleRatchet(
      *
      * Returns the ratchet header (which must be sent alongside the ciphertext,
      * encoded with [headerBytes]) and the ciphertext. [init] is embedded in the
-     * header and therefore authenticated.
+     * header and therefore authenticated, and so is [move].
      */
     fun encrypt(
         state: RatchetState,
         plaintext: ByteArray,
         init: SessionInit? = null,
+        move: SessionOffer? = null,
     ): Pair<RatchetHeader, ByteArray> {
         val chainKey = state.sendingChainKey
             ?: throw IllegalStateException("No sending chain — session not fully initialized")
@@ -112,6 +113,8 @@ class DoubleRatchet(
             messageNumber = chainKey.index,
             init = init,
             pq = pq?.let { encodePieces(it.pieces) },
+            pqv = if (pq == null) PQ_VERSION else null,
+            move = move,
         )
 
         // Include header as AAD to prevent tampering (per Signal spec)

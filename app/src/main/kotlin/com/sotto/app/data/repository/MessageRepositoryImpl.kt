@@ -1401,6 +1401,7 @@ class MessageRepositoryImpl @Inject constructor(
                 // needed. Anything else (no session, identity key differs, no
                 // sending chain) starts a new session and must go through the
                 // verified-keys path below so the ML-KEM key and downgrade latch apply.
+                if (cryptoEngine.moveNeedsKeys(existing)) offerMoveLater(peerId)
                 existing
             } else {
                 val keys = verifiedKeysForNewSession(peerId, allowFirstUse)
@@ -1408,9 +1409,45 @@ class MessageRepositoryImpl @Inject constructor(
                 if (keys.pqcEncapsulationKey.isEmpty()) throw SecurityException("No ML-KEM key for ${peerId.take(8)}")
                 keys.toPeerKeys()
             }
-            val envelope = cryptoEngine.encrypt(peer, plaintext)
+            val envelope = try {
+                cryptoEngine.encrypt(peer, plaintext)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException || peer !== existing || cryptoEngine.hasSendableSession(existing)) throw e
+                // A check elsewhere (a call, a receipt) just found new keys of theirs. It
+                // moves the sessions first and the contact after, so the contact may still have the old ones.
+                cryptoEngine.encrypt(verifiedKeysForNewSession(peerId, allowFirstUse).toPeerKeys(), plaintext)
+            }
             recordSessionPqcStatus(peerId)
             envelope
+        }
+    }
+
+    private val moveLookups =
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+    private val moveLookupTurn = kotlinx.coroutines.sync.Mutex()
+
+    @androidx.annotation.VisibleForTesting
+    internal var moveLookupGapMs = 6_000L
+
+    /**
+     * Offer to move a running chat to a new session. No message waits for the keys, or fails without them.
+     * One at a time and at most ten a minute: a group's members can all be due at once, and the relay
+     * takes 30 lookups a minute from one address, for everything.
+     */
+    private fun offerMoveLater(peerId: String) = moveLookups.launch {
+        moveLookupTurn.withLock {
+            offerMove(peerId)
+            kotlinx.coroutines.delay(moveLookupGapMs)
+        }
+    }
+
+    private suspend fun offerMove(peerId: String) {
+        try {
+            keyVerifier.unchangedKeys(peerId)?.let { cryptoEngine.offerMove(it.toPeerKeys()) }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "No new session offered now: ${e.message}")
         }
     }
 

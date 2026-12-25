@@ -149,16 +149,23 @@ class ContactKeyVerifier @Inject constructor(
 
     suspend fun check(userId: String): KeyCheck {
         val before = contactDao.getByUserId(userId)?.keyFingerprint
-        val result = checkOnce(userId)
+        val result = checkOnce(userId, takeUpNew = true)
         // Another check took up new keys while this one had the relay's answer from before: ask again.
         if (result !is KeyCheck.Mismatch) return result
         val now = contactDao.getByUserId(userId)?.keyFingerprint
         if (now == null || now == before) return result
         // Refused keys never become first-use ones, also if the contact is removed right now.
-        return checkOnce(userId).takeUnless { it is KeyCheck.Unknown } ?: result
+        return checkOnce(userId, takeUpNew = true).takeUnless { it is KeyCheck.Unknown } ?: result
     }
 
-    private suspend fun checkOnce(userId: String): KeyCheck {
+    /**
+     * The contact's keys if they still have the ones we know, with their current prekeys; else null.
+     * New ones are left alone: taking them up drops the sessions and the old signing keys, which
+     * messages on their way may still need.
+     */
+    suspend fun unchangedKeys(userId: String): VerifiedKeys? = (checkOnce(userId, takeUpNew = false) as? KeyCheck.Known)?.keys
+
+    private suspend fun checkOnce(userId: String, takeUpNew: Boolean): KeyCheck {
         val bundle = try {
             apiService.fetchKeyBundle(userId)
         } catch (_: Exception) {
@@ -175,13 +182,13 @@ class ContactKeyVerifier @Inject constructor(
         ) ?: return KeyCheck.Mismatch("Malformed key bundle")
 
         // A call's signals are checked side by side, and each can be the first to need the new keys.
-        return storing.computeIfAbsent(userId) { Mutex() }.withLock { compare(userId, bundle, keys) }
+        return storing.computeIfAbsent(userId) { Mutex() }.withLock { compare(userId, bundle, keys, takeUpNew) }
     }
 
     private val storing = ConcurrentHashMap<String, Mutex>()
 
     /** One at a time per contact: only the check that takes up new keys says [KeyCheck.Known.rotated]. */
-    private suspend fun compare(userId: String, bundle: KeyBundleDto, keys: VerifiedKeys): KeyCheck {
+    private suspend fun compare(userId: String, bundle: KeyBundleDto, keys: VerifiedKeys, takeUpNew: Boolean): KeyCheck {
         val contact = contactDao.getByUserId(userId) ?: run {
             checkPrekeys(bundle, keys, publishes = false, newest = 0)
             return KeyCheck.Unknown(keys)
@@ -201,6 +208,7 @@ class ContactKeyVerifier @Inject constructor(
             return KeyCheck.Known(keys, rememberPrekeys(updated, keys), rotated = false)
         }
 
+        if (!takeUpNew) return KeyCheck.Mismatch("Other keys")
         if (isEndorsedRotation(contact, bundle, keys)) {
             val updated = contact.copy(
                 publicIdentityKey = keys.publicIdentityKey,

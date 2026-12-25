@@ -169,19 +169,32 @@ continue with it; if it doesn't, that session goes on as today. Old apps ignore 
 **Existing chats.** A running session can't gain a second ratchet, because the two phones never hold
 the same secret at the same moment. So:
 
-1. New apps add `pqv: 1` to their ordinary message headers. Old apps ignore it.
+1. New apps add `pqv: 1` to message headers in sessions without the ratchet. Old apps ignore it.
 2. When a phone has seen that from a contact, and its own identity key is the lower of the two (today's
-   tie rule), it starts a new session with the next message it sends.
-3. The old session stays receive-only for messages on their way, as already happens.
+   tie rule), it looks up the contact's keys and makes a new session from their prekeys. Its messages go on in the
+   running session and carry an offer (`move`): the new session's first message, with nothing in it. No message
+   waits for the lookup. If it fails, it's tried again an hour later at the earliest.
+3. The contact builds the new session from the offer and writes its next message there. That answer moves the
+   first phone too.
+4. The old session stays receive-only for messages on their way, as already happens.
 
-This happens **once** per contact. A new session is weaker until the first reply, which is why the
-prekeys come first.
+This happens **once** per contact. Nothing is written in the new session before it's answered, so an offer that
+can't be used (the contact has deleted those prekeys) costs nothing: the message that brought it opens all the
+same. A new offer replaces it after two weeks, if the contact has written in another session than that one since: until then they may
+have taken it up and not written yet. Offers are numbered and the latest counts, so
+that answers and offers that cross still end in one session.
 
-This isn't built yet. In a session from before the ratchet, pieces that come are ignored: they do come if a
-phone updates while the other still waits for the first answer.
+The keys are checked as for any new session, and there's no offer without prekeys, so the chat never moves to keys
+weaker than those it has. `pqv`, pieces and offers count only in a message that opened, and the encryption and the
+signatures cover them. By holding messages or keys back the relay can put the move off.
 
-**No going back.** A phone remembers which contacts have the ratchet: any whose pieces came in a message that
-opened. This lasts until the contact's keys are replaced by ones the old keys didn't endorse (a new phone, an app
+An offer makes each of those messages about 3 KB larger until the answer comes.
+
+In a session from before the ratchet, pieces that come are ignored: they do come if a phone updates while the
+other still waits for the first answer. They show that the other has it, so a move follows.
+
+**No going back.** A phone remembers which contacts have the ratchet: any whose pieces or `pqv` came in a
+message that opened. This lasts until the contact's keys are replaced by ones the old keys didn't endorse (a new phone, an app
 set up again). With such a contact:
 
 - Our new sessions start with keys (lowest version 1). A session they began without pieces dates from before they
@@ -218,7 +231,8 @@ requires the ratchet everywhere.
 3. ~~The combined ratchet and its tests, with new sessions only.~~ Done: `PostQuantum.kt`, `DoubleRatchet.kt`,
    `RatchetSessionManager.kt`.
 4. **Outside review.** Before any release. This is the one part I'd not ship on my review alone.
-5. Release; then the one-time switch for existing chats in a second release.
+5. Release; then the one-time switch for existing chats in a second release. It's built, and stays in a pull
+   request of its own until the first is out.
 6. Require it once everyone has updated.
 
 ## Open points

@@ -70,6 +70,16 @@ interface CryptoEngine {
      */
     suspend fun hasSendableSession(peer: PeerKeys): Boolean
 
+    /**
+     * True if the chat's session is from before the post-quantum ratchet and we are to offer [peer] a
+     * new one with it: look their keys up and call [offerMove]. At most once an hour. Messages go
+     * on in the running session meanwhile, until they answer in the new one.
+     */
+    suspend fun moveNeedsKeys(peer: PeerKeys): Boolean
+
+    /** Makes that session, from [peer]'s keys just looked up and checked. Our next messages offer it. */
+    suspend fun offerMove(peer: PeerKeys)
+
     /** Sign arbitrary data with the local signing key. */
     suspend fun sign(data: ByteArray): ByteArray
 
