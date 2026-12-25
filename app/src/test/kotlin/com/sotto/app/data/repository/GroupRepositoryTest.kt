@@ -683,9 +683,13 @@ class GroupRepositoryTest {
         val before = astrid.seals["cecilia"] ?: 0
         assertTrue("the rest still wait", astrid.repo.flushOutdated())
         assertEquals(before + 1, astrid.seals["cecilia"])
+        val scheduled = astrid.outdatedScheduled
+        astrid.repo.flushOutbox()
+        assertEquals("not while it fails", scheduled, astrid.outdatedScheduled)
         relay.failFor.clear()
-        assertFalse(astrid.repo.flushOutdated())
         assertFalse(astrid.repo.flushOutbox())
+        assertEquals("one got through: the rest go now", scheduled + 1, astrid.outdatedScheduled)
+        assertFalse(astrid.repo.flushOutdated())
         fetchAll()
         assertEquals(5, cecilia.texts(id).size)
     }

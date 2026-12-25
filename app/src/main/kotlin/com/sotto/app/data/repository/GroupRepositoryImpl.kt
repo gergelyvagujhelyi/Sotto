@@ -679,6 +679,9 @@ class GroupRepositoryImpl @Inject constructor(
         }
         val all = waiting + retrying
         deliver(all.mapNotNull { groupDao.getCopy(it.id) })
+        // One got through to a member others wait for: they have updated, and the rest needn't wait out a backoff.
+        val outdated = outdatedMembers().toSet()
+        if (all.any { it.recipientId in outdated && groupDao.getCopy(it.id)?.state == COPY_SENT }) env.scheduleOutdated()
         all.mapNotNull { it.messageId }.distinct().forEach { refreshState(it) }
         groupDao.pruneControlCopies(env.now() - CONTROL_COPY_KEEP_MS)
         groupDao.getByStates(listOf(COPY_QUEUED, COPY_SEALED), 1).isNotEmpty() ||
