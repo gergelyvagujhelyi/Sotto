@@ -4,7 +4,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
-- **A waiting message says what it waits for** — A message to someone whose Sotto is too old said "Sends when connected". Now it says that it goes when they update Sotto, in groups too.
+- **A waiting message says what it waits for** — A message to someone whose Sotto is too old said "Sends when connected". Now it says that it goes when they update Sotto, in groups too. If they write first after updating, it goes right away.
 
 ## 0.9.2 — 2026-12-26
 

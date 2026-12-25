@@ -231,6 +231,43 @@ class MessageSigningAndResetTest {
         coEvery { cryptoEngine.encrypt(any(), any()) } returns EncryptedEnvelope(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6))
         runCatching { repo.retryFailed("m1") }
         assertFalse("they updated", outdated())
+
+        coEvery { cryptoEngine.encrypt(any(), any()) } throws com.sotto.app.domain.repository.PrekeysMissingException("peer")
+        runCatching { repo.retryFailed("m1") }
+        assertTrue(outdated())
+        for (other in listOf(KeyCheck.Mismatch("unendorsed"), KeyCheck.NotFound)) {
+            coEvery { keyVerifier.check(any()) } returns KeyCheck.Known(keys, pqcContact, rotated = false)
+            runCatching { repo.retryFailed("m1") }
+            assertTrue(outdated())
+            coEvery { keyVerifier.check(any()) } returns other
+            runCatching { repo.retryFailed("m1") }
+            assertFalse("an update wouldn't help: $other", outdated())
+        }
+    }
+
+    @Test
+    fun `what waits for a contact to update goes once they write in a session we can answer in`() = runTest {
+        stubSendableSession()
+        val keys = com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(8) { 4 }, ByteArray(1952) { 3 })
+        coEvery { keyVerifier.check(any()) } returns KeyCheck.Known(keys, pqcContact, rotated = false)
+        coEvery { cryptoEngine.hasSendableSession(any()) } returns false
+        coEvery { cryptoEngine.encrypt(any(), any()) } throws com.sotto.app.domain.repository.PrekeysMissingException("peer")
+        coEvery { messageDao.getById("m1") } returns failed("m1")
+        coEvery { messageDao.claimState(any(), any(), any()) } returns 1
+        runCatching { repo.retryFailed("m1") }
+        coEvery { cryptoEngine.decrypt(any(), any()) } returns "Hej".toByteArray()
+
+        // Still the old Sotto: only read.
+        coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("in1"))
+        repo.fetchPendingAndWait()
+        assertTrue(repo.observeOutdated("peer").first())
+        verify(exactly = 0) { resendScheduler.retryNow() }
+
+        coEvery { cryptoEngine.hasSendableSession(any()) } returns true
+        coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("in2"), chatDto("in3"))
+        repo.fetchPendingAndWait()
+        assertFalse(repo.observeOutdated("peer").first())
+        verify(exactly = 1) { resendScheduler.retryNow() }
     }
 
     @Test

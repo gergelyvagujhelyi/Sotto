@@ -1558,11 +1558,16 @@ class MessageRepositoryImpl @Inject constructor(
                 contactDao.upsert(check.keys.toNewContact(verified = false))
                 check.keys
             }
-            is KeyCheck.Mismatch -> throw SecurityException(
-                "Keys for ${peerId.take(8)} changed and could not be verified (${check.reason})"
-            )
+            // An update wouldn't help here: not what the chat should say a message waits for.
+            is KeyCheck.Mismatch -> {
+                outdatedContacts.update { it - peerId }
+                throw SecurityException("Keys for ${peerId.take(8)} changed and could not be verified (${check.reason})")
+            }
             KeyCheck.Unavailable -> throw IllegalStateException("Could not fetch keys for ${peerId.take(8)}")
-            KeyCheck.NotFound -> throw IllegalStateException("${peerId.take(8)} no longer exists on the server")
+            KeyCheck.NotFound -> {
+                outdatedContacts.update { it - peerId }
+                throw IllegalStateException("${peerId.take(8)} no longer exists on the server")
+            }
         }
     }
 
@@ -1800,6 +1805,12 @@ class MessageRepositoryImpl @Inject constructor(
         if (receiveRetries.count(pqcKey(dto.messageId)) > 0) receiveRetries.clear(pqcKey(dto.messageId))
         // Their session works again: should it break later, it needs a new reset.
         sessionResetSentTo.remove(dto.senderId)
+        // They have updated and wrote first: what waited for that can go in the session they began.
+        // One begun by an old Sotto is only read, and doesn't count.
+        if (dto.senderId in outdatedContacts.value && cryptoEngine.hasSendableSession(PeerKeys(dto.senderId, senderIdentityKey))) {
+            outdatedContacts.update { it - dto.senderId }
+            resend.retryNow()
+        }
 
         val plaintextStr = String(plaintext, Charsets.UTF_8)
         // A group packet (ADR-32): the group decides, before anything one-to-one happens. A
