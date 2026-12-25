@@ -94,8 +94,6 @@ class GroupRepositoryTest {
                 return relay.post(me, peerId, clientMessageId, String(sealed.ciphertext))
             }
 
-            override suspend fun keysChanged(peerId: String) = repo.keysRotated(peerId)
-
             override suspend fun deleteAttachment(attachmentId: String) { deletedAttachments += attachmentId }
 
             override suspend fun upload(entity: MessageEntity, recipients: List<String>): MessageEntity {
@@ -162,7 +160,7 @@ class GroupRepositoryTest {
             conversationDao = conversationDao,
             blockedUserDao = blocked,
             transport = { transport },
-            memberKeys = GroupKeys(contactDao, relay.api(), keyVerifier, relaxedCrypto(), { transport }),
+            memberKeys = GroupKeys(contactDao, relay.api(), keyVerifier, relaxedCrypto()),
             // Asked each time: the account may have got new keys (see newKeys).
             signatures = object : com.sotto.app.group.GroupSignatures {
                 override fun sign(data: ByteArray) = account.signatures.sign(data)

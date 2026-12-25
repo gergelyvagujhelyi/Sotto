@@ -24,6 +24,35 @@ data class RatchetHeader(
      * even if earlier messages were lost.
      */
     val init: SessionInit? = null,
+    /**
+     * The message's part of the post-quantum ratchet (docs/post-quantum-ratchet.md, [encodePieces]).
+     * Null: from an app, or in a session, without it.
+     */
+    val pq: String? = null,
+    /**
+     * In a session without the post-quantum ratchet: the version of it the sender's app has. Tells
+     * the peer that a new session can have it. Null: from an app without it, or [pq] says so.
+     */
+    val pqv: Int? = null,
+    /** In such a session, once the peer has shown they have it too: a new one to move the chat to. */
+    val move: SessionOffer? = null,
+) {
+    /** The sender's app has the post-quantum ratchet. Only to be believed of a message that opened. */
+    val showsPq: Boolean get() = pq != null || (pqv ?: 0) >= 1
+}
+
+/**
+ * A new session with the post-quantum ratchet, offered in the messages of the running one until the
+ * peer answers in it. It's the new session's first message, with nothing in it.
+ */
+@Serializable
+data class SessionOffer(
+    /** Later offers have higher numbers; an earlier one that comes late counts for nothing. */
+    val number: Long,
+    /** That message's header, as signed into its encryption. */
+    val header: String,
+    /** Its ciphertext (base64). */
+    val body: String,
 )
 
 @Serializable

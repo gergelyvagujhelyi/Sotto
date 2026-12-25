@@ -1,7 +1,6 @@
 # Rotating prekeys for first messages: design
 
-Status, 2026-12-23: the relay part is live (step 1 below), except for `fid` in a key change, which
-comes with the app part (steps 2 and 3, built, not released). First of three steps; the
+Status: in the app since 0.9.0 (steps 1 to 3 below). Requiring it (step 4) is left. First of three steps; the
 [post-quantum ratchet](post-quantum-ratchet.md) and [fresh call keys](fresh-call-keys.md) follow.
 
 ## Summary
@@ -83,10 +82,14 @@ keys it trusts for B, and makes a one-time X25519 pair `EK`.
 SK = HKDF-SHA256(
   ikm  = X25519(IK_A, SPK_B) || X25519(EK_A, IK_B) || X25519(EK_A, SPK_B) || ML-KEM secret to PQSPK_B,
   salt = "Sotto-v3-session",
-  info = "prekey-establishment" || LP(IK_A) || LP(IK_B) || LP(EK_A) || LP(SPK_B) || LP(PQSPK_B) || LP(prekey id),
+  info = "prekey-establishment" || LP(IK_A) || LP(IK_B) || LP(EK_A) || LP(SPK_B) || LP(PQSPK_B) || LP(prekey id)
+         || LP(ML-KEM ciphertext),
   length = 32)
 A: DoubleRatchet.initAlice(SK, SPK_B)      B: DoubleRatchet.initBob(SK, SPK_B pair)
 ```
+
+ML-KEM (FIPS 203) makes its secret from a random value and the public key, not from the ciphertext, so the
+ciphertext goes into `info` too: both sides then agree on everything that was exchanged.
 
 `SPK_B` is also B's first ratchet key, in place of the identity key. `EK_A`'s private key is wiped as
 soon as `SK` exists.
@@ -118,7 +121,7 @@ still has; a reaction, or a message deleted there meanwhile, would show again.
 |---|---|
 | Swaps the prekeys | Refused: the signatures don't match |
 | Hands out an old set | A remembers the newest `created` it has seen per contact and refuses older ones. For a new contact the message may not open, which is only disruption |
-| Hides the prekeys of a contact A has seen them from | A refuses to start without them |
+| Hides the prekeys of a contact A has seen them from, or whose app has shown it has the [post-quantum ratchet](post-quantum-ratchet.md) | A refuses to start without them |
 | Hides the prekeys of a **new** contact | A starts the way it does today. A's init says "no prekeys were offered" (signed), and B, knowing it published some, notes it in Diagnostics (as a possibility: the chat may have begun before B had any) |
 | Refuses a set, keeps it and hands it out later | The owner may see the warning about someone else's keys although nobody has them. A false alarm. First messages sent to that set can't be opened, as if the relay had dropped them |
 
@@ -139,7 +142,8 @@ one the relay accepted.
 | new | old, publishes none | as today |
 | old | new | as today, accepted until prekeys are required |
 
-The relay has to be updated before the app. An old app ignores the new bundle field. After updating,
+The relay has to be updated before the app: on one from before prekeys, two phones that know of each other's
+post-quantum ratchet can't start a new session. An old app ignores the new bundle field. After updating,
 going back to an older app isn't supported: it couldn't open chats started from a prekey.
 
 **Requiring it:** when every account on the relay has published prekeys, a later release refuses new

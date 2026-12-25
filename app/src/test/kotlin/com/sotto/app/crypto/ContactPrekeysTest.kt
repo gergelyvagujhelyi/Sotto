@@ -7,6 +7,9 @@ import com.sotto.app.data.remote.dto.KeyBundleDto
 import com.sotto.app.data.remote.dto.PrekeysDto
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,6 +27,8 @@ class ContactPrekeysTest {
     private lateinit var pqc: BouncyCastlePqcProvider
     private val api = mockk<ApiService>()
     private val dao = mockk<ContactDao>(relaxed = true)
+    private val crypto = mockk<com.sotto.app.domain.repository.CryptoEngine>(relaxed = true)
+    private val messages = mockk<com.sotto.app.domain.repository.MessageRepository>(relaxed = true)
     private var contact: ContactEntity? = null
     private var bundle: KeyBundleDto? = null
     private lateinit var verifier: ContactKeyVerifier
@@ -71,12 +76,44 @@ class ContactPrekeysTest {
         coEvery { api.fetchKeyBundle(any(), any()) } answers { bundle }
         coEvery { dao.getByUserId(any()) } answers { contact }
         coEvery { dao.upsert(any()) } answers { contact = firstArg() }
+        coEvery { dao.takeUpKeys(any(), any(), any(), any(), any(), any(), any()) } answers { takeUp(args) }
         coEvery { dao.prekeysSeen(any(), any(), any()) } answers {
             contact = contact?.takeIf { it.keyFingerprint == secondArg<String>() }
                 ?.let { it.copy(publishesPrekeys = true, prekeysCreated = maxOf(it.prekeysCreated, thirdArg())) } ?: contact
         }
-        verifier = ContactKeyVerifier(api, dao, classical, pqc, mockk(relaxed = true))
+        verifier = ContactKeyVerifier(api, dao, classical, pqc, crypto, { messages })
         contact = bob.verified.toNewContact(verified = true)
+    }
+
+    /** As TAKE_UP_KEYS (TakeUpKeysSqlTest). */
+    private fun takeUp(a: List<Any?>): Int {
+        contact = contact?.takeIf { it.keyFingerprint == a[1] }?.copy(
+            publicIdentityKey = a[2] as ByteArray, publicSigningKey = a[3] as ByteArray, pqcSigningKey = a[4] as ByteArray,
+            keyFingerprint = a[5] as String, endorsedBy = a[6] as String, prekeysCreated = 0,
+        ) ?: return 0
+        return 1
+    }
+
+    @Test
+    fun `new keys leave alone what changed meanwhile`() = runTest {
+        val old = bob
+        val new = Keys()
+        bundle = new.bundle(new.prekeys(1000), from = old)
+        contact = contact!!.copy(groupOnly = true)
+        coEvery { crypto.moveToEndorsedKeys(any(), any(), any()) } answers { contact = contact!!.copy(nickname = "Bosse", groupOnly = false) }
+        val result = known()
+        assertTrue(result.rotated)
+        assertEquals("Bosse", contact!!.nickname)
+        assertFalse(contact!!.groupOnly)
+        assertEquals(new.verified.fingerprintHex, contact!!.keyFingerprint)
+        assertEquals(contact, result.contact)
+
+        // Removed: not brought back, and no line about them.
+        bundle = Keys().bundle(null, from = new)
+        coEvery { crypto.moveToEndorsedKeys(any(), any(), any()) } answers { contact = null }
+        assertEquals(KeyCheck.Unavailable, verifier.check("bob"))
+        assertNull(contact)
+        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob") }
     }
 
     private suspend fun known() = verifier.check("bob") as KeyCheck.Known
@@ -132,6 +169,97 @@ class ContactPrekeysTest {
     }
 
     @Test
+    fun `of several lookups at once, one says the keys changed and all have the new ones`() = runTest {
+        val old = bob
+        val new = Keys()
+        bundle = new.bundle(new.prekeys(1000), from = old)
+        coEvery { dao.takeUpKeys(any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+            kotlinx.coroutines.delay(10)
+            takeUp(args)
+        }
+        val results = List(5) { async { known() } }.awaitAll()
+        assertEquals(1, results.count { it.rotated })
+        assertTrue(results.all { it.contact.keyFingerprint == new.verified.fingerprintHex })
+        assertFalse(known().rotated)
+        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob") }
+    }
+
+    @Test
+    fun `an answer from before the change, compared after it, isn't taken for wrong keys`() = runTest {
+        val old = bob
+        val new = Keys()
+        val changed = new.bundle(new.prekeys(1000), from = old)
+        val slow = kotlinx.coroutines.CompletableDeferred<KeyBundleDto?>()
+        var asked = 0
+        coEvery { api.fetchKeyBundle(any(), any()) } coAnswers { if (asked++ == 0) slow.await() else changed }
+        val first = async { verifier.check("bob") }
+        testScheduler.runCurrent()
+        assertTrue(known().rotated)
+        slow.complete(old.bundle(old.prekeys(1000)))
+        assertEquals(new.verified.fingerprintHex, (first.await() as KeyCheck.Known).contact.keyFingerprint)
+
+        // Keys nobody endorsed stay refused, and are asked for once.
+        asked = 1
+        coEvery { api.fetchKeyBundle(any(), any()) } answers { asked++; Keys().bundle(null) }
+        assertTrue(verifier.check("bob") is KeyCheck.Mismatch)
+        assertEquals(2, asked)
+
+        // Also if the contact is removed meanwhile: the relay's keys aren't taken as someone new's.
+        var reads = 0
+        val stored = contact
+        for (gone in 3..5) {
+            reads = 0
+            coEvery { dao.getByUserId(any()) } answers { stored.takeIf { ++reads < gone }?.let { if (reads == 1) it.copy(keyFingerprint = "older") else it } }
+            assertTrue("gone at read $gone", verifier.check("bob") is KeyCheck.Mismatch)
+        }
+    }
+
+    @Test
+    fun `new keys are noted also when whoever asked is gone, or a first try failed`() = runTest {
+        val old = bob
+        val new = Keys()
+        bundle = new.bundle(new.prekeys(1000), from = old)
+        val stored = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { dao.takeUpKeys(any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+            takeUp(args).also {
+                stored.complete(Unit)
+                kotlinx.coroutines.delay(10)
+            }
+        }
+        val asking = launch { known() }
+        stored.await()
+        asking.cancel()
+        asking.join()
+        io.mockk.coVerify(exactly = 1) { crypto.moveToEndorsedKeys("bob", any(), any()) }
+        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob") }
+
+        bundle = Keys().bundle(null, from = new)
+        coEvery { crypto.moveToEndorsedKeys("bob", any(), any()) } throws IOException("full")
+        try {
+            known()
+            fail("The failure should come through")
+        } catch (_: IOException) {
+        }
+        assertEquals(new.verified.fingerprintHex, contact!!.keyFingerprint)
+        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob") }
+        coEvery { crypto.moveToEndorsedKeys("bob", any(), any()) } returns Unit
+        assertTrue(known().rotated)
+        io.mockk.coVerify(exactly = 2) { messages.keysChanged("bob") }
+    }
+
+    @Test
+    fun `looking only for unchanged keys doesn't take up new ones, but knows the current prekeys`() = runTest {
+        bundle = bob.bundle(bob.prekeys(1000))
+        assertEquals(1000L, verifier.unchangedKeys("bob")!!.toPeerKeys().prekeys!!.createdMs)
+        val before = contact
+        val new = Keys()
+        bundle = new.bundle(new.prekeys(2000), from = bob)
+        assertNull(verifier.unchangedKeys("bob"))
+        assertEquals(before, contact)
+        assertTrue(known().rotated)
+    }
+
+    @Test
     fun `after a key change the dates start over, but prekeys stay required`() = runTest {
         bundle = bob.bundle(bob.prekeys(9_000_000)) // a thief dated it ahead
         known()
@@ -158,8 +286,7 @@ class ContactPrekeysTest {
 
     @Test
     fun `a list with a contact's new keys that comes before this phone knew of them is right`() = runTest {
-        val transport = mockk<com.sotto.app.data.repository.GroupTransport>(relaxed = true)
-        val groupKeys = com.sotto.app.data.repository.GroupKeys(dao, api, verifier, mockk(relaxed = true), { transport })
+        val groupKeys = com.sotto.app.data.repository.GroupKeys(dao, api, verifier, mockk(relaxed = true))
         val new = Keys()
         coEvery { api.fetchKeyBundle(any(), any()) } throws IOException("offline")
         assertEquals(com.sotto.app.domain.model.GroupKeyState.PENDING, groupKeys.ensure("bob", new.verified.fingerprintHex, "Bob"))
@@ -169,7 +296,7 @@ class ContactPrekeysTest {
         assertEquals(com.sotto.app.domain.model.GroupKeyState.MISMATCH, groupKeys.ensure("bob", new.verified.fingerprintHex, "Bob"))
         bundle = new.bundle(null, from = bob)
         assertEquals(com.sotto.app.domain.model.GroupKeyState.OK, groupKeys.ensure("bob", new.verified.fingerprintHex, "Bob"))
-        io.mockk.coVerify(exactly = 1) { transport.keysChanged("bob") }
+        io.mockk.coVerify(exactly = 1) { messages.keysChanged("bob") }
 
         // The same for someone known only through groups: their other groups learn of it as well.
         val third = Keys()
@@ -177,7 +304,7 @@ class ContactPrekeysTest {
         bundle = third.bundle(null, from = new)
         assertEquals(com.sotto.app.domain.model.GroupKeyState.OK, groupKeys.ensure("bob", third.verified.fingerprintHex, "Bob"))
         assertTrue(contact!!.groupOnly && contact!!.wasEndorsedBy(new.verified.fingerprintHex))
-        io.mockk.coVerify(exactly = 2) { transport.keysChanged("bob") }
+        io.mockk.coVerify(exactly = 2) { messages.keysChanged("bob") }
     }
 
     @Test
@@ -200,7 +327,7 @@ class ContactPrekeysTest {
     @Test
     fun `a group member's key change through the group keeps prekeys required`() = runTest {
         contact = bob.verified.toNewContact(verified = false).copy(groupOnly = true, publishesPrekeys = true, prekeysCreated = 9_000_000)
-        val groupKeys = com.sotto.app.data.repository.GroupKeys(dao, api, verifier, mockk(relaxed = true), { mockk(relaxed = true) })
+        val groupKeys = com.sotto.app.data.repository.GroupKeys(dao, api, verifier, mockk(relaxed = true))
         val new = Keys()
 
         bundle = new.bundle(null)

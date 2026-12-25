@@ -347,6 +347,19 @@ class WebRtcEngine(
         }
     }
 
+    /**
+     * The version and cipher of WebRTC's own encryption under Sotto's (DTLS), as its stats give them.
+     * For the log: [onResult] runs on a WebRTC thread, and not at all once closed.
+     */
+    internal fun transportSecurity(onResult: (version: String, cipher: String) -> Unit) {
+        whileOpen<Unit>(Unit) { pc ->
+            pc.getStats(RTCStatsCollectorCallback { report ->
+                val transport = report.statsMap.values.firstOrNull { it.type == "transport" }?.members
+                onResult(transport?.get("tlsVersion") as? String ?: "?", transport?.get("dtlsCipher") as? String ?: "?")
+            })
+        }
+    }
+
     /** ICE's own view of the connection right now; null once closed. */
     fun iceConnectionState(): PeerConnection.IceConnectionState? = whileOpen(null) { pc -> pc.iceConnectionState() }
 
@@ -431,6 +444,16 @@ class WebRtcEngine(
         // Decrypt incoming frames (receivers may arrive later via onAddTrack)
         for (receiver in pc.receivers) {
             setupReceiverFrameCryptor(receiver)
+        }
+    }
+
+    /**
+     * Puts [key] in the place of the one [enableFrameEncryption] installed, for both directions.
+     * Before the other side's description is applied: no audio has gone either way until then.
+     */
+    fun replaceFrameKey(key: ByteArray) = whileOpen<Unit>(Unit) {
+        synchronized(cryptorLock) {
+            check(keyProvider?.setSharedKey(0, key) == true) { "Failed to replace the frame encryption key" }
         }
     }
 

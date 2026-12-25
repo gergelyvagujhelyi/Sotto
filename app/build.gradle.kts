@@ -89,6 +89,37 @@ abstract class NetworkSecurityConfigTask : DefaultTask() {
     }
 }
 
+/**
+ * The post-quantum ratchet's library (native/spqr, Rust), built by [command] there. Needs Rust and
+ * protoc (native/spqr/README.md).
+ */
+abstract class SpqrTask @Inject constructor(private val processes: ExecOperations) : DefaultTask() {
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection
+    @get:Internal abstract val crate: DirectoryProperty
+    @get:Input abstract val command: ListProperty<String>
+    /** Given to the command as its last argument. */
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+    @get:Internal abstract val ndk: Property<String>
+
+    @TaskAction
+    fun build() {
+        processes.exec {
+            workingDir(crate)
+            commandLine(command.get() + outputDirectory.get().asFile.path)
+            if (ndk.isPresent) environment("ANDROID_NDK_HOME", ndk.get())
+            // Android Studio doesn't have the shell's PATH: where rustup and Homebrew (protoc) install.
+            environment("PATH", "${System.getenv("PATH")}:${System.getProperty("user.home")}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin")
+        }
+    }
+}
+
+val spqrCrate = rootProject.layout.projectDirectory.dir("native/spqr")
+fun SpqrTask.from(vararg command: String) {
+    crate.set(spqrCrate)
+    sources.from(spqrCrate.dir("src"), spqrCrate.files("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", command.first()))
+    this.command.set(command.toList())
+}
+
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
@@ -126,8 +157,8 @@ android {
         manifestPlaceholders["inviteHost"] = ownerRelayHost.ifEmpty { "relay.invalid" }
         minSdk = 26
         targetSdk = 35
-        versionCode = 109
-        versionName = "0.8.1"
+        versionCode = 110
+        versionName = "0.9.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -181,6 +212,9 @@ android {
         buildConfig = true
     }
 
+    // Its Java side; the library itself comes from the SpqrTasks below.
+    sourceSets.getByName("main").java.directories.add(spqrCrate.dir("java").asFile.path)
+
     packaging {
         resources {
             // Bouncy Castle's OSGi manifests, one per Java version it targets (9, 11, 15, 17, 23 in 1.87).
@@ -195,6 +229,26 @@ android {
             useLegacyPackaging = true
         }
     }
+}
+
+// The ratchet's library for phones, and for the unit tests on this computer's Java.
+androidComponents {
+    val sdk = sdkComponents.sdkDirectory
+    val forPhones = tasks.register<SpqrTask>("spqrForPhones") {
+        from("./build-android.sh")
+        ndk.set(sdk.map { it.dir("ndk/29.0.14206865").asFile.path })
+    }
+    onVariants { variant ->
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(forPhones, SpqrTask::outputDirectory)
+    }
+}
+val spqrForTests = tasks.register<SpqrTask>("spqrForTests") {
+    from("./build-host.sh")
+    outputDirectory.set(layout.buildDirectory.dir("spqr-host"))
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(spqrForTests)
+    systemProperty("java.library.path", layout.buildDirectory.dir("spqr-host").get().asFile.path)
 }
 
 // Each variant gets its own generated network security config (see NetworkSecurityConfigTask).

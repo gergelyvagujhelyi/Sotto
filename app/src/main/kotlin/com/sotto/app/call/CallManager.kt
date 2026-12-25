@@ -259,6 +259,8 @@ class CallManager @Inject constructor(
         var localGen = 0
         /** Caller: our non-relay candidates sent since the call went direct. */
         var directCandidatesSent = 0
+        /** Caller: its one-time keys for the call's audio, from the offer to the answer ([FreshCallKeys]). */
+        var freshKeys: FreshCallKeys.Pending? = null
         /** Orders the SDP steps of restarts: they suspend, and signals arrive meanwhile. */
         val sdpMutex = Mutex()
         /** The connection's loss: whether it is suspected (the work to get it back runs) and said ([ConnectionLoss]). */
@@ -312,6 +314,8 @@ class CallManager @Inject constructor(
         var network = PushNetwork.UNKNOWN
 
         fun cancel() {
+            freshKeys?.wipe()
+            freshKeys = null
             for (job in listOf(lossJob, showLossJob, listenJob, networkJob, restartTimer, retransmitJob, requestJob, credentialJob, directCheckJob, pairLogJob, audioLogJob, directLossLogJob, sessionJob, toneJob, recoveryJob, peerWatchJob, networkGoneJob, carryOnJob)) {
                 job?.cancel()
             }
@@ -350,6 +354,8 @@ class CallManager @Inject constructor(
     private val timeoutLock = Any()
     /** Per-call cache of derived session keys — cleared in endCall(). */
     private val _callSessionKeys = ConcurrentHashMap<String, SessionKeys>()
+    /** Fingerprints of our and the peer's keys that [_callSessionKeys] were made from. */
+    private val _callFingerprints = ConcurrentHashMap<String, Pair<ByteArray, ByteArray>>()
     /** Track seen signal signatures with timestamps to reject replays.
      *  Entries survive endCall() and are evicted after [SIGNATURE_TTL_MS].
      *  Insertion order (accessOrder=false) so time-based eviction is correct. */
@@ -427,6 +433,12 @@ class CallManager @Inject constructor(
                 callLink.qualityOffered = qualityLevel(highQualityCallsOn())
                 logDebug("Setting up WebRTC for outgoing call")
                 val engine = setupWebRtc(callLink, peerId, direct = callLink.directOffered)
+                val freshKeys = withContext(Dispatchers.Default) { freshCallKeys.start() }
+                if (link !== callLink) {
+                    freshKeys.wipe()
+                    return@launch
+                }
+                callLink.freshKeys = freshKeys
                 logDebug("Creating SDP offer")
                 val sdp = engine.createOffer()
                 if (_callState.value?.callId != callId || link !== callLink) {
@@ -442,6 +454,7 @@ class CallManager @Inject constructor(
                     caps = CAPS_ICE_RESTART,
                     direct = if (callLink.directOffered) 1 else 0,
                     quality = callLink.qualityOffered,
+                    fresh = freshKeys.offer,
                 )
                 // Set before the send: a hangup while it is on its way waits for how it went.
                 val offerOut = CompletableDeferred<Boolean>().also { callLink.offerOut = it }
@@ -594,7 +607,8 @@ class CallManager @Inject constructor(
                     passTurn()
                     val check = keyVerifier.check(signal.senderId)
                     newKeysUnavailable = check is com.sotto.app.crypto.KeyCheck.Unavailable
-                    if (check is com.sotto.app.crypto.KeyCheck.Known && check.rotated) {
+                    // Also if not [rotated]: another check at the same time may have taken up the new keys.
+                    if (check is com.sotto.app.crypto.KeyCheck.Known) {
                         contact = check.contact
                         val rotated = contact
                         valid = withContext(Dispatchers.Default) { cryptoEngine.verify(sigPayload, sig, rotated.publicSigningKey) }
@@ -933,6 +947,8 @@ class CallManager @Inject constructor(
             } catch (e: Exception) {
                 logError("Failed to process ${signal.signalType} payload", e)
                 if (signal.signalType == "call_answer") {
+                    // They have accepted and wait for the connection: tell them it won't come.
+                    if (link?.callId == signal.callId) sendEndSignal(signal.senderId, "call_hangup", signal.callId)
                     endCall(CallStatus.FAILED, signal.callId)
                 }
             }
@@ -986,6 +1002,10 @@ class CallManager @Inject constructor(
                 if (link !== callLink) return@launch
                 applyQuality(callLink, quality)
 
+                // Before the offer applies, so before any audio.
+                val fresh = sdpPayload.fresh?.let { answerFreshKeys(callLink, engine, state.peerId, it) }
+                logFreshKeys(fresh != null)
+
                 val answerSdp = engine.handleRemoteOffer(sdpPayload.sdp)
                 if (link !== callLink) return@launch
                 logDebug("Created answer SDP")
@@ -997,6 +1017,7 @@ class CallManager @Inject constructor(
                     caps = CAPS_ICE_RESTART,
                     direct = if (agreeDirect) 1 else 0,
                     quality = callLink.quality,
+                    fresh = fresh,
                 )
                 val delivered = sendSignal(state.peerId, "call_answer", state.callId, json.encodeToString(answer))
                 if (link !== callLink) return@launch
@@ -1074,6 +1095,7 @@ class CallManager @Inject constructor(
     @Volatile
     private var _pendingOfferPayload: String? = null
     private val callKeys = CallKeyDerivation(keyManager, classicalKeyAgreement, pqcProvider)
+    private val freshCallKeys = FreshCallKeys(classicalKeyAgreement, pqcProvider)
     /** KEM ciphertext received in an incoming call_offer — used by responder to decapsulate. */
     @Volatile
     private var _pendingInboundKemCiphertext: ByteArray? = null
@@ -1140,6 +1162,9 @@ class CallManager @Inject constructor(
         val sdpJson = decryptPayload(signal.senderId, signal.callId, signal.encryptedPayload)
         val sdpPayload = json.decodeFromString<SdpPayload>(sdpJson)
         if (link !== callLink) return
+        // Before the answer applies, so before any audio.
+        takeFreshKeys(callLink, signal.senderId, sdpPayload.fresh)
+        if (link !== callLink) return
         callLink.peerCaps = sdpPayload.caps
         // The answer holds the lower of the two levels; never more than this side asked for.
         applyQuality(callLink, agreedQuality(callLink.qualityOffered, sdpPayload.quality))
@@ -1171,6 +1196,64 @@ class CallManager @Inject constructor(
         finishInitialExchange(callLink)
         requestAudioFocusIfActive(signal.callId)
     }
+
+    /** Callee: this side's one-time keys for the answer to an [offer] with some. The audio's key is made with both. */
+    private suspend fun answerFreshKeys(callLink: CallLink, engine: WebRtcEngine, peerId: String, offer: FreshKeys): FreshKeys {
+        val call = freshCall(callLink, peerId)
+        try {
+            val ours = withContext(Dispatchers.Default) { freshCallKeys.answer(offer, call) }
+            try {
+                check(link === callLink) { "Call ended during setup" }
+                engine.replaceFrameKey(ours.mediaKey)
+                return ours.answer
+            } finally {
+                ours.mediaKey.fill(0)
+            }
+        } finally {
+            call.mediaKey.fill(0)
+        }
+    }
+
+    /** Caller: the audio's key from our one-time keys and the callee's [answer]; an older app sends none. */
+    private suspend fun takeFreshKeys(callLink: CallLink, peerId: String, answer: FreshKeys?) {
+        val ours = callLink.freshKeys
+        callLink.freshKeys = null
+        try {
+            if (answer != null) {
+                val call = freshCall(callLink, peerId)
+                try {
+                    val offered = ours ?: throw SecurityException("Fresh call keys refused: none were offered")
+                    val key = withContext(Dispatchers.Default) { freshCallKeys.finish(offered, answer, call) }
+                    try {
+                        if (link !== callLink) return
+                        checkNotNull(webRtcEngine) { "Call ended during setup" }.replaceFrameKey(key)
+                    } finally {
+                        key.fill(0)
+                    }
+                } finally {
+                    call.mediaKey.fill(0)
+                }
+            }
+            logFreshKeys(answer != null)
+        } finally {
+            ours?.wipe()
+        }
+    }
+
+    /** What the fresh keys are bound to: this call, both sides' keys, and the audio key made from those. */
+    private suspend fun freshCall(callLink: CallLink, peerId: String): FreshCallKeys.Call {
+        val sessionKeys = ensureSessionKeys(peerId)
+        val (mine, theirs) = checkNotNull(_callFingerprints[peerId]) { "Call ended during setup" }
+        return FreshCallKeys.Call(
+            callId = callLink.callId,
+            callerFingerprint = if (callLink.isCaller) mine else theirs,
+            calleeFingerprint = if (callLink.isCaller) theirs else mine,
+            mediaKey = deriveMediaKey(sessionKeys, callLink.callId),
+        )
+    }
+
+    private fun logFreshKeys(fresh: Boolean) =
+        logInfo(if (fresh) "Call keys: made for this call only" else "Call keys: from the long-term keys, the other phone has an older Sotto")
 
     /**
      * Caller: the callee agreed to a direct call. Our candidates gathered so far were held back
@@ -1489,6 +1572,7 @@ class CallManager @Inject constructor(
             keys.receiveKey.fill(0)
         }
         _callSessionKeys.clear()
+        _callFingerprints.clear()
         // The end tone plays in the call's audio, so the audio is let go once it's done. Not for
         // a call that gives way to the peer's (record = false): that one rings at once.
         synchronized(audioLock) {
@@ -1662,7 +1746,10 @@ class CallManager @Inject constructor(
 
     private suspend fun getOrCreateConversationId(contactId: String): String {
         val existing = conversationDao.getByContactId(contactId)
-        if (existing != null) return existing.id
+        if (existing != null) {
+            messages.get().showOwedKeyChange(contactId)
+            return existing.id
+        }
 
         val contact = contactDao.getByUserId(contactId)
         val displayName = contact?.displayName ?: contactId.take(8)
@@ -1679,7 +1766,7 @@ class CallManager @Inject constructor(
                 isEncrypted = true,
                 isApproved = true,
             )
-        )
+        ).also { messages.get().showOwedKeyChange(contactId) }
     }
 
     private suspend fun updateConversationPreview(
@@ -1801,8 +1888,11 @@ class CallManager @Inject constructor(
             val callId = callIdAtStart
             val mediaKey = deriveMediaKey(sessionKeys, callId)
             val callSalt = callId.toByteArray(Charsets.UTF_8)
-            engine.enableFrameEncryption(mediaKey, callSalt)
-            mediaKey.fill(0)
+            try {
+                engine.enableFrameEncryption(mediaKey, callSalt)
+            } finally {
+                mediaKey.fill(0)
+            }
             logDebug("Frame encryption enabled for call $callId")
         } catch (e: Exception) {
             logError("Failed to enable frame encryption", e)
@@ -2208,6 +2298,8 @@ class CallManager @Inject constructor(
                         "(${if (callLink.quality >= CallQuality.HIGH) "HD" else "standard"}, payload with encryption)",
                 )
             }
+            // DTLS 1.3 (FEFC) is what its post-quantum key exchange needs; which one it took isn't in the stats.
+            webRtcEngine?.transportSecurity { version, cipher -> logInfo("WebRTC's own encryption: DTLS $version, $cipher") }
             while (link === callLink) {
                 logInfo("Voice: ${voiceLevelText()}")
                 kotlinx.coroutines.delay(VOICE_LOG_INTERVAL_MS)
@@ -3020,6 +3112,7 @@ class CallManager @Inject constructor(
                 throw IllegalStateException("Call ended while deriving session keys for $peerId")
             }
 
+            _callFingerprints[peerId] = derived.myFingerprint to derived.peerFingerprint
             _callSessionKeys[peerId] = sessionKeys
             // Update CallState so the UI can display the actual crypto stack
             if (sessionKeys.pqcEstablished) {
@@ -3394,9 +3487,17 @@ internal val CallPayloadJson = Json { ignoreUnknownKeys = true }
  * [direct]: the caller proposes a direct call, or the callee agrees to it.
  * [quality]: the sound level ([CallQuality]) the caller wants, or in the answer the lower of
  * the two; older apps leave it out, which reads as standard.
+ * [fresh]: this side's one-time keys for the call's audio ([FreshCallKeys]). Only an older app
+ * leaves them out: the relay can't take them away, as it's all encrypted and signed.
  */
 @Serializable
-internal data class SdpPayload(val sdp: String, val caps: Int = 0, val direct: Int = 0, val quality: Int = 0)
+internal data class SdpPayload(
+    val sdp: String,
+    val caps: Int = 0,
+    val direct: Int = 0,
+    val quality: Int = 0,
+    val fresh: FreshKeys? = null,
+)
 
 @Serializable
 data class IceCandidateDto(

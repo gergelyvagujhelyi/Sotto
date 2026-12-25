@@ -1,0 +1,31 @@
+# Signal's post-quantum ratchet behind a small JNI border (docs/post-quantum-ratchet.md).
+# Links Signal's AGPL-3.0 code. See README.md.
+[package]
+name = "sotto-spqr"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+spqr = { git = "https://github.com/signalapp/SparsePostQuantumRatchet", tag = "v1.7.1" }
+jni = "0.22"
+# Nothing here may log: Signal's code logs its state changes at info and debug.
+log = { version = "0.4", features = ["release_max_level_off"] }
+rand = "0.9"
+
+[dev-dependencies]
+prost = "0.14"
+# Opens Signal's key chains to examples/recovery.rs. Tests and examples only.
+spqr = { git = "https://github.com/signalapp/SparsePostQuantumRatchet", tag = "v1.7.1", features = ["test-utils"] }
+
+[profile.release]
+# A panic has to unwind to the JNI border, which turns it into a Java exception.
+panic = "unwind"
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"

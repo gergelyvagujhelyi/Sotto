@@ -314,6 +314,17 @@ class KeyManager @Inject constructor(
         encryptedPrefs.edit().putLong(CTRL_TS_PREFIX + peerId, timestamp).apply()
     }
 
+    /** When [peerId]'s keys changed, if their chat doesn't show it yet (there was none); else 0. */
+    fun getOwedKeyChange(peerId: String): Long = encryptedPrefs.getLong(KEY_CHANGE_PREFIX + peerId, 0L)
+
+    fun setOwedKeyChange(peerId: String, at: Long) {
+        encryptedPrefs.edit().putLong(KEY_CHANGE_PREFIX + peerId, at).apply()
+    }
+
+    fun clearOwedKeyChange(peerId: String) {
+        encryptedPrefs.edit().remove(KEY_CHANGE_PREFIX + peerId).apply()
+    }
+
     /**
      * Get or create the SQLCipher database encryption key.
      *
@@ -444,9 +455,12 @@ class KeyManager @Inject constructor(
      * Saves the session state [state] (RatchetSessionManager's encoding) as [sessionId]; the
      * caller wipes [state]. Written synchronously: a state lost after a crash rolls the chain
      * back and makes us reuse message keys, which the peer then drops as duplicates.
-     * Returns false if the write failed.
+     * Returns false if the write failed, or without an account: under [wipeAll]'s lock, as in
+     * [savePrekeySecrets].
      */
+    @Synchronized
     fun saveSessionState(sessionId: String, state: ByteArray): Boolean = try {
+        check(hasIdentity()) { "No account to store a session for" }
         sessions.write(sessionFile(sessionId), state)
         true
     } catch (e: Exception) {
@@ -457,13 +471,17 @@ class KeyManager @Inject constructor(
     /** The session state saved as [sessionId], as bytes the caller wipes; null if there is none. */
     fun loadSessionState(sessionId: String): ByteArray? = sessions.read(sessionFile(sessionId))
 
+    /** The ids of all stored session states (not those still stored as up to 0.7.3). */
+    fun sessionStateIds(): List<String> = sessions.names().map { String(decodeHex(it), Charsets.UTF_8) }
+
     fun removeSessionState(sessionId: String) {
         sessions.delete(sessionFile(sessionId))
         removeLegacySessionState(sessionId)
     }
 
-    fun removeAllSessionStates() {
-        sessions.deleteAll()
+    /** All but those with the ids [keep]. */
+    fun removeSessionStatesExcept(keep: Set<String>) {
+        sessions.deleteAllExcept(keep.map { sessionFile(it) }.toSet())
         val editor = encryptedPrefs.edit()
         encryptedPrefs.all.keys
             .filter { it.startsWith(RATCHET_PREFIX) }
@@ -473,6 +491,9 @@ class KeyManager @Inject constructor(
 
     /** A session state as stored up to 0.7.3 (JSON text), for RatchetSessionManager to move over. */
     fun loadLegacySessionState(sessionId: String): String? = encryptedPrefs.getString(RATCHET_PREFIX + sessionId, null)
+
+    fun legacySessionStateIds(): Set<String> =
+        encryptedPrefs.all.keys.filter { it.startsWith(RATCHET_PREFIX) }.mapTo(mutableSetOf()) { it.removePrefix(RATCHET_PREFIX) }
 
     fun removeLegacySessionState(sessionId: String) {
         if (encryptedPrefs.contains(RATCHET_PREFIX + sessionId)) {
@@ -726,6 +747,7 @@ class KeyManager @Inject constructor(
         private const val RECV_KEY_PREFIX = "session_rk_"
         private const val RATCHET_PREFIX = "ratchet_"
         private const val CTRL_TS_PREFIX = "ctrl_ts_"
+        private const val KEY_CHANGE_PREFIX = "key_change_"
         private const val KEY_SESSION_STORAGE_V2 = "session_storage_v2"
         private const val PENDING_PUBLIC_SIGNING = "pending_pub_sign"
         private const val PENDING_PRIVATE_SIGNING = "pending_priv_sign"

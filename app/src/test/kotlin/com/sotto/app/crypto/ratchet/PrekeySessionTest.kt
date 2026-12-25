@@ -6,6 +6,8 @@ import com.sotto.app.crypto.KeyManager
 import com.sotto.app.crypto.PrekeySecrets
 import com.sotto.app.crypto.PublicPrekeys
 import com.sotto.app.crypto.VerifiedKeys
+import com.sotto.app.crypto.hkdfSha256
+import com.sotto.app.crypto.lengthPrefixed
 import com.sotto.app.crypto.prekeyPayload
 import com.sotto.app.data.remote.dto.PrekeysDto
 import com.sotto.app.domain.repository.EncryptedEnvelope
@@ -76,6 +78,9 @@ class PrekeySessionTest {
             engine = RatchetSessionManager(classical, pqc, keyManager).also { it.now = { time } }
         }
 
+        /** 0.8.1's engine, on the same storage. */
+        fun old() = com.sotto.app.crypto.ratchet081.RatchetSessionManager(classical, pqc, keyManager)
+
         val verified = VerifiedKeys(
             userId, identity.publicIdentityKey, identity.publicSigningKey, kem.encapsulationKey, dsa.publicKey,
         )
@@ -131,6 +136,42 @@ class PrekeySessionTest {
             return
         }
         fail("Should have been refused")
+    }
+
+    /** The secret worked out here as docs/prekeys.md writes it, so that code and document can't drift apart. */
+    @Test
+    fun `the secret is the documented one and covers the ML-KEM ciphertext`() = runTest {
+        val alice = Peer("alice")
+        val bob = Peer("bob")
+        bob.publish(ID1)
+        val first = alice.send(bob, "hi")
+        val init = header(first).init!!
+        val ephemeral = Base64.getDecoder().decode(init.ephemeralKey)
+        val ciphertext = Base64.getDecoder().decode(init.kemCiphertext)
+        val own = bob.secrets.getValue(ID1)
+
+        fun open(vararg last: ByteArray): String {
+            val public = listOf(
+                alice.identity.publicIdentityKey, bob.identity.publicIdentityKey, ephemeral,
+                own.x25519Public, own.mlkemPublic, ID1.toByteArray(),
+            ) + last
+            val secret = hkdfSha256(
+                ikm = classical.agree(own.x25519Private, alice.identity.publicIdentityKey) +
+                    classical.agree(bob.identity.privateIdentityKey, ephemeral) +
+                    classical.agree(own.x25519Private, ephemeral) +
+                    pqc.decapsulate(ciphertext, own.mlkemPrivate),
+                salt = "Sotto-v3-session".toByteArray(),
+                info = public.fold("prekey-establishment".toByteArray()) { all, part -> all + lengthPrefixed(part) },
+                length = 32,
+            )
+            val ratchet = DoubleRatchet(classical)
+            val state = ratchet.initBob(secret, DhKeyPair(own.x25519Public.copyOf(), own.x25519Private.copyOf()))
+            return String(ratchet.decrypt(state, header(first), first.ciphertext, first.nonce))
+        }
+
+        assertEquals("hi", open(ciphertext))
+        assertRefused { open() }
+        assertRefused { open(ciphertext.copyOf().also { it[0] = (it[0] + 1).toByte() }) }
     }
 
     @Test
@@ -287,31 +328,29 @@ class PrekeySessionTest {
 
     @Test
     fun `sessions stored by 0_8_1 still open, and an unanswered one is checked first`() = runTest {
-        val alice = Peer("alice")
-        val bob = Peer("bob")
-        val first = alice.send(bob, "1")
-        assertEquals("1", bob.receive(alice, first))
-        for (peer in listOf(alice, bob)) {
-            val name = peer.storage.keys.single()
-            peer.storage[name] = asFormat1(peer.storage[name]!!)
-            peer.restart()
+        // Format 1 is 0.8.1's; format 2, with prekeys, was only in test builds.
+        for (format in 1..2) {
+            val alice = Peer("alice")
+            val bob = Peer("bob")
+            val carol = Peer("carol")
+            bob.old().decrypt(alice.stored(), alice.old().encrypt(bob.keys(), "1".toByteArray()))
+            alice.old().encrypt(carol.keys(), "hello?".toByteArray())
+            for (peer in listOf(alice, bob)) {
+                assertTrue(peer.storage.values.all { it[0].toInt() == 1 })
+                if (format == 2) peer.storage.replaceAll { _, bytes -> asFormat2(bytes) }
+                peer.restart()
+            }
+            assertEquals("2", alice.receive(bob, bob.send(alice, "2")))
+            assertEquals("3", bob.receive(alice, alice.send(bob, "3")))
+            assertFalse(alice.engine.hasSendableSession(carol.stored()))
         }
-        assertEquals("2", alice.receive(bob, bob.send(alice, "2")))
-
-        val carol = Peer("carol")
-        alice.send(carol, "hello?")
-        alice.storage["v2_carol"] = asFormat1(alice.storage["v2_carol"]!!)
-        alice.restart()
-        assertFalse(alice.engine.hasSendableSession(carol.stored()))
     }
 
-    /** A record with one session as format 1 had it: without what format 2 adds at the end of a session. */
-    private fun asFormat1(bytes: ByteArray): ByteArray {
-        assertEquals(2, bytes[0].toInt())
-        val previousCount = 4
-        val added = 4 + 4 + 8 // no prekey id, no one-time key, the time
-        val end = bytes.size - previousCount
-        return byteArrayOf(1) + bytes.copyOfRange(1, end - added) + bytes.copyOfRange(end, bytes.size)
+    /** A record with one session as format 2 had it: format 1 and, at the end of the session, what prekeys need. */
+    private fun asFormat2(bytes: ByteArray): ByteArray {
+        val end = bytes.size - 4 // the count of previous sessions
+        val none = ByteArray(8) { -1 } // no prekey id, no one-time key
+        return byteArrayOf(2) + bytes.copyOfRange(1, end) + none + ByteArray(8) + bytes.copyOfRange(end, bytes.size)
     }
 
     @Test

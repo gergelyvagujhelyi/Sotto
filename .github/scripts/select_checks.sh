@@ -2,7 +2,7 @@
 # Compare the PR merge commit with its base, or the develop push with its previous tip.
 set -euo pipefail
 
-app=false release=false relay=false nginx=false turn=false version_only=false
+app=false release=false relay=false nginx=false turn=false native=false version_only=false
 
 # A file with the release's version numbers blanked out, as it is in commit $1.
 # A versionCode that wouldn't build (a leading zero, too long) stays, so the app is checked.
@@ -47,8 +47,10 @@ if git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
       app=true release=true
     fi
     case "$path" in
-      .github/workflows/checks.yml|.github/scripts/select_checks.sh|.github/scripts/develop_checked.sh|.gitattributes)
-        app=true release=true relay=true nginx=true turn=true ;;
+      .github/workflows/checks.yml|.github/scripts/select_checks.sh|.github/scripts/develop_checked.sh|.github/scripts/install_native_tools.sh|.gitattributes)
+        app=true release=true relay=true nginx=true turn=true native=true ;;
+      native/*.md) native=true ;;
+      native/*) native=true app=true release=true ;;
       app/build.gradle.kts) app=true release=true relay=true ;;
       gradle/*|gradlew*|*.gradle.kts|gradle.properties|app/*.pro|app/src/release/*|.github/scripts/placeholder_google_services.sh)
         app=true release=true ;;
@@ -66,10 +68,10 @@ if git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
   # own. The merge asks again: another pull request may have reached develop in between.
   if [[ $version_only == true && ($app == false || $relay == false) ]] &&
     ! bash "$(dirname "$0")/develop_checked.sh"; then
-    app=true release=true relay=true nginx=true turn=true
+    app=true release=true relay=true nginx=true turn=true native=true
   fi
 else
-  app=true release=true relay=true nginx=true turn=true
+  app=true release=true relay=true nginx=true turn=true native=true
 fi
 
 echo "app=$app"
@@ -77,3 +79,4 @@ echo "release=$release"
 echo "relay=$relay"
 echo "nginx=$nginx"
 echo "turn=$turn"
+echo "native=$native"

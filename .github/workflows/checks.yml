@@ -27,6 +27,7 @@ jobs:
       relay: ${{ steps.select.outputs.relay }}
       nginx: ${{ steps.select.outputs.nginx }}
       turn: ${{ steps.select.outputs.turn }}
+      native: ${{ steps.select.outputs.native }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -58,6 +59,10 @@ jobs:
       # A placeholder: the real Firebase config is a secret only release builds get.
       - name: Placeholder google-services.json
         run: .github/scripts/placeholder_google_services.sh
+
+      # The app contains the post-quantum ratchet's library, and its tests run it.
+      - name: Install protoc, Rust and the NDK
+        run: .github/scripts/install_native_tools.sh
 
       # The release build shrinks the app with R8 (release.yml builds it only at a release): a
       # library update that wants new keep rules breaks it, and its tests and lint don't notice.
@@ -92,6 +97,36 @@ jobs:
             app/build/reports/tests/testDebugUnitTest/
             app/build/reports/lint-results-debug.html
           if-no-files-found: ignore
+
+  # The post-quantum ratchet's library (native/spqr) by itself.
+  native:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: native/spqr
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Install protoc, Rust and the NDK
+        run: ../../.github/scripts/install_native_tools.sh
+
+      - name: Tests, in Rust and through Java
+        run: ./check.sh
+
+      - name: Signal's own tests
+        run: ./test-signal.sh
+
+      - name: Build for phones
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" ./build-android.sh
 
   relay:
     needs: changes

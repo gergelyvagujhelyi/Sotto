@@ -206,6 +206,32 @@ class IdentityKeysTest {
     }
 
     @Test
+    fun `sessions with the old keys go before the key change is over, so a stop in between can't keep them`() = runTest {
+        val staged = stubRotation()
+        val stagedAtClear = mutableListOf<Boolean>()
+        coEvery { cryptoEngine.clearAllSessions() } coAnswers { stagedAtClear += staged() }
+        repo.rotateIdentityKeys()
+        assertEquals(listOf(true, false), stagedAtClear)
+    }
+
+    @Test
+    fun `new keys the relay has are taken into use even if the old sessions can't be cleared first`() = runTest {
+        val staged = stubRotation()
+        var calls = 0
+        coEvery { cryptoEngine.clearAllSessions() } coAnswers { if (calls++ == 0) throw IllegalStateException("unreadable") }
+        io.mockk.mockkStatic(android.util.Log::class)
+        try {
+            every { android.util.Log.w(any<String>(), any<String>()) } returns 0
+            every { android.util.Log.e(any<String>(), any<String>()) } returns 0
+            repo.rotateIdentityKeys()
+        } finally {
+            io.mockk.unmockkStatic(android.util.Log::class)
+        }
+        assertTrue(!staged())
+        assertEquals(2, calls)
+    }
+
+    @Test
     fun `a key change goes on when the screen is left while it waits`() = runTest {
         val staged = stubRotation()
         val wait = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -260,6 +286,14 @@ class IdentityKeysTest {
         assertEquals(false, row!!.groupOnly)
         // A group of ours that lists other keys for them takes these.
         coVerify(exactly = 1) { groups.keysRotated("peer") }
+
+        // Someone removed before, whose prekeys the relay doesn't send now: added all the same, without a session yet.
+        row = null
+        coEvery { keyVerifier.fetchPrekeys(any()) } returns true
+        coEvery { cryptoEngine.ensureSession(any()) } throws com.sotto.app.domain.repository.PrekeysMissingException("peer")
+        repo.addContact(keys.shareCode)
+        assertTrue(row!!.verified)
+        assertEquals(false, row!!.pqcEstablished)
     }
 
     @Test

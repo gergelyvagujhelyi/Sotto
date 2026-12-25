@@ -25,9 +25,6 @@ interface GroupTransport {
      */
     suspend fun seal(peerId: String, plaintext: String): Sealed
 
-    /** [peerId]'s keys changed, endorsed by the old ones, and group code noticed: noted in their chat, and in groups we run. */
-    suspend fun keysChanged(peerId: String)
-
     /** Hands a sealed copy to the relay under [clientMessageId]; a repeat is kept once (messages.py). */
     suspend fun post(peerId: String, sealed: Sealed, clientMessageId: String): SendMessageResponse
 

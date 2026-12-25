@@ -3,6 +3,8 @@ package com.sotto.app.crypto.ratchet
 import com.sotto.app.crypto.AndroidClassicalKeyAgreement
 import com.sotto.app.crypto.BouncyCastlePqcProvider
 import com.sotto.app.crypto.KeyManager
+import com.sotto.app.crypto.PublicPrekeys
+import com.sotto.app.crypto.PrekeySecrets
 import com.sotto.app.domain.repository.KeyPair
 import com.sotto.app.domain.repository.PeerKeys
 import io.mockk.every
@@ -60,7 +62,19 @@ class RatchetKeyHygieneTest {
             engine = RatchetSessionManager(classical, pqc, keyManager)
         }
 
-        fun keys() = PeerKeys(userId, identity.publicIdentityKey, kemPublic)
+        fun keys() = PeerKeys(userId, identity.publicIdentityKey, kemPublic, prekeys)
+
+        /** From here on this peer's keys come with prekeys, as those of every app with the ratchet do. */
+        fun publish() {
+            val x = classical.generateKeyAgreementKeyPair()
+            val k = pqc.generateKemKeyPair()
+            prekeys = PublicPrekeys("0123456789abcdef", 1L, x.first, k.encapsulationKey)
+            every { keyManager.loadPrekeySecrets("0123456789abcdef") } answers {
+                PrekeySecrets(x.first.copyOf(), x.second.copyOf(), k.encapsulationKey.copyOf(), k.decapsulationKey.copyOf())
+            }
+        }
+
+        private var prekeys: PublicPrekeys? = null
     }
 
     @Before
@@ -123,8 +137,8 @@ class RatchetKeyHygieneTest {
 
     @Test
     fun `when every session fails, every session's error is kept`() = runTest {
-        val alice = Peer("alice")
-        val bob = Peer("bob")
+        val alice = Peer("alice").apply { publish() }
+        val bob = Peer("bob").apply { publish() }
         bob.receive(alice, alice.send(bob, "1"))
         alice.receive(bob, bob.send(alice, "2"))
         val heldBack = alice.send(bob, "3")              // old session, delivered late

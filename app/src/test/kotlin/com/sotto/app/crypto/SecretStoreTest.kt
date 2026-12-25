@@ -85,6 +85,17 @@ class SecretStoreTest {
     }
 
     @Test
+    fun `everything stored can be listed, without what a write that was cut off left`() {
+        assertEquals(emptyList<String>(), store().names())
+        store().write("a", signing)
+        store().write("b", identity)
+        File(dir, "c.tmp").writeBytes(ByteArray(3))
+        assertEquals(setOf("a", "b"), store().names().toSet())
+        store().deleteAllExcept(setOf("b"))
+        assertEquals(listOf("b"), dir.list()!!.toList())
+    }
+
+    @Test
     fun `keys can be deleted one by one or all together`() {
         val s = store()
         s.write("priv_sign", signing)

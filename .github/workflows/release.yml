@@ -71,6 +71,15 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
 
+      # For the post-quantum ratchet's library (native/spqr).
+      - name: Install protoc, Rust and the NDK
+        run: .github/scripts/install_native_tools.sh
+
+      # This runs the build code of other people's Rust packages, so before any secret is on the
+      # disk. No full protection: it's the same machine. The packages are pinned (Cargo.lock).
+      - name: Build the post-quantum ratchet's library
+        run: ./gradlew :app:spqrForPhones
+
       - name: Decode google-services.json
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}

@@ -1,6 +1,7 @@
 # Post-quantum ratchet: design
 
-Status: proposal, 2026-12-23. The owner has decided to have it. Nothing here is built.
+Status: in the app since 0.9.0, for new and existing chats. No independent cryptographer has reviewed Sotto's
+part of it yet (step 4 below).
 
 ## Summary
 
@@ -8,9 +9,9 @@ Status: proposal, 2026-12-23. The owner has decided to have it. Nothing here is 
   and each message's key is made from both. Signal calls this the Triple Ratchet.
 - **Use Signal's own Rust code, not a version of ours.** The parts most likely to go wrong are done
   there, and partly machine-checked.
-- It adds about 40 bytes to a message, before encoding. No relay change.
-- Recovery isn't instant: with Signal's standard settings, roughly 80 messages from each person.
-  Sotto can probably cut that to about 10 (see "How fast it recovers").
+- It adds 296 bytes to a message, about 530 characters as sent. No relay change.
+- Recovery isn't instant: if both write about equally, half the simulated chats needed 9 to 17 messages
+  from each person or fewer (see "How fast it recovers").
 - It comes after the prekeys, because turning it on restarts each chat's session once.
 
 ## What it adds
@@ -32,9 +33,9 @@ Status: proposal, 2026-12-23. The owner has decided to have it. Nothing here is 
 - The interface suits Sotto: `initial_state`, `send`, `recv`. State goes in as bytes and comes back as
   new bytes, so it fits decryption that only commits when a message authenticates.
 - **Licence:** AGPL-3.0-only. Sotto is GPL-3.0, and section 13 of the GPLv3 allows combining the two.
-  The AGPL then applies to that part. Sotto's source is already public. The README has to say so.
-- **Cost:** the app gets its first Rust code. That means a small JNI library for arm64-v8a and
-  armeabi-v7a, and Rust in CI and on the build machine (not installed on this Mac today).
+  The AGPL then applies to that part. Sotto's source is already public. The README says so.
+- **Cost:** the app gets its first Rust code: a JNI library for arm64-v8a and armeabi-v7a, about 0.9 MB in
+  the APK for both, and Rust in CI and on the build machine.
 
 Writing it in Kotlin on Bouncy Castle was rejected: Bouncy Castle's normal ML-KEM interface doesn't
 split encapsulation in two the way the protocol needs, and nobody would have checked the result.
@@ -59,30 +60,64 @@ or a new app couldn't start a chat with an old one. Point for the outside review
 
 ```
 ec_mk = today's message key
-pq_mk = key from spqr.send / spqr.recv
-mk    = pq_mk is present ? HKDF-SHA256(ikm = ec_mk, salt = pq_mk, info = "Sotto-triple-ratchet-v1", length = 32)
-                         : ec_mk
+k1..k8 = the keys of 8 calls of spqr.send, or spqr.recv on the 8 pieces in order
+pq_mk = k1 || k2 || ... || k8          (256 bytes)
+mk    = the keys are present ? HKDF-SHA256(ikm = ec_mk, salt = pq_mk, info = "Sotto-triple-ratchet-v1", length = 32)
+                             : ec_mk
 ```
 
-`RatchetHeader` gets one optional field, `pq`: SPQR's message, in base64. The header is already the
-encryption's associated data and is covered by both signatures, so the relay can't change or remove it.
+`RatchetHeader` gets one optional field, `pq`: exactly 8 SPQR messages ("pieces"), in order, each with its
+length, in base64. The header is already the encryption's associated data and is covered by both
+signatures, so the relay can't change or remove it. All 8 pieces have a key or none has (none: until the
+other phone has shown it has the ratchet). If one of them fails, or is empty, the message fails.
 
-Receiving runs both ratchets on copies and commits both only if the message opens. Skipped message
-keys keep `ec_mk`; SPQR keeps its own. Both are needed, so today's 7-day limit still holds.
+Receiving runs both ratchets on copies and commits both only if the message opens.
+
+### Late messages
+
+Today a message may come up to 7 days late, with any number of others in between. SPQR's own memory is
+shorter: it forgets the keys of an epoch once the next but one begins, and 8 pieces per message make
+epochs short. Messages from both people that came in between before a late one no longer opened (200
+chats per line, `examples/late.rs`):
+
+| Who writes | 1 piece: fewest / median | 4 pieces | 8 pieces |
+|---|---|---|---|
+| taking turns | 88 / 130 | 24 / 36 | 16 / 20 |
+| about 3 in a row | 91 / 160 | 30 / 58 | 19 / 44 |
+| one person 5 times as much | 192 / 357 | 52 / 103 | 20 / 60 |
+
+So Sotto keeps more itself, without changing Signal's code:
+
+- When a message shows that others before it are missing (the Double Ratchet skips keys), the SPQR state
+  from just before it is **set aside**, with the numbers of the missing messages.
+- A late message is opened with the state set aside for it. That state stays as it is: like any state, it opens
+  each of them whether or not the others came.
+- A set-aside state is deleted once its messages have come, or with their `ec_mk` after 7 days. At most
+  1 MB per chat is kept, enough for about 140 short gaps. Beyond that the oldest go, those of replaced
+  sessions first.
+- A message that comes after its state was dropped is lost, and shown as one that couldn't be opened. It
+  doesn't count towards a session reset: nothing is out of step.
+- The 7 days need a clean-up of their own, by the clock. Today old skipped keys go only when the same
+  session opens another message, so in a chat that fell silent they'd stay, and the states with them.
+
+Tested in the library: missing messages open after 1,000 others. The price: while a message is missing, a
+stolen phone also gives away that older state. With recordings **and** a quantum computer, its thief could
+open messages from its last epochs, which would otherwise be safe. A question for the outside reviewer.
 
 ### Storage
 
 - `RatchetState` gets the SPQR state as bytes, and the stored record becomes format 3 (prekeys bring
   format 2). Formats 1 and 2 are still read.
-- Those bytes are secret: wiped after use on the Kotlin side. Whether the Rust side wipes its own
-  copies has to be checked.
+- Those bytes are secret: wiped after use on the Kotlin side. Signal's code doesn't wipe its own copies, so
+  our library wipes all memory it frees (`src/wipe.rs`). What was on the stack isn't covered.
 - Going back to an older app loses the sessions, which then have to be set up again.
-- SPQR keeps up to 2,000 keys for late messages by default (about 72 KB). Sotto allows 256 skipped
-  messages, so a lower limit fits. To be set from tests.
+- SPQR keeps up to 2,000 keys for late messages by default. Sotto allows 256 skipped messages, which take
+  2,048 keys with 8 pieces, so the library sets the limit to 4,096. With 256 missing the state was 79 KB,
+  otherwise at most about 6.
 
 ### Errors
 
-A failure in SPQR counts as a failed decryption: the state isn't changed, and after three the existing
+A failure in SPQR counts as a failed decryption (except for a late message whose state was dropped, above): the state isn't changed, and after three the existing
 session reset takes over. A panic in Rust is caught at the JNI border and becomes an exception.
 
 ## How fast it recovers
@@ -96,15 +131,34 @@ SPQR sends an ML-KEM exchange in 32-byte pieces, one per message. My count from 
 If one person never replies, it never recovers. Reactions, unsends and group copies count, as they go
 through the same sessions.
 
-**Sotto can go faster.** Signal keeps messages tiny; Sotto doesn't need to. Each Sotto message could
+**Sotto can go faster.** Signal keeps messages tiny; Sotto doesn't need to. Each Sotto message can
 carry several SPQR messages, say 8: `send` is called 8 times, and the 8 keys all go into `mk`. To SPQR
 this looks like 8 ordinary messages that arrive together.
 
-- Recovery in roughly 10 messages from each person.
-- About 300 bytes per message. The header is base64 twice (the field, then the whole header JSON), so
-  that is about 530 characters as sent. The relay allows 4,096, and a first message already uses about
-  2,200 of that.
-- This use isn't Signal's, so it needs a simulation first and the outside reviewer's attention.
+**Simulated** with Signal's code, v1.7.1 (`native/spqr/examples/recovery.rs`). One phone's ratchet state is copied at
+a random moment. The copy then follows every message, with its own randomness, and is assumed to know every
+X25519 key. It opens a message if it knows the epoch its keys come from, even when it can no longer follow
+the exchange. Counted: messages from both people together until the copy opens no more. 300 runs per line:
+
+| Who writes | Pieces per message | Half recovered after | 95% after | Slowest |
+|---|---|---|---|---|
+| taking turns | 1 / 4 / 8 | 121 / 33 / 17 | 166 / 43 / 23 | 172 / 44 / 24 |
+| about 3 in a row | 1 / 4 / 8 | 141 / 50 / 34 | 206 / 77 / 57 | 261 / 104 / 87 |
+| one person 5 times as much | 1 / 4 / 8 | 335 / 95 / 52 | 466 / 147 / 93 | 578 / 194 / 125 |
+| about 3 in a row, 10% lost | 1 / 4 / 8 | 161 / 56 / 36 | 227 / 83 / 59 | 248 / 110 / 87 |
+
+- Every run recovered. A copy that also knew the phone's later randomness was never shut out (20 of 20), as
+  it should be.
+- What counts is how often the conversation changes sides. A chat where one person writes most is the
+  slowest; more pieces help least when people write several messages in a row.
+- **Take 8.** That is 296 bytes per message (37 each). The header is base64 twice (the field, then the whole
+  header JSON), so about 530 characters as sent. The relay allows 4,096, and a first message already uses
+  about 2,200 of that.
+- On the Note 9 (`examples/speed.rs`), a message's 8 pieces took about 0.2 ms to make or read, and 0.9 ms with
+  256 messages missing; the 32-bit build 0.4 and 1.3. The slowest single one took 11 ms.
+
+The simulation shows how soon the keys move on. It doesn't show that sending 8 pieces at once is safe: that
+use isn't Signal's, and it is a question for the outside reviewer.
 
 ## Older versions and existing chats
 
@@ -115,42 +169,74 @@ continue with it; if it doesn't, that session goes on as today. Old apps ignore 
 **Existing chats.** A running session can't gain a second ratchet, because the two phones never hold
 the same secret at the same moment. So:
 
-1. New apps add `pqv: 1` to their ordinary message headers. Old apps ignore it.
+1. New apps add `pqv: 1` to message headers in sessions without the ratchet. Old apps ignore it.
 2. When a phone has seen that from a contact, and its own identity key is the lower of the two (today's
-   tie rule), it starts a new session with the next message it sends.
-3. The old session stays receive-only for messages on their way, as already happens.
+   tie rule), it looks up the contact's keys and makes a new session from their prekeys. Its messages go on in the
+   running session and carry an offer (`move`): the new session's first message, with nothing in it. No message
+   waits for the lookup. If it fails, it's tried again an hour later at the earliest.
+3. The contact builds the new session from the offer and writes its next message there. That answer moves the
+   first phone too.
+4. The old session stays receive-only for messages on their way, as already happens.
 
-This happens **once** per contact. A new session is weaker until the first reply, which is why the
-prekeys come first.
+This happens **once** per contact. Nothing is written in the new session before it's answered, so an offer that
+can't be used (the contact has deleted those prekeys) costs nothing: the message that brought it opens all the
+same. A new offer replaces it after two weeks, if the contact has written in another session than that one since: until then they may
+have taken it up and not written yet. Offers are numbered and the latest counts, so
+that answers and offers that cross still end in one session.
 
-**No going back.** Once a contact has used it, new sessions with them require it (lowest version 1),
-as Sotto already does for ML-KEM. When everyone has updated, a later release requires it everywhere.
+The keys are checked as for any new session, and there's no offer without prekeys, so the chat never moves to keys
+weaker than those it has. `pqv`, pieces and offers count only in a message that opened, and the encryption and the
+signatures cover them. By holding messages or keys back the relay can put the move off.
+
+An offer makes each of those messages about 3 KB larger until the answer comes.
+
+In a session from before the ratchet, pieces that come are ignored: they do come if a phone updates while the
+other still waits for the first answer. They show that the other has it, so a move follows.
+
+**No going back.** A phone remembers which contacts have the ratchet: any whose pieces or `pqv` came in a
+message that opened. This lasts until the contact's keys are replaced by ones the old keys didn't endorse (a new phone, an app
+set up again). With such a contact:
+
+- Our new sessions start with keys (lowest version 1). A session they began without pieces dates from before they
+  updated and comes late: it's read, but never answered in. (At first it was to be refused. That lost such messages
+  and gained nothing: only the contact's own keys can start one.) Sessions from before the ratchet stay readable
+  until they're retired.
+- **A session that began with keys has them in every message.** It did if we started it so, or if a message
+  that still carries the session's set-up data has keys. The session record keeps that, and our library then
+  neither takes nor sends a message without them. Signal's code alone would: it takes a message sent before the
+  ratchet was settled at any time while it keeps its first epoch.
+- A session the contact began *without* keys is still opened: they may not have heard from us yet, or both may
+  have started at once, and such a message can come late. Our answers in it have keys.
+
+The relay can't use that last rule. The pieces are part of the signed header, so nobody can take them out of
+a message, or keys out of a session, without the contact's own keys. When everyone has updated, a later release
+requires the ratchet everywhere.
 
 ## Tests
 
 - Signal's own test suite, in our CI, for the version we pin
-- old and new apps in every combination, with real 0.8.x headers and stored states
-- messages lost, repeated, late and out of order; both starting at once; thousands of random runs
+- old and new apps in every combination, with 0.8.1's own session code (a copy in the tests, `ratchet081`)
+- messages lost, repeated, late (also after 1,000 others) and out of order; both starting at once; thousands of random runs
 - recovery: copy a phone's state, continue the chat, and show that the copy, *given every X25519
   private key*, stops opening messages; count how many it took
 - a failed or forged message changes neither ratchet; the app killed between any two steps
+- set-aside states are gone after 7 days, also in silent chats and old sessions
 - group chats with many members; time and storage on the Note 9
 - a removed or changed `pq` or `pqv` is refused
 
 ## Order of work
 
-1. Simulate recovery with 1, 4 and 8 pieces per message. No app change.
-2. The Rust library, its JNI border and the CI build, not used by the app yet.
-3. The combined ratchet and its tests, with new sessions only.
-4. **Outside review.** Before any release. This is the one part I'd not ship on my review alone.
-5. Release; then the one-time switch for existing chats in a second release.
+1. ~~Simulate recovery with 1, 4 and 8 pieces per message.~~ Done: 8.
+2. ~~The Rust library, its JNI border and the CI build, not used by the app yet.~~ Done: `native/spqr`.
+3. ~~The combined ratchet and its tests, with new sessions only.~~ Done: `PostQuantum.kt`, `DoubleRatchet.kt`,
+   `RatchetSessionManager.kt`.
+4. **Outside review.** Still to do. It was planned before the first release; 0.9.0 came out without it.
+5. ~~Release, with the one-time switch for existing chats.~~ Done: 0.9.0.
 6. Require it once everyone has updated.
 
 ## Open points
 
 - Who does the outside review, and what it may cost.
-- 1, 4 or 8 pieces per message: after the simulation.
-- How much the library adds to the APK: after step 2.
 
 ## Sources
 

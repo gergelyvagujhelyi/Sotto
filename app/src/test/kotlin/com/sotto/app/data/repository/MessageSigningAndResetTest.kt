@@ -3,9 +3,11 @@ package com.sotto.app.data.repository
 import android.content.Context
 import com.sotto.app.R
 import com.sotto.app.crypto.ContactKeyVerifier
+import com.sotto.app.crypto.KeyCheck
 import com.sotto.app.crypto.KeyManager
 import com.sotto.app.crypto.PqcProvider
 import com.sotto.app.crypto.SessionResetSender
+import com.sotto.app.domain.repository.PeerKeys
 import com.sotto.app.data.local.dao.BlockedUserDao
 import com.sotto.app.data.local.dao.ContactDao
 import com.sotto.app.data.local.dao.ConversationDao
@@ -31,6 +33,7 @@ import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -159,6 +162,56 @@ class MessageSigningAndResetTest {
         coEvery { contactDao.getByUserId("peer") } returns pqcContact
         coEvery { cryptoEngine.hasSendableSession(any()) } returns true
         coEvery { cryptoEngine.encrypt(any(), any()) } returns EncryptedEnvelope(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6))
+    }
+
+    @Test
+    fun `no message waits for the keys that move a running chat to a new session`() = runTest {
+        stubSendableSession()
+        coEvery { cryptoEngine.moveNeedsKeys(any()) } returns true
+        repo.moveLookupGapMs = 0
+        coEvery { apiService.sendMessage(any()) } returns SendMessageResponse("relay-1", 2_000L)
+        val hang = kotlinx.coroutines.CompletableDeferred<com.sotto.app.crypto.VerifiedKeys?>()
+        coEvery { keyVerifier.unchangedKeys("peer") } coAnswers { hang.await() }
+        repo.sendMessage("conv", "peer", "Hej", null)
+        coVerify(exactly = 1) { apiService.sendMessage(any()) }
+        val keys = PeerKeys("peer", ByteArray(44) { 1 }, ByteArray(8) { 2 })
+        hang.complete(mockk(relaxed = true) { every { toPeerKeys() } returns keys })
+        coVerify(timeout = 5_000) { cryptoEngine.offerMove(keys) }
+
+        coEvery { keyVerifier.unchangedKeys("peer") } throws java.io.IOException("down")
+        repo.sendMessage("conv", "peer", "Hej", null)
+        coVerify(timeout = 5_000, exactly = 2) { keyVerifier.unchangedKeys("peer") }
+        coVerify(exactly = 2) { apiService.sendMessage(any()) }
+    }
+
+    @Test
+    fun `new keys found elsewhere while a message is sealed don't make it fail`() = runTest {
+        stubSendableSession()
+        coEvery { apiService.sendMessage(any()) } returns SendMessageResponse("relay-1", 2_000L)
+        val changed = pqcContact.copy(publicIdentityKey = ByteArray(44) { 9 })
+        val newKeys = PeerKeys("peer", changed.publicIdentityKey, ByteArray(8) { 2 })
+        coEvery { cryptoEngine.encrypt(match { it.publicIdentityKey.contentEquals(pqcContact.publicIdentityKey) }, any()) } answers {
+            // The sessions have moved to the new keys, the contact not yet.
+            coEvery { cryptoEngine.hasSendableSession(any()) } returns false
+            throw SecurityException("No ML-KEM key")
+        }
+        coEvery { keyVerifier.check("peer") } returns
+            KeyCheck.Known(mockk(relaxed = true) { every { toPeerKeys() } returns newKeys }, changed, rotated = false)
+        repo.sendMessage("conv", "peer", "Hej", null)
+        coVerify(exactly = 1) { cryptoEngine.encrypt(newKeys, any()) }
+        coVerify(exactly = 1) { apiService.sendMessage(any()) }
+    }
+
+    @Test
+    fun `a message signed with new keys opens although another check has just taken them up`() = runTest {
+        val changed = pqcContact.copy(publicIdentityKey = ByteArray(44) { 9 }, publicSigningKey = ByteArray(44) { 8 })
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
+        coEvery { cryptoEngine.verify(any(), any(), any()) } answers { thirdArg<ByteArray>().contentEquals(changed.publicSigningKey) }
+        coEvery { keyVerifier.check("peer") } returns KeyCheck.Known(mockk(relaxed = true), changed, rotated = false)
+        coEvery { cryptoEngine.decrypt(any(), any()) } returns "Hej".toByteArray()
+        coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("m1"))
+        repo.fetchPendingAndWait()
+        coVerify(exactly = 1) { cryptoEngine.decrypt(match { it.publicIdentityKey.contentEquals(changed.publicIdentityKey) }, any()) }
     }
 
     // ── ML-DSA signing ──────────────────────────────────────────────────────
@@ -373,6 +426,18 @@ class MessageSigningAndResetTest {
 
         coVerify(exactly = 1) { messageDao.insert(match<MessageEntity> { it.id == "m2" && it.state == MessageState.DECRYPT_FAILED.name }) }
         coVerify(exactly = 1) { sessionResetSender.send("peer", any(), any()) }
+    }
+
+    @Test
+    fun `a message whose keys were deleted shows as unopenable at once, without a session reset`() = runTest {
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
+        coEvery { cryptoEngine.decrypt(any(), any()) } throws com.sotto.app.domain.repository.LostMessageException("late")
+        coEvery { apiService.fetchPendingMessages() } returns (1..5).map { chatDto("m$it") } andThen emptyList()
+
+        repo.fetchPendingAndWait()
+
+        coVerify(exactly = 5) { messageDao.insert(match { it.state == MessageState.DECRYPT_FAILED.name }) }
+        coVerify(exactly = 0) { sessionResetSender.send(any(), any(), any()) }
     }
 
     @Test
@@ -650,7 +715,7 @@ class MessageSigningAndResetTest {
     }
 
     @Test
-    fun `a session reset signed with new, endorsed keys tells the groups`() = runTest {
+    fun `a session reset signed with new, endorsed keys is applied`() = runTest {
         coEvery { contactDao.getByUserId("peer") } returns pqcContact
         val rotated = pqcContact.copy(publicSigningKey = ByteArray(32) { 9 })
         // Only the new keys verify it.
@@ -662,7 +727,102 @@ class MessageSigningAndResetTest {
         repo.fetchPendingAndWait()
 
         coVerify(exactly = 1) { cryptoEngine.resetSession("peer") }
-        coVerify(exactly = 1) { groupRepo.keysRotated("peer") }
+    }
+
+    /** The key change a chat still owes, as [KeyManager] keeps it. */
+    private fun stubOwed(): () -> Long {
+        var owed = 0L
+        every { keyManager.getOwedKeyChange("peer") } answers { owed }
+        every { keyManager.setOwedKeyChange("peer", any()) } answers { owed = secondArg() }
+        every { keyManager.clearOwedKeyChange("peer") } answers { owed = 0 }
+        return { owed }
+    }
+
+    private fun keyLines(times: Int) = coVerify(exactly = times) {
+        messageDao.insert(match { it.state == MessageState.KEY_ROTATED_REMOTE.name && it.conversationId == "conv" })
+    }
+
+    @Test
+    fun `new keys are noted in the chat, and in one deleted before only once there is a new one`() = runTest {
+        val owed = stubOwed()
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
+        coEvery { conversationDao.getByContactId("peer") } returns conversation(true)
+        repo.keysChanged("peer")
+        keyLines(1)
+        assertEquals(0L, owed())
+
+        coEvery { conversationDao.getByContactId("peer") } returns null
+        repo.keysChanged("peer")
+        coVerify(exactly = 0) { conversationDao.getOrInsert(any()) }
+        keyLines(1)
+        coVerify(exactly = 2) { groupRepo.keysRotated("peer") }
+
+        // Their next message makes the chat, and that has the line.
+        coEvery { conversationDao.getOrInsert(any()) } answers {
+            coEvery { conversationDao.getByContactId("peer") } returns conversation(true)
+            "conv"
+        }
+        coEvery { cryptoEngine.verify(any(), any(), any()) } returns true
+        coEvery { cryptoEngine.decrypt(any(), any()) } returns "Hej".toByteArray()
+        coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("m1"))
+        repo.fetchPendingAndWait()
+        keyLines(2)
+        assertEquals(0L, owed())
+    }
+
+    @Test
+    fun `a line about new keys that can't be written stays owed, and one for a group's member isn't`() = runTest {
+        val owed = stubOwed()
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
+        coEvery { conversationDao.getByContactId("peer") } returns conversation(true)
+        coEvery { messageDao.insert(any()) } throws java.io.IOException("full")
+        repo.keysChanged("peer")
+        assertTrue(owed() > 0)
+        // Their next message finds the chat, and the line goes in with it.
+        coEvery { messageDao.insert(any()) } returns Unit
+        coEvery { cryptoEngine.verify(any(), any(), any()) } returns true
+        coEvery { cryptoEngine.decrypt(any(), any()) } returns "Hej".toByteArray()
+        coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("m1"))
+        repo.fetchPendingAndWait()
+        assertEquals(0L, owed())
+
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact.copy(groupOnly = true)
+        repo.keysChanged("peer")
+        assertEquals(0L, owed())
+    }
+
+    @Test
+    fun `a change that comes while an older one's line is written gets its own`() = runTest {
+        val owed = stubOwed()
+        keyManager.setOwedKeyChange("peer", 1)
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
+        coEvery { conversationDao.getByContactId("peer") } returns conversation(true)
+        val lines = mutableListOf<MessageEntity>()
+        coEvery { messageDao.insert(any()) } coAnswers {
+            kotlinx.coroutines.delay(10)
+            lines += firstArg<MessageEntity>()
+        }
+        val before = System.currentTimeMillis()
+        val older = launch { repo.showOwedKeyChange("peer") }
+        testScheduler.runCurrent()
+        repo.keysChanged("peer")
+        older.join()
+        assertEquals(2, lines.map { it.id }.toSet().size)
+        assertEquals(0L, owed())
+        // Dated when written: a history limit would delete one from back then.
+        assertTrue(lines.all { it.timestamp >= before })
+
+        // The older one's line done, a newer change whose line failed is still owed.
+        keyManager.setOwedKeyChange("peer", 1)
+        coEvery { messageDao.insert(any()) } coAnswers {
+            if (!firstArg<MessageEntity>().id.endsWith("-1")) throw java.io.IOException("full")
+            kotlinx.coroutines.delay(10)
+        }
+        val again = launch { repo.showOwedKeyChange("peer") }
+        testScheduler.runCurrent()
+        repo.keysChanged("peer")
+        again.join()
+        assertTrue(owed() > 1)
     }
 
     // ── Message requests bring text only ────────────────────────────────────
