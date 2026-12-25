@@ -154,19 +154,23 @@ class Metrics:
 metrics = Metrics()
 
 
-_PRESSURE = "/proc/pressure"
+_PROC = "/proc"
 
 
 def machine_waits() -> dict[str, float] | None:
     """How long, in seconds since it started, something on this machine has been held up waiting
-    for its disk and for memory (Linux's pressure figures: memory taken away and read back in is
-    in both). None where they can't be had."""
+    for its disk, for memory (memory taken away and read back in is in both) and for a processor
+    (Linux's pressure figures), and "stolen": how long its processors, added up, were ready to run
+    but the cloud ran someone else's machine on them. None where they can't be had."""
     try:
         waits = {}
-        for name in ("io", "memory"):
-            with open(f"{_PRESSURE}/{name}") as f:
+        for name in ("io", "memory", "cpu"):
+            with open(f"{_PROC}/pressure/{name}") as f:
                 # some avg10=0.00 avg60=0.00 avg300=0.00 total=2537382
                 waits[name] = int(f.readline().rsplit("total=", 1)[1]) / 1e6
+        with open(f"{_PROC}/stat") as f:
+            # cpu user nice system idle iowait irq softirq steal ..., in hundredths of a second
+            waits["stolen"] = int(f.readline().split()[8]) / 100
         return waits
     except (OSError, ValueError, IndexError):
         return None
@@ -200,7 +204,10 @@ class SendTimer:
         if total < SLOW_SEND_SECONDS:
             return
         now = machine_waits() if self._waits else None
-        waited = f"disk {now['io'] - self._waits['io']:.2f} s, memory {now['memory'] - self._waits['memory']:.2f} s" if now else "unknown"
+        waited = ", ".join(
+            f"{label} {now[name] - self._waits[name]:.2f} s"
+            for name, label in (("io", "disk"), ("memory", "memory"), ("cpu", "processor"), ("stolen", "stolen"))
+        ) if now else "unknown"
         steps = ", ".join(f"{step} {duration:.2f}" for step, duration in self.steps.items())
         logger.info("Slow send: %.2f s (%s); the machine waited meanwhile: %s", total, steps, waited)
 
