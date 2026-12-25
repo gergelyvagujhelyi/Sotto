@@ -1,0 +1,317 @@
+package com.sotto.app.data.repository
+
+import android.content.Context
+import com.sotto.app.crypto.ContactKeyVerifier
+import com.sotto.app.crypto.KeyManager
+import com.sotto.app.crypto.PqcProvider
+import com.sotto.app.crypto.SessionResetSender
+import com.sotto.app.data.local.dao.BlockedUserDao
+import com.sotto.app.data.local.dao.ContactDao
+import com.sotto.app.data.local.dao.ConversationDao
+import com.sotto.app.data.local.dao.MessageDao
+import com.sotto.app.data.local.entity.ContactEntity
+import com.sotto.app.data.local.entity.ConversationEntity
+import com.sotto.app.data.local.entity.MessageEntity
+import com.sotto.app.data.remote.ApiService
+import com.sotto.app.data.remote.dto.PendingMessageDto
+import com.sotto.app.domain.model.ProfilePayload
+import com.sotto.app.domain.model.ReactionPayload
+import com.sotto.app.domain.repository.CryptoEngine
+import com.sotto.app.notification.ChatNotificationManager
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkAll
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * Deleting a chat, rejecting a request, removing a contact or blocking just as something from them
+ * is being taken in (#154). It was looked at before that, and stored after: it brought a rejected
+ * request back, or lay in a chat that was gone.
+ */
+class DeleteWhileReceivingTest {
+    private val conversationDao = mockk<ConversationDao>(relaxed = true)
+    private val contactDao = mockk<ContactDao>(relaxed = true)
+    private val blockedUserDao = mockk<BlockedUserDao>(relaxed = true)
+    private val apiService = mockk<ApiService>(relaxed = true)
+    private val cryptoEngine = mockk<CryptoEngine>(relaxed = true)
+    private val keyManager = mockk<KeyManager>(relaxed = true)
+    private val pqcProvider = mockk<PqcProvider>(relaxed = true)
+    private val notifications = mockk<ChatNotificationManager>(relaxed = true)
+    private val messageDao = mockk<MessageDao>(relaxed = true)
+    private val arrivals = ArrivalTurn()
+    private lateinit var repo: MessageRepositoryImpl
+    private lateinit var chats: ConversationRepositoryImpl
+
+    /** The rows, as the database holds them. */
+    private var contact: ContactEntity? = ContactEntity(
+        userId = "peer", displayName = "Astrid",
+        publicIdentityKey = ByteArray(32) { 1 }, publicSigningKey = ByteArray(32) { 2 },
+        pqcSigningKey = ByteArray(1952) { 3 },
+    )
+    private var chat: ConversationEntity? = null
+    private var blocked = false
+    private val rows = mutableMapOf<String, MessageEntity>()
+
+    private fun chat(approved: Boolean) = ConversationEntity(
+        id = "conv", contactId = "peer", contactDisplayName = "Astrid", lastMessagePreview = null,
+        lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true, isApproved = approved,
+    )
+
+    private fun b64(bytes: ByteArray) = java.util.Base64.getEncoder().encodeToString(bytes)
+
+    @Before
+    fun setUp() {
+        mockkStatic(android.util.Base64::class)
+        every { android.util.Base64.encodeToString(any(), any()) } answers { b64(firstArg()) }
+        every { android.util.Base64.decode(any<String>(), any()) } answers {
+            java.util.Base64.getDecoder().decode(firstArg<String>())
+        }
+        mockkStatic(android.util.Log::class)
+        every { android.util.Log.w(any(), any<String>()) } returns 0
+        every { android.util.Log.e(any(), any(), any()) } returns 0
+        every { android.util.Log.i(any(), any()) } returns 0
+
+        every { keyManager.getUserId() } returns "me"
+        every { keyManager.getLastControlTimestamp(any()) } returns 0L
+        coEvery { cryptoEngine.verify(any(), any(), any()) } returns true
+        every { pqcProvider.verify(any(), any(), any()) } returns true
+        coEvery { cryptoEngine.sessionInfo(any()) } returns null
+        coEvery { contactDao.getByUserId("peer") } answers { contact }
+        coEvery { contactDao.upsert(any()) } answers { contact = firstArg() }
+        coEvery { contactDao.delete("peer") } answers { contact = null }
+        coEvery { blockedUserDao.isBlocked("peer") } answers { blocked }
+        coEvery { blockedUserDao.block(any()) } answers { blocked = true }
+        coEvery { conversationDao.getByContactId("peer") } answers { chat }
+        coEvery { conversationDao.getByIdOnce(any()) } answers { chat?.takeIf { it.id == firstArg<String>() } }
+        coEvery { conversationDao.getOrInsert(any()) } answers { (chat ?: firstArg<ConversationEntity>().also { chat = it }).id }
+        coEvery { conversationDao.delete(any()) } answers { if (chat?.id == firstArg<String>()) chat = null }
+        coEvery { messageDao.getById(any()) } answers { rows[firstArg()] }
+        coEvery { messageDao.insert(any()) } answers { firstArg<MessageEntity>().let { rows[it.id] = it } }
+        coEvery { messageDao.deleteAllForConversation(any()) } answers {
+            rows.values.removeAll { it.conversationId == firstArg<String>() }
+        }
+
+        repo = MessageRepositoryImpl(
+            messageDao = messageDao,
+            conversationDao = conversationDao,
+            contactDao = contactDao,
+            apiService = apiService,
+            cryptoEngine = cryptoEngine,
+            keyManager = keyManager,
+            pqcProvider = pqcProvider,
+            sessionResetSender = mockk<SessionResetSender>(relaxed = true),
+            notificationManager = notifications,
+            keyVerifier = mockk<ContactKeyVerifier>(relaxed = true) {
+                coEvery { check("peer") } returns com.sotto.app.crypto.KeyCheck.Unknown(
+                    com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(1184) { 4 }, ByteArray(1952) { 3 }),
+                )
+            },
+            settingsRepository = javax.inject.Provider { throw IllegalStateException("no settings in this test") },
+            blockedUserDao = blockedUserDao,
+            contactNames = mockk<ContactNameStore>(relaxed = true),
+            mediaStore = mockk<com.sotto.app.data.media.MediaStore>(relaxed = true),
+            fileDrop = mockk<com.sotto.app.data.media.FileDrop>(relaxed = true),
+            transfers = mockk<com.sotto.app.worker.FileTransfers>(relaxed = true),
+            context = mockk<Context>(relaxed = true),
+            groups = javax.inject.Provider { mockk<GroupRepositoryImpl>(relaxed = true) },
+            resend = mockk<com.sotto.app.worker.ResendScheduler>(relaxed = true),
+            backgroundOffers = mockk<com.sotto.app.connection.BackgroundOfferStore>(relaxed = true),
+            receiveRetries = ReceiveRetries.inMemory(),
+            deliveryLog = mockk<com.sotto.app.connection.DeliveryLog>(relaxed = true),
+            calls = javax.inject.Provider { mockk(relaxed = true) },
+            arrivals = arrivals,
+        )
+        chats = ConversationRepositoryImpl(
+            conversationDao = conversationDao,
+            messageDao = messageDao,
+            contactDao = contactDao,
+            notificationManager = dagger.Lazy { notifications },
+            blockedUserDao = blockedUserDao,
+            messages = dagger.Lazy { repo },
+            arrivals = arrivals,
+        )
+    }
+
+    @After
+    fun tearDown() = unmockkAll()
+
+    private fun incoming(id: String, signature: String = b64(ByteArray(64))) = PendingMessageDto(
+        messageId = id, senderId = "peer",
+        encryptedBody = b64(byteArrayOf(1, 2, 3)), nonce = b64("""{"dh":"x"}""".toByteArray()),
+        signature = signature, pqcSignature = b64(ByteArray(8)), timestamp = 1_000L,
+    )
+
+    private suspend fun receive(text: String, message: PendingMessageDto = incoming("m1")) {
+        coEvery { cryptoEngine.decrypt(any(), any()) } returns text.toByteArray()
+        coEvery { apiService.fetchPendingMessages() } returns listOf(message)
+        repo.fetchPendingAndWait()
+    }
+
+    /**
+     * [remove] is asked for first and [text] comes in while it waits: both wait for a turn that is
+     * going on, the message with its look at the sender already behind it.
+     */
+    private fun TestScope.removedWhileReceiving(
+        text: String,
+        message: PendingMessageDto = incoming("m1"),
+        remove: suspend () -> Unit,
+    ) {
+        val other = CompletableDeferred<Unit>()
+        launch { arrivals.take { other.await() } }
+        runCurrent()
+        launch { remove() }
+        runCurrent()
+        val receiving = launch { receive(text, message) }
+        runCurrent()
+        assertTrue("The message waits for its turn", receiving.isActive)
+        other.complete(Unit)
+        runCurrent()
+        assertTrue(receiving.isCompleted)
+    }
+
+    private fun nothingLeft() {
+        assertEquals(null, chat)
+        assertTrue(rows.isEmpty())
+        coVerify(exactly = 0) { notifications.showMessageNotification(any(), any(), any(), any(), any(), any()) }
+        // Taken all the same: the relay needn't send it again.
+        coVerify { apiService.acknowledgeMessages(match { "m1" in it.messageIds }) }
+    }
+
+    @Test
+    fun `a message on its way as its request is rejected doesn't bring the request back`() = runTest {
+        chat = chat(approved = false)
+        removedWhileReceiving("Hej") { chats.rejectMessageRequest("conv") }
+
+        nothingLeft()
+        assertEquals(null, contact)
+    }
+
+    @Test
+    fun `a message on its way as its request is blocked doesn't bring the request back`() = runTest {
+        chat = chat(approved = false)
+        removedWhileReceiving("Hej") { chats.blockUser("peer", "Astrid") }
+
+        nothingLeft()
+        assertEquals(null, contact)
+    }
+
+    @Test
+    fun `a message on its way as its contact is removed doesn't bring them back`() = runTest {
+        chat = chat(approved = true)
+        removedWhileReceiving("Hej") { chats.removeContact("peer") }
+
+        nothingLeft()
+        assertEquals(null, contact)
+    }
+
+    @Test
+    fun `a message on its way as a contact is blocked isn't stored in their chat`() = runTest {
+        chat = chat(approved = true)
+        removedWhileReceiving("Hej") { chats.blockUser("peer", "Astrid") }
+
+        assertEquals("conv", chat?.id)
+        assertTrue(rows.isEmpty())
+        coVerify(exactly = 0) { notifications.showMessageNotification(any(), any(), any(), any(), any(), any()) }
+    }
+
+    /** The contact stays, and what they write after the delete starts a new chat: it isn't lost. */
+    @Test
+    fun `a message on its way as its chat is deleted starts a new chat`() = runTest {
+        chat = chat(approved = true)
+        removedWhileReceiving("Hej") { chats.deleteConversation("conv") }
+
+        assertNotEquals(null, chat)
+        assertNotEquals("conv", chat?.id)
+        assertEquals(chat?.id, rows["m1"]?.conversationId)
+        coVerify { notifications.showMessageNotification("peer", any(), "Hej", chat!!.id, any(), any()) }
+    }
+
+    @Test
+    fun `a delete waits for a message being stored, and takes it with the chat, also when its screen goes`() = runTest {
+        chat = chat(approved = true)
+        val storing = CompletableDeferred<Unit>()
+        coEvery { conversationDao.updatePreview(any(), any(), any(), any()) } coAnswers { storing.await() }
+        val receiving = launch { receive("Hej") }
+        runCurrent()
+        assertEquals("conv", rows["m1"]?.conversationId)
+
+        val delete = launch { chats.deleteConversation("conv") }
+        runCurrent()
+        assertEquals("conv", chat?.id)
+        delete.cancel()
+        storing.complete(Unit)
+        receiving.join()
+        delete.join()
+
+        assertEquals(null, chat)
+        assertTrue(rows.isEmpty())
+        // After the message's own.
+        io.mockk.coVerifyOrder {
+            notifications.showMessageNotification("peer", any(), "Hej", "conv", any(), any())
+            notifications.cancelNotification("conv", "peer")
+        }
+    }
+
+    @Test
+    fun `a name on its way as its contact is removed makes no new request`() = runTest {
+        removedWhileReceiving(ProfilePayload.encode("Astrid")) { chats.removeContact("peer") }
+
+        nothingLeft()
+    }
+
+    @Test
+    fun `a message that can't be shown doesn't bring a rejected request back`() = runTest {
+        chat = chat(approved = false)
+        removedWhileReceiving("", incoming("m1", signature = "")) { chats.rejectMessageRequest("conv") }
+
+        nothingLeft()
+    }
+
+    private fun reactionToOwnMessage(): String {
+        chat = chat(approved = true)
+        rows["own"] = MessageEntity(
+            id = "own", conversationId = "conv", senderId = "me", recipientId = "peer", encryptedBody = ByteArray(0),
+            nonce = ByteArray(0), plaintext = "Hej", state = "SENT", timestamp = 1L, expiresAt = null, isOutgoing = true,
+        )
+        coEvery { messageDao.getOutgoingIds("conv", any()) } returns listOf("own")
+        return ReactionPayload.encode(ReceiptManager.relayMessageId("me", "own"), "\u2764\ufe0f", mine = false)
+    }
+
+    @Test
+    fun `a reaction on its way as its chat is deleted posts no notification for it`() = runTest {
+        removedWhileReceiving(reactionToOwnMessage()) { chats.deleteConversation("conv") }
+
+        nothingLeft()
+        coVerify(exactly = 0) { messageDao.setTheirReaction(any(), any()) }
+    }
+
+    @Test
+    fun `a reaction with nothing deleted is stored and notified`() = runTest {
+        removedWhileReceiving(reactionToOwnMessage()) { }
+
+        coVerify { messageDao.setTheirReaction("own", any()) }
+        coVerify { notifications.showMessageNotification("peer", any(), any(), "conv", isReaction = true, reactionTo = "own") }
+    }
+
+    @Test
+    fun `someone blocked as their first message comes in doesn't become a contact`() = runTest {
+        contact = null
+        removedWhileReceiving("Hej") { chats.blockUser("peer", "Astrid") }
+
+        nothingLeft()
+        assertEquals(null, contact)
+    }
+}

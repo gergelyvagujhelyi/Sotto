@@ -86,6 +86,10 @@ interface ContactDao {
     @Query("UPDATE contacts SET verifiedByCall = 1 WHERE userId = :userId AND keyFingerprint = :fingerprint")
     suspend fun markVerifiedByCall(userId: String, fingerprint: String): Int
 
+    /** Their session is post-quantum. A targeted UPDATE: rewriting the row brought back a contact removed meanwhile. */
+    @Query("UPDATE contacts SET pqcEstablished = 1 WHERE userId = :userId AND pqcEstablished = 0")
+    suspend fun setPqcEstablished(userId: String)
+
     @Query("UPDATE contacts SET inPersonWarned = 1 WHERE userId = :userId")
     suspend fun setInPersonWarned(userId: String): Int
 
