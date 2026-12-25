@@ -534,6 +534,9 @@ class GroupRepositoryImpl @Inject constructor(
         }
     }
 
+    /** Members whose Sotto was found too old for a new session, and when. */
+    private val outdatedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     private suspend fun deliverClaimed(start: GroupOutboxEntity) {
         var copy = groupDao.getCopy(start.id) ?: return
         if (copy.state != COPY_QUEUED && copy.state != COPY_SEALED) return
@@ -564,7 +567,13 @@ class GroupRepositoryImpl @Inject constructor(
                     }
                 }
                 val packet = copy.packet ?: throw IllegalStateException("Copy without a packet")
+                // Found too old a moment ago: not asked for again with each of their copies.
+                if (outdatedAt[copy.recipientId]?.let { kotlin.math.abs(env.now() - it) < OUTDATED_KEEP_MS } == true) {
+                    groupDao.setWaiting(copy.id, COPY_FAILED, ERROR_OUTDATED, env.now())
+                    return
+                }
                 val sealed = transport.get().seal(copy.recipientId, packet)
+                outdatedAt.remove(copy.recipientId)
                 // Kept before it leaves: from here a retry sends exactly these bytes.
                 groupDao.setSealed(copy.id, sealed.ciphertext, sealed.nonce, sealed.signature, sealed.pqcSignature, keepPacket = sealed.usesPrekeys, env.now())
                 copy = groupDao.getCopy(copy.id) ?: return
@@ -582,10 +591,12 @@ class GroupRepositoryImpl @Inject constructor(
             noteIfSlow(copy, postedAt)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
+        } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
+            outdatedAt[copy.recipientId] = env.now()
+            groupDao.setWaiting(copy.id, COPY_FAILED, ERROR_OUTDATED, env.now())
         } catch (e: Exception) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w(TAG, "Copy to ${copy.recipientId.take(8)} failed: ${e.message}")
-            val error = if (e is com.sotto.app.domain.repository.PrekeysMissingException) ERROR_OUTDATED else e.message?.take(120) ?: e.javaClass.simpleName
-            groupDao.setFailed(copy.id, COPY_FAILED, error, env.now())
+            groupDao.setFailed(copy.id, COPY_FAILED, e.message?.take(120) ?: e.javaClass.simpleName, env.now())
         }
     }
 
@@ -1831,12 +1842,13 @@ class GroupRepositoryImpl @Inject constructor(
         const val ERROR_KEYS = "keys"
         /** A copy waiting for the member's keys (the relay couldn't be asked). */
         const val ERROR_NO_KEYS = "no_keys"
-        /** The member's Sotto is older than 0.9.0. Tried again, as they may update. */
+        /** The member's Sotto is older than 0.9.0. Tried again without counting, as they may update. */
         const val ERROR_OUTDATED = "outdated"
         private val COPY_RANK = mapOf(COPY_QUEUED to 0, COPY_SEALED to 1, COPY_FAILED to 1, COPY_SENT to 2, COPY_DELIVERED to 3, COPY_READ to 4, COPY_SKIPPED to 5)
         private const val SEND_PARALLELISM = 4
         private const val OUTBOX_BATCH = 200
         private const val MAX_CONTROL_ATTEMPTS = 12
+        private const val OUTDATED_KEEP_MS = 60_000L
 
         /** How long an unsend waits for a copy of its message that is being posted. */
         private const val IN_FLIGHT_WAIT_MS = 30_000L

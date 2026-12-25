@@ -176,6 +176,8 @@ class RatchetSessionManager @Inject constructor(
                 throw e
             }
 
+            candidate.readOnly = readOnly
+
             // Authenticated: adopt the new session.
             record.rememberTag(init.sessionTag)
             val current = record.current
@@ -655,7 +657,7 @@ class RatchetSessionManager @Inject constructor(
         // session they write in that has the ratchet is better than ours without it.
         val offered = record.offerTag
         if (working.sessionTag == offered ||
-            offered == null && working.pq != null && working.sendingChainKey != null && record.current?.let(::canMove) == true
+            offered == null && !working.readOnly && working.pq != null && working.sendingChainKey != null && record.current?.let(::canMove) == true
         ) record.makeCurrent(working)
         header.move?.let { acceptOffer(peer, record, working, it) }
         record.limitSetAside()
@@ -812,6 +814,7 @@ class RatchetSessionManager @Inject constructor(
         w.long(state.prekeysCheckedAt)
         w.bytes(state.pq)
         w.bool(state.pqRequired)
+        w.bool(state.readOnly)
         w.int(state.setAside.size)
         for (aside in state.setAside) {
             w.bytes(aside.state)
@@ -903,6 +906,7 @@ class RatchetSessionManager @Inject constructor(
             prekeysCheckedAt = if (format >= 2) r.long() else 0,
             pq = if (format >= 3) r.bytesOrNull() else null,
             pqRequired = format >= 3 && r.bool(),
+            readOnly = format >= 5 && r.bool(),
             setAside = if (format < 3) mutableListOf() else {
                 MutableList(r.int().also { require(it in 0..MAX_SET_ASIDE) { "Bad count of states set aside" } }) {
                     SetAside(r.bytes(), decodeMessages(r).toMutableSet())

@@ -336,7 +336,7 @@ class ChatViewModel @Inject constructor(
                 }
             } catch (e: Exception) {
                 Log.w("ChatViewModel", "Sending file failed: ${e.message}")
-                _sendError.value = UiText.res(R.string.chat_error_send_file)
+                _sendError.value = sendFailure(e, R.string.chat_error_send_file)
             }
         }
     }
@@ -571,8 +571,8 @@ class ChatViewModel @Inject constructor(
         } catch (e: Exception) {
             Log.w("ChatViewModel", "Sending media failed: ${e.message}")
             // The message stays in the chat as "Not delivered · Tap to retry" if it got that far.
-            _sendError.value = UiText.res(
-                if (media.kind == com.sotto.app.domain.model.MediaKind.VOICE) R.string.chat_error_send_voice else R.string.chat_error_send_photo,
+            _sendError.value = sendFailure(
+                e, if (media.kind == com.sotto.app.domain.model.MediaKind.VOICE) R.string.chat_error_send_voice else R.string.chat_error_send_photo,
             )
             false
         }
@@ -648,7 +648,7 @@ class ChatViewModel @Inject constructor(
             try {
                 messageRepository.sendReaction(message, contactId, next)
             } catch (e: Exception) {
-                _sendError.value = UiText.res(R.string.chat_error_send_reaction)
+                _sendError.value = sendFailure(e, R.string.chat_error_send_reaction)
             }
         }
     }

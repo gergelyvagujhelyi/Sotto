@@ -185,6 +185,55 @@ class MessageSigningAndResetTest {
         }
     }
 
+    private fun failed(id: String, to: String = "peer") = MessageEntity(
+        id = id, conversationId = "c-$to", senderId = "me", recipientId = to, plaintext = "hi",
+        encryptedBody = ByteArray(0), nonce = ByteArray(0), expiresAt = null,
+        state = MessageState.FAILED.name, timestamp = System.currentTimeMillis() - 1_000, isOutgoing = true,
+    )
+
+    @Test
+    fun `messages to a contact with an old Sotto are tried once a run and start no new one`() = runTest {
+        stubSendableSession()
+        val keys = com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(8) { 4 }, ByteArray(1952) { 3 })
+        coEvery { cryptoEngine.hasSendableSession(any()) } returns false
+        coEvery { keyVerifier.check(any()) } returns KeyCheck.Known(keys, pqcContact, rotated = false)
+        coEvery { cryptoEngine.encrypt(any(), any()) } throws com.sotto.app.domain.repository.PrekeysMissingException("peer")
+        val waiting = listOf(failed("m1"), failed("m2"), failed("m3"), failed("m4", to = "other"))
+        coEvery { messageDao.getFailedOutgoingSince(any()) } returns waiting
+        for (m in waiting) coEvery { messageDao.getById(m.id) } returns m
+        coEvery { messageDao.claimState(any(), any(), any()) } returns 1
+        assertTrue("still waiting", repo.resendFailed())
+        coVerify(exactly = 1) { keyVerifier.check("peer") }
+        coVerify(exactly = 1) { keyVerifier.check("other") }
+        verify(exactly = 0) { resendScheduler.schedule() }
+    }
+
+    @Test
+    fun `a file for a contact with an old Sotto isn't uploaded`() = runTest {
+        val keys = com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(8) { 4 }, ByteArray(1952) { 3 })
+        coEvery { cryptoEngine.hasSendableSession(any()) } returns false
+        coEvery { keyVerifier.check("peer") } returns KeyCheck.Known(keys, pqcContact, rotated = false)
+        val file = failed("f1").copy(mediaKind = "file", mediaKey = ByteArray(32), mediaState = "uploading")
+        coEvery { messageDao.getById("f1") } returns file
+        coEvery { messageDao.claimState(any(), any(), any()) } returns 1
+        try {
+            repo.retryFailed("f1")
+            fail("Can't go")
+        } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
+        }
+        coVerify { messageDao.updateState("f1", MessageState.FAILED.name) }
+        verify(exactly = 0) { transfers.upload(any()) }
+
+        // The job itself, had it started before.
+        coEvery { messageDao.getById("f1") } returns file.copy(state = MessageState.SENDING.name)
+        try {
+            repo.finishSend("f1")
+            fail("Can't go")
+        } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
+        }
+        coVerify(exactly = 0) { apiService.sendMessage(any()) }
+    }
+
     @Test
     fun `no message waits for the keys that move a running chat to a new session`() = runTest {
         stubSendableSession()

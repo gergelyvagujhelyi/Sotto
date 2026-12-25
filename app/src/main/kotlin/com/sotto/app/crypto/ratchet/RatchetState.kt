@@ -56,6 +56,8 @@ data class RatchetState(
     var pq: ByteArray? = null,
     /** The session began with post-quantum keys: a message of it without them is refused, and never sent. */
     var pqRequired: Boolean = false,
+    /** The peer began it without our prekeys or the post-quantum ratchet: read, but never answered in. */
+    var readOnly: Boolean = false,
     /** States of the post-quantum ratchet kept for messages that are missing, oldest first. */
     val setAside: MutableList<SetAside> = mutableListOf(),
     /** Missing messages (as in [skippedMessageKeys]) whose keys are gone, oldest first. */
@@ -110,6 +112,7 @@ data class RatchetState(
         prekeysCheckedAt = prekeysCheckedAt,
         pq = pq?.copyOf(),
         pqRequired = pqRequired,
+        readOnly = readOnly,
         setAside = setAside.mapTo(mutableListOf()) { SetAside(it.state.copyOf(), it.missing.toMutableSet()) },
         lost = lost.toMutableList(),
     )

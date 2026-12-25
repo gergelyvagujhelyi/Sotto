@@ -43,6 +43,7 @@ class SettingsRepositoryImpl @Inject constructor(
     private val pushTokenRepository: com.sotto.app.domain.repository.PushTokenRepository,
     private val relayConfig: com.sotto.app.connection.RelayConfig,
     private val receiveRetries: ReceiveRetries,
+    private val owedNames: OwedNames,
 ) : SettingsRepository {
 
     override fun getPrivacySettings(): Flow<PrivacySettings> {
@@ -136,6 +137,7 @@ class SettingsRepositoryImpl @Inject constructor(
         messageDao.deleteAll()
         // Counted decrypt tries name message ids, in a file of their own.
         receiveRetries.clearAll()
+        owedNames.clearAll()
         // Call endings not sent yet name the old account's contacts: not for a new account to send.
         com.sotto.app.call.OwedEndSignals.forget(context)
         // Voice messages and photos are files beside the database.

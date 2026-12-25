@@ -73,6 +73,9 @@ class GroupRepositoryTest {
         var unanswered = false
         /** Sealing for these finds an endorsed key change (as MessageRepositoryImpl.recordRemoteRotation reports it). */
         val rotatedOnSeal = mutableSetOf<String>()
+        /** Their Sotto is too old for a new session; how often we found out. */
+        val outdated = mutableSetOf<String>()
+        var outdatedFound = 0
         val uploads = mutableListOf<List<String>>()
         val deletedAttachments = mutableListOf<String>()
         /** Notifications brought up to date after an unsend, by group title. */
@@ -82,6 +85,10 @@ class GroupRepositoryTest {
             override suspend fun seal(peerId: String, plaintext: String): GroupTransport.Sealed {
                 // As the real channel: only to someone whose keys are pinned on this phone.
                 contactDao.getByUserId(peerId) ?: throw SecurityException("No keys pinned for $peerId")
+                if (peerId in outdated) {
+                    outdatedFound++
+                    throw com.sotto.app.domain.repository.PrekeysMissingException(peerId)
+                }
                 seals[peerId] = (seals[peerId] ?: 0) + 1
                 if (peerId in rotatedOnSeal) repo.keysRotated(peerId)
                 return GroupTransport.Sealed(plaintext.toByteArray(), byteArrayOf(seals[peerId]!!.toByte()), "sig", "pq", usesPrekeys = unanswered)
@@ -599,6 +606,26 @@ class GroupRepositoryTest {
         assertEquals(String(sealedBefore), relay.posted.single().plaintext)
         fetchAll()
         assertEquals(1, cecilia.texts(id).size)
+    }
+
+    @Test
+    fun `a member with an old Sotto gets what waits for them however often it was tried, once they update`() = runTest {
+        val id = fika()
+        astrid.outdated += "cecilia"
+        repeat(3) { astrid.repo.sendText(id, "Fika $it?") }
+        assertEquals("asked once, not with each message", 1, astrid.outdatedFound)
+        val copy = astrid.groupDao.getCopiesForMessage(astrid.messageDao.messagesIn(id).first().id).single { it.recipientId == "cecilia" }
+        assertEquals(GroupRepositoryImpl.ERROR_OUTDATED, copy.lastError)
+        repeat(20) {
+            relay.clock += 61_000
+            assertTrue(astrid.repo.flushOutbox())
+        }
+        assertEquals("once a run", 21, astrid.outdatedFound)
+        astrid.outdated.clear()
+        relay.clock += 61_000
+        assertFalse(astrid.repo.flushOutbox())
+        fetchAll()
+        assertEquals(3, cecilia.texts(id).size)
     }
 
     @Test

@@ -465,6 +465,8 @@ class MessageRepositoryImpl @Inject constructor(
             sendFileDirectFirst(entity, me, token)
             return
         }
+        // Before the upload: it takes data and allowance, for nothing if no message can follow it.
+        requireSession(entity.recipientId)
         val ready = try {
             ensureUploaded(entity)
         } catch (e: com.sotto.app.data.remote.ApiHttpException) {
@@ -960,7 +962,7 @@ class MessageRepositoryImpl @Inject constructor(
 
         // A file (or HD copy) goes up in the background; the message follows when it's there.
         if (usesStore(entity)) {
-            transfers.upload(messageId)
+            uploadOrRefuse(messageId, recipientId)
             return entity.toDomain()
         }
 
@@ -1310,7 +1312,7 @@ class MessageRepositoryImpl @Inject constructor(
         if (usesStore(entity)) {
             // Its upload resumes in the background, then the message goes.
             messageDao.setMediaState(messageId, com.sotto.app.domain.model.FileState.UPLOADING.wire)
-            transfers.upload(messageId)
+            uploadOrRefuse(messageId, entity.recipientId)
             return
         }
 
@@ -1341,7 +1343,9 @@ class MessageRepositoryImpl @Inject constructor(
             updateConversationPreview(entity.conversationId, entity.recipientId, messageDao.previewOf(entity, context), response.timestamp)
         } catch (e: Exception) {
             messageDao.updateState(messageId, MessageState.FAILED.name)
-            resend.schedule()
+            // Not for a contact with an old Sotto: a new run in 30 s, again and again, would look
+            // their keys up all day. The one that's waiting backs off.
+            if (e !is com.sotto.app.domain.repository.PrekeysMissingException) resend.schedule()
             throw e
         }
     }
@@ -1369,9 +1373,14 @@ class MessageRepositoryImpl @Inject constructor(
         val now = System.currentTimeMillis()
         // The same rule the chat shows "Not sent yet · Sends when connected" by (AutoResend).
         suspend fun due() = resendDue(now)
+        // Contacts whose Sotto is too old: one lookup each is enough for a run.
+        val outdated = mutableSetOf<String>()
         for (message in due()) {
+            if (message.recipientId in outdated) continue
             try {
                 retryFailed(message.id)
+            } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
+                outdated += message.recipientId
             } catch (_: Exception) {
                 // Still failed; the worker tries again later.
             }
@@ -1456,6 +1465,31 @@ class MessageRepositoryImpl @Inject constructor(
             recordSessionPqcStatus(peerId)
             envelope
         }
+    }
+
+    /** Throws if a message to [peerId] would need a new session and none can start now. */
+    private suspend fun requireSession(peerId: String) {
+        val contact = contactDao.getByUserId(peerId)
+        if (contact != null && cryptoEngine.hasSendableSession(PeerKeys(peerId, contact.publicIdentityKey))) return
+        if (verifiedKeysForNewSession(peerId).toPeerKeys().prekeys == null) {
+            throw com.sotto.app.domain.repository.PrekeysMissingException(peerId)
+        }
+    }
+
+    /**
+     * Starts [messageId]'s upload in the background, or fails it at once if the contact's Sotto is too
+     * old, so the chat can say so. Any other problem is the job's, which tries again.
+     */
+    private suspend fun uploadOrRefuse(messageId: String, recipientId: String) {
+        try {
+            requireSession(recipientId)
+        } catch (e: com.sotto.app.domain.repository.PrekeysMissingException) {
+            messageDao.updateState(messageId, MessageState.FAILED.name)
+            throw e
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        }
+        transfers.upload(messageId)
     }
 
     private val moveLookups =

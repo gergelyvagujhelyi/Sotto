@@ -145,6 +145,9 @@ class FakeGroupDao : GroupDao {
     override suspend fun setFailed(id: String, state: String, error: String?, now: Long) {
         open(id)?.let { outbox[id] = it.copy(state = state, attempts = it.attempts + 1, lastError = error, updatedAt = now) }
     }
+    override suspend fun setWaiting(id: String, state: String, error: String, now: Long) {
+        open(id)?.let { outbox[id] = it.copy(state = state, lastError = error, updatedAt = now) }
+    }
     override suspend fun setArrived(id: String, state: String, now: Long) {
         setSent(id, now)
         outbox[id]?.let { outbox[id] = it.copy(state = state) }

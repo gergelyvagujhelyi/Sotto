@@ -147,7 +147,9 @@ going back to an older app isn't supported: it couldn't open chats started from 
 
 **Required** since the version after 0.9.1: no new session without prekeys. A session begun without them is read,
 not refused: only messages already sent would be lost. One of ours that began without them and wasn't answered
-is replaced before the next message. Chats already running stay, and move to a session from
+is replaced before the next message. If the relay hides the prekeys of a phone with the new version from one on 0.9.0 or 0.9.1,
+that one may go on in the session it began, which the other only reads, until it updates or looks the prekeys
+up again after a week: all of it is read, but its messages start from the long-term keys that long. Chats already running stay, and move to a session from
 prekeys with the [post-quantum ratchet](post-quantum-ratchet.md).
 
 ## Relay

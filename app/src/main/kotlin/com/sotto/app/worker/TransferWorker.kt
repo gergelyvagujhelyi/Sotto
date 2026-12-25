@@ -82,8 +82,9 @@ class TransferWorker @AssistedInject constructor(
             Log.w(TAG, "Transfer failed (attempt ${runAttemptCount + 1}): ${e.message}")
             // The relay said no for good (no storage, too large, allowance used up): no retries.
             // A direct transfer that failed has said so; the store is the fallback, not a retry.
+            // A contact whose Sotto is too old has to update first.
             // One nobody tapped gets one try: waiting to try again, it would keep a tap from starting it.
-            val final = direct || automatic || (e is com.sotto.app.data.remote.ApiHttpException && isFinal(e))
+            val final = direct || automatic || e is com.sotto.app.domain.repository.PrekeysMissingException || (e is com.sotto.app.data.remote.ApiHttpException && isFinal(e))
             if (!final && runAttemptCount < MAX_RETRIES) {
                 Result.retry()
             } else {

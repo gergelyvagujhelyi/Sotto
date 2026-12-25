@@ -246,6 +246,10 @@ interface GroupDao {
     @Query("UPDATE group_outbox SET state = :state, attempts = attempts + 1, lastError = :error, updatedAt = :now WHERE id = :id AND state NOT IN ('delivered', 'read')")
     suspend fun setFailed(id: String, state: String, error: String?, now: Long)
 
+    /** As [setFailed], for a reason that takes the member a while (an old Sotto): not counted as a try. */
+    @Query("UPDATE group_outbox SET state = :state, lastError = :error, updatedAt = :now WHERE id = :id AND state NOT IN ('delivered', 'read')")
+    suspend fun setWaiting(id: String, state: String, error: String, now: Long)
+
     /**
      * The recipient has it ([state] delivered or read): as [setSent], also if the relay's answer
      * was lost. The others here leave such a copy alone: its receipt can overtake that answer.

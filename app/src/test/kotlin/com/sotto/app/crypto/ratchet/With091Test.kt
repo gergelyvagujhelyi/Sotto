@@ -25,6 +25,7 @@ import org.junit.Test
 class With091Test {
     private val classical = AndroidClassicalKeyAgreement()
     private lateinit var pqc: BouncyCastlePqcProvider
+    private var time = System.currentTimeMillis()
 
     private inner class Peer(val userId: String, private var version: Int) {
         private val identity = classical.generateSigningKeyPair().let { sign ->
@@ -67,8 +68,8 @@ class With091Test {
                         io.mockk.coEvery { hasSendableSession(any()) } returns false
                     }
                 }
-                91 -> com.sotto.app.crypto.ratchet091.RatchetSessionManager(classical, pqc, keyManager)
-                else -> RatchetSessionManager(classical, pqc, keyManager)
+                91 -> com.sotto.app.crypto.ratchet091.RatchetSessionManager(classical, pqc, keyManager).also { it.now = { time } }
+                else -> RatchetSessionManager(classical, pqc, keyManager).also { it.now = { time } }
             }
         }
 
@@ -114,6 +115,7 @@ class With091Test {
         for ((from, to) in listOf(a to b, b to a)) {
             val env = from.send(to, "x")
             assertNotNull(header(env).pq)
+            assertEquals("both write in one session", null, header(env).init)
             assertEquals("x", to.receive(from, env))
         }
     }
@@ -176,7 +178,36 @@ class With091Test {
             assertEquals("answer", old.receive(new, answer))
             assertEquals("2", new.receive(old, second))
             chat(old, new)
+            // By its tie rule 0.9.1 may stay in its own session, which we never answer in: until it
+            // looks our prekeys up again after a week, or is updated.
+            new.hidden = false
+            if (it % 2 == 0) old.update(92) else time += RatchetSessionManager.PREKEY_CHECK_MS + 1
+            chat(old, new)
             assertHasRatchet(old, new)
+        }
+    }
+
+    @Test
+    fun `a session begun without our prekeys isn't answered in after its second message either`() = runTest {
+        // A chat from before the ratchet, where it's the other's turn to offer a move.
+        var old = Peer("old", 81)
+        var new = Peer("new", 81)
+        while (new.lower(old)) {
+            old = Peer("old", 81)
+            new = Peer("new", 81)
+        }
+        chat(old, new)
+        old.update(91)
+        new.update(92)
+        new.hidden = true
+        old.reset(new)
+        for (n in 1..3) {
+            val env = old.send(new, "$n")
+            assertEquals(true, header(env).init!!.noPrekeys)
+            assertNotNull(header(env).pq)
+            assertEquals("$n", new.receive(old, env))
+            if (n == 2) new.update(92) // stored as such too
+            assertEquals("not in that session", null, header(new.send(old, "x")).pq)
         }
     }
 
@@ -192,6 +223,8 @@ class With091Test {
             assertEquals("a", new.receive(old, a))
             new.hidden = false
             chat(old, new, rounds = 6)
+            old.update(92)
+            chat(old, new)
             assertHasRatchet(old, new)
         }
     }

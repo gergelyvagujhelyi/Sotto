@@ -28,11 +28,13 @@ class ResendWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val messages: MessageRepository,
+    private val sendMyName: com.sotto.app.domain.usecase.SendMyNameUseCase,
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
         val waiting = try {
-            messages.resendFailed()
+            val waiting = messages.resendFailed()
+            sendMyName.sendOwed() || waiting
         } catch (e: Exception) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("Resend", "Resend failed: ${e.message}")
             true
