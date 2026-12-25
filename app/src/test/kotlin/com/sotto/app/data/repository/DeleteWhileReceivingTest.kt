@@ -334,6 +334,57 @@ class DeleteWhileReceivingTest {
         assertEquals(false, wentBack)
     }
 
+    /** Accepted while offline, so their keys were never saved: no contact, but no request either. */
+    @Test
+    fun `a message on its way as an accepted chat without a contact is deleted starts a new chat`() = runTest {
+        contact = null
+        chat = chat(approved = true)
+        removedWhileReceiving("Hej") { chats.deleteConversation("conv") }
+
+        assertNotEquals(null, chat)
+        assertNotEquals("conv", chat?.id)
+        assertEquals(chat?.id, rows["m1"]?.conversationId)
+    }
+
+    @Test
+    fun `a contact removed right after their file offer was stored isn't added again by the answer`() = runTest {
+        chat = chat(approved = true)
+        val storing = CompletableDeferred<Unit>()
+        coEvery { conversationDao.updatePreview(any(), any(), any(), any()) } coAnswers { storing.await() }
+        val receiving = launch { receive(com.sotto.app.domain.model.FilePayload.encode("", ByteArray(32), "Kvitto.pdf", "application/pdf", 10, "", direct = true)) }
+        runCurrent()
+        assertEquals("direct", rows["m1"]?.mediaState)
+        val remove = launch { chats.removeContact("peer") }
+        runCurrent()
+        // The removal, next in turn, is done before the answer is looked at.
+        coEvery { blockedUserDao.isBlocked("peer") } coAnswers { kotlinx.coroutines.yield(); blocked }
+        storing.complete(Unit)
+        receiving.join()
+        remove.join()
+
+        assertEquals(null, contact)
+        assertEquals(null, chat)
+        coVerify(exactly = 0) { apiService.sendMessage(any()) }
+    }
+
+    /** The same, removed a step later: the answer itself doesn't save them either. */
+    @Test
+    fun `word about a file to someone who isn't a contact any more saves no contact`() = runTest {
+        chat = chat(approved = true)
+        rows["m1"] = MessageEntity(
+            id = "m1", conversationId = "conv", senderId = "peer", recipientId = "me", encryptedBody = ByteArray(0),
+            nonce = ByteArray(0), plaintext = "", state = "SEEN", timestamp = 1L, expiresAt = null, isOutgoing = false,
+            mediaKind = "file", mediaState = "ready",
+        )
+        // The store's copy comes for a file that is here: the sender is told again that we have it.
+        coEvery { apiService.deleteAttachment(any()) } answers { contact = null }
+        receive(com.sotto.app.domain.model.FileUpdatePayload.encode("m1", STORE_ID), incoming("m2"))
+
+        assertEquals(null, contact)
+        coVerify { apiService.deleteAttachment(STORE_ID) }
+        coVerify(exactly = 0) { apiService.sendMessage(any()) }
+    }
+
     private fun reactionToOwnMessage(): String {
         chat = chat(approved = true)
         rows["own"] = MessageEntity(
@@ -367,5 +418,9 @@ class DeleteWhileReceivingTest {
 
         nothingLeft()
         assertEquals(null, contact)
+    }
+
+    private companion object {
+        const val STORE_ID = "3f2b5c1e111142228333944455556666"
     }
 }
