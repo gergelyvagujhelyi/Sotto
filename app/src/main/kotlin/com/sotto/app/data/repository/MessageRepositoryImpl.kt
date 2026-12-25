@@ -46,9 +46,11 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Instant
@@ -1441,7 +1443,23 @@ class MessageRepositoryImpl @Inject constructor(
      * there is one; otherwise starts a new session with server keys that passed
      * [ContactKeyVerifier] (never raw server output).
      */
-    private suspend fun encryptFor(peerId: String, plaintext: ByteArray, allowFirstUse: Boolean = true): EncryptedEnvelope {
+    private suspend fun encryptFor(peerId: String, plaintext: ByteArray, allowFirstUse: Boolean = true): EncryptedEnvelope =
+        notingOutdated(peerId) { encryptWithSession(peerId, plaintext, allowFirstUse) }
+
+    /** Contacts whose Sotto was too old for a new session the last time one was needed: the chat says what a message waits for. */
+    private val outdatedContacts = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+
+    override fun observeOutdated(contactId: String): Flow<Boolean> =
+        outdatedContacts.map { contactId in it }.distinctUntilChanged()
+
+    private inline fun <T> notingOutdated(peerId: String, block: () -> T): T = try {
+        block().also { outdatedContacts.update { it - peerId } }
+    } catch (e: com.sotto.app.domain.repository.PrekeysMissingException) {
+        outdatedContacts.update { it + peerId }
+        throw e
+    }
+
+    private suspend fun encryptWithSession(peerId: String, plaintext: ByteArray, allowFirstUse: Boolean): EncryptedEnvelope {
         val peerMutex = peerLocks.computeIfAbsent(peerId) { kotlinx.coroutines.sync.Mutex() }
         return peerMutex.withLock {
             val contact = contactDao.getByUserId(peerId)
@@ -1473,7 +1491,9 @@ class MessageRepositoryImpl @Inject constructor(
     }
 
     /** Throws if a message to [peerId] would need a new session and none can start now. */
-    private suspend fun requireSession(peerId: String) {
+    private suspend fun requireSession(peerId: String) = notingOutdated(peerId) { checkSession(peerId) }
+
+    private suspend fun checkSession(peerId: String) {
         val contact = contactDao.getByUserId(peerId)
         if (contact != null && cryptoEngine.hasSendableSession(PeerKeys(peerId, contact.publicIdentityKey))) return
         if (verifiedKeysForNewSession(peerId).toPeerKeys().prekeys == null) {

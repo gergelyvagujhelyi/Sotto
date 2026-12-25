@@ -35,6 +35,8 @@ import io.mockk.unmockkAll
 import io.mockk.verify
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertFalse
+import kotlinx.coroutines.flow.first
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -208,6 +210,27 @@ class MessageSigningAndResetTest {
         assertTrue("still waiting", repo.resendFailed())
         for (who in listOf("peer", "other", "third")) coVerify(exactly = 1) { keyVerifier.check(who) }
         verify(exactly = 0) { resendScheduler.schedule() }
+    }
+
+    @Test
+    fun `the chat knows that a message waits for the contact to update, until one goes`() = runTest {
+        stubSendableSession()
+        val keys = com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(8) { 4 }, ByteArray(1952) { 3 })
+        coEvery { cryptoEngine.hasSendableSession(any()) } returns false
+        coEvery { keyVerifier.check(any()) } returns KeyCheck.Known(keys, pqcContact, rotated = false)
+        coEvery { messageDao.getById("m1") } returns failed("m1")
+        coEvery { messageDao.claimState(any(), any(), any()) } returns 1
+        suspend fun outdated(who: String = "peer") = repo.observeOutdated(who).first()
+        coEvery { cryptoEngine.encrypt(any(), any()) } throws java.io.IOException("no connection")
+        runCatching { repo.retryFailed("m1") }
+        assertFalse("another reason", outdated())
+        coEvery { cryptoEngine.encrypt(any(), any()) } throws com.sotto.app.domain.repository.PrekeysMissingException("peer")
+        runCatching { repo.retryFailed("m1") }
+        assertTrue(outdated())
+        assertFalse(outdated("other"))
+        coEvery { cryptoEngine.encrypt(any(), any()) } returns EncryptedEnvelope(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6))
+        runCatching { repo.retryFailed("m1") }
+        assertFalse("they updated", outdated())
     }
 
     @Test

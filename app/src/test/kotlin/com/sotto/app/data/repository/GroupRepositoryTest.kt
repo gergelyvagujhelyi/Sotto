@@ -769,6 +769,25 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `a group message says it waits for an update only if that's all it waits for`() = runTest {
+        val id = fika()
+        astrid.outdated += "cecilia"
+        relay.failFor += "bjorn"
+        astrid.repo.sendText(id, "Fika?")
+        val row = astrid.messageDao.messagesIn(id).single()
+        suspend fun progress() = astrid.repo.observeProgress(id).first()[row.id]!!
+        assertEquals(com.sotto.app.domain.model.GroupProgress(total = 2, delivered = 0, seen = 0, sent = 0, retrying = 2, outdated = 1), progress())
+        assertFalse("one waits for a connection", progress().waitsForUpdate)
+        relay.failFor.clear()
+        astrid.repo.flushOutbox()
+        assertTrue(progress().waitsForUpdate)
+        astrid.outdated.clear()
+        relay.clock += 61_000
+        astrid.repo.flushOutdated()
+        assertFalse(progress().waitsForUpdate)
+    }
+
+    @Test
     fun `how far our group message got, how many have it and how many read it`() = runTest {
         val id = fika()
         astrid.repo.sendText(id, "Fika?")
