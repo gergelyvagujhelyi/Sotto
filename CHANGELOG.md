@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.9.1 — 2026-12-25
+
 - **The line about new keys also survives a sudden stop** (#226) — If Android stopped Sotto right after it had saved a contact's new keys, their chat never got its "changed their keys" line. Sotto now adds it at the next start.
 
 ## 0.9.0 — 2026-12-25
