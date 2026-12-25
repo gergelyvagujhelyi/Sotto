@@ -1478,19 +1478,17 @@ class MessageRepositoryImpl @Inject constructor(
     }
 
     /**
-     * Starts [messageId]'s upload in the background, or fails it at once if the contact's Sotto is too
-     * old, so the chat can say so. Any other problem is the job's, which tries again.
+     * Starts [messageId]'s upload in the background, and throws if the contact's Sotto is too old, so the
+     * chat can say so. The job is there first, for an app closed meanwhile: it finds out too, and fails the
+     * message before uploading anything ([finishSend]). Any other problem is the job's, which tries again.
      */
     private suspend fun uploadOrRefuse(messageId: String, recipientId: String) {
+        transfers.upload(messageId)
         try {
             requireSession(recipientId)
-        } catch (e: com.sotto.app.domain.repository.PrekeysMissingException) {
-            messageDao.updateState(messageId, MessageState.FAILED.name)
-            throw e
         } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (e is com.sotto.app.domain.repository.PrekeysMissingException || e is kotlinx.coroutines.CancellationException) throw e
         }
-        transfers.upload(messageId)
     }
 
     private val moveLookups =

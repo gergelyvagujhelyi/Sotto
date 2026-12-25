@@ -284,6 +284,27 @@ class With091Test {
     }
 
     @Test
+    fun `a late answer in a chat we began without prekeys doesn't end the one they began since`() = runTest {
+        var old = Peer("old", 91)
+        var new = Peer("new", 91)
+        while (new.lower(old)) {
+            old = Peer("old", 91)
+            new = Peer("new", 91)
+        }
+        old.hidden = true
+        assertEquals("ours", old.receive(new, new.send(old, "ours")))
+        old.hidden = false
+        val late = old.send(new, "late")
+        old.reset(new)
+        new.update(92)
+        assertEquals("theirs", new.receive(old, old.send(new, "theirs")))
+        assertEquals("late", new.receive(old, late))
+        assertEquals("answered in theirs", null, header(new.send(old, "x")).init)
+        chat(old, new)
+        assertHasRatchet(old, new)
+    }
+
+    @Test
     fun `both starting at once, ours without prekeys before our update, end up in one session`() = runTest {
         for (newLower in listOf(true, false)) {
             var old = Peer("old", 91)

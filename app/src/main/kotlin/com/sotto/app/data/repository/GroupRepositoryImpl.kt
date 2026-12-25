@@ -688,7 +688,10 @@ class GroupRepositoryImpl @Inject constructor(
     private suspend fun outdatedMembers() = groupDao.getOutdatedMembers(MAX_CONTROL_ATTEMPTS, env.now() - AutoResend.WINDOW_MS)
 
     override suspend fun flushOutdated(): Boolean = withContext(NonCancellable) {
-        deliverToUpdated().mapNotNull { it.messageId }.distinct().forEach { refreshState(it) }
+        val tried = deliverToUpdated()
+        tried.mapNotNull { it.messageId }.distinct().forEach { refreshState(it) }
+        // They have updated, but it failed for another reason: the outbox's from now on.
+        if (tried.any { groupDao.getCopy(it.id)?.let { c -> c.state == COPY_FAILED && c.lastError != ERROR_OUTDATED } == true }) env.scheduleOutbox()
         outdatedMembers().isNotEmpty()
     }
 

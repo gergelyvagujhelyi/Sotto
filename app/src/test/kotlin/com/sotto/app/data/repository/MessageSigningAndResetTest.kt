@@ -50,6 +50,7 @@ class MessageSigningAndResetTest {
     private val messageDao = mockk<MessageDao>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
     private val transfers = mockk<com.sotto.app.worker.FileTransfers>(relaxed = true)
+    private val fileDrop = mockk<com.sotto.app.data.media.FileDrop>(relaxed = true)
     private val mediaStore = mockk<com.sotto.app.data.media.MediaStore>(relaxed = true)
     private val conversationDao = mockk<ConversationDao>(relaxed = true)
     private val contactDao = mockk<ContactDao>(relaxed = true)
@@ -118,7 +119,7 @@ class MessageSigningAndResetTest {
             blockedUserDao = blockedUserDao,
             contactNames = mockk<ContactNameStore>(relaxed = true),
             mediaStore = mediaStore,
-            fileDrop = mockk<com.sotto.app.data.media.FileDrop>(relaxed = true),
+            fileDrop = fileDrop,
             transfers = transfers,
             context = mockk<Context>(relaxed = true) {
                 // The note a message request gets instead of a photo: the note, then the caption.
@@ -221,10 +222,13 @@ class MessageSigningAndResetTest {
             fail("Can't go")
         } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
         }
-        coVerify { messageDao.updateState("f1", MessageState.FAILED.name) }
-        verify(exactly = 0) { transfers.upload(any()) }
+        // Queued before the lookup: the app may be closed during it.
+        io.mockk.coVerifyOrder {
+            transfers.upload("f1")
+            keyVerifier.check("peer")
+        }
 
-        // The job itself, had it started before.
+        // The job finds out before it uploads anything.
         coEvery { messageDao.getById("f1") } returns file.copy(state = MessageState.SENDING.name)
         try {
             repo.finishSend("f1")
@@ -232,6 +236,7 @@ class MessageSigningAndResetTest {
         } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
         }
         coVerify(exactly = 0) { apiService.sendMessage(any()) }
+        io.mockk.confirmVerified(fileDrop)
     }
 
     @Test

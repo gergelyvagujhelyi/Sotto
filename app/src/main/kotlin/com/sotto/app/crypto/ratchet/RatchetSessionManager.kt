@@ -680,9 +680,11 @@ class RatchetSessionManager @Inject constructor(
             if (working.readOnly && header.init != null) leaveForStartOver(record)
             if (record.current == null && working.sessionTag == record.leftTag) record.makeCurrent(working)
         }
-        // Both began one at once. We send in theirs, but by 0.9.1's tie rule they stay in ours: no key
-        // would ever be answered. The next message starts one for both.
-        if (answeredWithoutPrekeys && record.current !== working && record.current?.isInitiator == false) record.archiveCurrent()
+        // Both began one at once. We send in theirs, but by 0.9.1's tie rule they stay in ours if we have the
+        // lower key: no key would ever be answered. The next message starts one for both.
+        if (answeredWithoutPrekeys && record.current !== working && record.current?.isInitiator == false && localWinsTie(peer)) {
+            record.archiveCurrent()
+        }
         header.move?.let { acceptOffer(peer, record, working, it) }
         record.limitSetAside()
         persist(peer.userId, record)

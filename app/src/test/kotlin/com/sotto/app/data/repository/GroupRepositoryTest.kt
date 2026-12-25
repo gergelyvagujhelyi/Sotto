@@ -673,6 +673,23 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `what waited for a member's update goes to the outbox if it then fails for another reason`() = runTest {
+        val id = fika()
+        astrid.outdated += "cecilia"
+        astrid.repo.sendText(id, "Fika?")
+        astrid.outdated.clear()
+        relay.clock += 61_000
+        relay.failFor += "cecilia"
+        val before = astrid.outboxScheduled
+        assertFalse(astrid.repo.flushOutdated())
+        assertEquals(before + 1, astrid.outboxScheduled)
+        relay.failFor.clear()
+        assertFalse(astrid.repo.flushOutbox())
+        fetchAll()
+        assertEquals(1, cecilia.texts(id).size)
+    }
+
+    @Test
     fun `a failed copy older than a day waits for a tap`() = runTest {
         val id = fika()
         relay.failFor += "cecilia"
