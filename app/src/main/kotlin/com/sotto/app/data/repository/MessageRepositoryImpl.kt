@@ -1459,6 +1459,13 @@ class MessageRepositoryImpl @Inject constructor(
         throw e
     }
 
+    /** [peerId] turns out to have updated: what waited for that, in groups too, goes now. */
+    private fun sendWhatWaited(peerId: String) {
+        outdatedContacts.update { it - peerId }
+        groups.get().forgetOutdated(peerId)
+        resend.retryNow()
+    }
+
     private suspend fun encryptWithSession(peerId: String, plaintext: ByteArray, allowFirstUse: Boolean): EncryptedEnvelope {
         val peerMutex = peerLocks.computeIfAbsent(peerId) { kotlinx.coroutines.sync.Mutex() }
         return peerMutex.withLock {
@@ -1808,8 +1815,7 @@ class MessageRepositoryImpl @Inject constructor(
         // They have updated and wrote first: what waited for that can go in the session they began.
         // One begun by an old Sotto is only read, and doesn't count.
         if (dto.senderId in outdatedContacts.value && cryptoEngine.hasSendableSession(PeerKeys(dto.senderId, senderIdentityKey))) {
-            outdatedContacts.update { it - dto.senderId }
-            resend.retryNow()
+            sendWhatWaited(dto.senderId)
         }
 
         val plaintextStr = String(plaintext, Charsets.UTF_8)
@@ -2470,6 +2476,7 @@ class MessageRepositoryImpl @Inject constructor(
 
         // Clear the flag — sending is now allowed again
         conversationDao.setNeedsSessionReset(contactId, false)
+        if (contactId in outdatedContacts.value) sendWhatWaited(contactId)
 
         // Clear dedup tracking so future decrypt failures from this peer are handled
         sessionResetSentTo.remove(contactId)

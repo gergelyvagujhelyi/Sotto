@@ -537,6 +537,11 @@ class GroupRepositoryImpl @Inject constructor(
     /** Members whose Sotto was found too old for a new session, and when. */
     private val outdatedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    /** [userId] has updated: their copies needn't wait out [OUTDATED_KEEP_MS]. */
+    fun forgetOutdated(userId: String) {
+        outdatedAt.remove(userId)
+    }
+
     private suspend fun waitForUpdate(copy: GroupOutboxEntity) {
         groupDao.setWaiting(copy.id, COPY_FAILED, ERROR_OUTDATED, env.now())
         // Only the first time: later tries are that job's own, which backs off.

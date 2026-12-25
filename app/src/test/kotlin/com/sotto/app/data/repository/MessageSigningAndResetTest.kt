@@ -268,6 +268,16 @@ class MessageSigningAndResetTest {
         repo.fetchPendingAndWait()
         assertFalse(repo.observeOutdated("peer").first())
         verify(exactly = 1) { resendScheduler.retryNow() }
+        verify(exactly = 1) { groupRepo.forgetOutdated("peer") }
+
+        // Or once the user sets the chat up again.
+        coEvery { cryptoEngine.hasSendableSession(any()) } returns false
+        runCatching { repo.retryFailed("m1") }
+        assertTrue(repo.observeOutdated("peer").first())
+        keys.prekeys = com.sotto.app.crypto.PublicPrekeys("0123456789abcdef", 1L, ByteArray(44), ByteArray(8))
+        repo.reEstablishSession("peer")
+        assertFalse(repo.observeOutdated("peer").first())
+        verify(exactly = 2) { resendScheduler.retryNow() }
     }
 
     @Test

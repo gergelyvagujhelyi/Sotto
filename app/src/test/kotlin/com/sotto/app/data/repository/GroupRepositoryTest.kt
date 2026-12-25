@@ -769,6 +769,19 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `a member known to have updated gets what waited at once`() = runTest {
+        val id = fika()
+        astrid.outdated += "cecilia"
+        astrid.repo.sendText(id, "Fika?")
+        astrid.outdated.clear()
+        assertTrue("found too old a moment ago", astrid.repo.flushOutdated())
+        astrid.repo.forgetOutdated("cecilia")
+        assertFalse(astrid.repo.flushOutdated())
+        fetchAll()
+        assertEquals(1, cecilia.texts(id).size)
+    }
+
+    @Test
     fun `a group message says it waits for an update only if that's all it waits for`() = runTest {
         val id = fika()
         astrid.outdated += "cecilia"
