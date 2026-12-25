@@ -5,6 +5,11 @@ services:
     # `docker compose pull db && docker compose up -d` (a move to 17 is a data upgrade).
     image: postgres:16-alpine
     restart: unless-stopped
+    # Memory Linux leaves to this service while it can take it from others: on a 1 GB machine,
+    # what the relay needed for its next message went out to the disk in quiet hours, and reading
+    # it back took seconds (#132). Not a limit, and more isn't set aside: only what it uses counts.
+    # Works through deploy.sh's reserve_memory, whose figure is the sum of these.
+    mem_reservation: 96m
     environment:
       POSTGRES_DB: chatcontroll
       POSTGRES_USER: chatcontroll
@@ -67,6 +72,7 @@ services:
   server:
     build: .
     restart: unless-stopped
+    mem_reservation: 144m # see db
     # The relay's log is kept small: errors and a few events (app versions, purges).
     logging:
       driver: json-file
@@ -135,6 +141,7 @@ services:
     # checks the new nginx with nginx.conf before it takes over.
     image: nginx:stable-alpine
     restart: unless-stopped
+    mem_reservation: 16m # see db
     ports:
       - "443:443"
       - "80:80"

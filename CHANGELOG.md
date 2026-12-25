@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Relay: fewer messages held up for seconds** (relay only, #132) — About 1 in 43 messages took over a second at the relay. The likely reason is its small server: in quiet hours Linux moved parts of the relay and its database out to the slow disk, and the next message waited for them to be read back. It now keeps that memory for them where it can. A send that still takes over a second leaves a line in the relay's log with the step that was slow and what the machine was waiting for, without any ids.
+
 ## 0.9.1 — 2026-12-25
 
 - **The line about new keys also survives a sudden stop** (#226) — If Android stopped Sotto right after it had saved a contact's new keys, their chat never got its "changed their keys" line. Sotto now adds it at the next start.

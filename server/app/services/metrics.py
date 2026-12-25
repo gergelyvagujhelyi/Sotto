@@ -6,6 +6,7 @@ at ``/metrics`` in Prometheus text exposition format.
 No external dependencies — uses stdlib only.
 """
 
+import logging
 import secrets
 import time
 from collections import defaultdict
@@ -17,6 +18,8 @@ from starlette.responses import JSONResponse, PlainTextResponse
 
 from app.config import METRICS_TOKEN
 
+
+logger = logging.getLogger(__name__)
 
 _MAX_METRIC_KEYS = 10_000
 
@@ -150,14 +153,35 @@ class Metrics:
 metrics = Metrics()
 
 
+_PRESSURE = "/proc/pressure"
+
+
+def machine_waits() -> dict[str, float] | None:
+    """How long, in seconds since it started, something on this machine has been held up waiting
+    for its disk and for memory (Linux's pressure figures: memory taken away and read back in is
+    in both). None where they can't be had."""
+    try:
+        waits = {}
+        for name in ("io", "memory"):
+            with open(f"{_PRESSURE}/{name}") as f:
+                # some avg10=0.00 avg60=0.00 avg300=0.00 total=2537382
+                waits[name] = int(f.readline().rsplit("total=", 1)[1]) / 1e6
+        return waits
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 class SendTimer:
-    """Times the steps of one send ([SEND_STEPS]) for [Metrics.record_send].
+    """Times the steps of one send ([SEND_STEPS]) for [Metrics.record_send]. A slow send also
+    gets a line in the log, which a restart doesn't clear as it does /metrics: its steps and what
+    the machine waited for meanwhile ([waits]: [machine_waits] when the request came). No ids.
 
     [started]: when the request reached the relay (MetricsMiddleware, time.monotonic); the time
     from then to this timer is the "before" step. None: no such step (no middleware)."""
 
-    def __init__(self, started: float | None = None) -> None:
+    def __init__(self, started: float | None = None, waits: dict[str, float] | None = None) -> None:
         self._last = time.monotonic()
+        self._waits = waits
         self.steps: dict[str, float] = {}
         if started is not None and started <= self._last:
             self.steps["before"] = self._last - started
@@ -169,8 +193,15 @@ class SendTimer:
         self._last = now
 
     def done(self) -> None:
-        """The send is answered: its steps go into /metrics."""
+        """The send is answered: its steps go into /metrics, and a slow one's into the log."""
         metrics.record_send(self.steps)
+        total = sum(self.steps.values())
+        if total < SLOW_SEND_SECONDS:
+            return
+        now = machine_waits() if self._waits else None
+        waited = f"disk {now['io'] - self._waits['io']:.2f} s, memory {now['memory'] - self._waits['memory']:.2f} s" if now else "unknown"
+        steps = ", ".join(f"{step} {duration:.2f}" for step, duration in self.steps.items())
+        logger.info("Slow send: %.2f s (%s); the machine waited meanwhile: %s", total, steps, waited)
 
 
 class MetricsMiddleware(BaseHTTPMiddleware):
@@ -181,6 +212,8 @@ class MetricsMiddleware(BaseHTTPMiddleware):
         start = time.monotonic()
         # For a handler that times its own steps from here (SendTimer).
         request.state.metrics_started = start
+        if request.url.path == "/v1/messages/send":
+            request.state.metrics_waits = machine_waits()
         response = await call_next(request)
         duration = time.monotonic() - start
 

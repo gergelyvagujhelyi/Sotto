@@ -48,3 +48,14 @@ def test_websocket_pings_reach_uvicorn_once_a_minute_by_default():
     # run.py takes them from app.config: the same defaults.
     from app import config
     assert (config.WS_PING_INTERVAL_SECONDS, config.WS_PING_TIMEOUT_SECONDS) == (60, 20)
+
+
+def test_the_memory_reserved_for_the_group_is_the_sum_of_the_services():
+    # Linux caps a container's reservation at its group's (system.slice), which deploy.sh sets.
+    reserved = {}
+    for part in re.split(r"\n  (?=\w+:\n)", COMPOSE):
+        if found := re.search(r"^    mem_reservation: (\d+)m\b", part, re.M):
+            reserved[part.split(":", 1)[0].strip()] = int(found.group(1))
+    assert set(reserved) == {"db", "server", "nginx"}
+    deploy = (Path(__file__).resolve().parents[1] / "deploy.sh").read_text()
+    assert int(re.search(r"RESERVED_MEMORY_MB:-(\d+)", deploy).group(1)) == sum(reserved.values())

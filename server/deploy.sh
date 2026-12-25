@@ -68,6 +68,20 @@ apply_mss_clamp() {
     return $rc
 }
 
+# docker-compose.yml's mem_reservation keeps the relay's, the database's and nginx's memory from
+# going out to the disk (#132). Linux caps it at what the group they are in, system.slice, has
+# reserved itself, which is nothing by default: so the sum of the three is reserved there. Not a
+# limit on anything, and kept over a reboot by systemd. RESERVED_MEMORY_MB=0 takes it away.
+reserve_memory() {
+    local wanted now
+    command -v systemctl >/dev/null && [ -f /sys/fs/cgroup/system.slice/memory.low ] || return 0
+    wanted=$(( ${RESERVED_MEMORY_MB:-256} * 1024 * 1024 ))
+    now=$(cat /sys/fs/cgroup/system.slice/memory.low)
+    [ "$now" = "$wanted" ] && return 0
+    systemctl set-property system.slice "MemoryLow=$wanted" || return 1
+    echo "$(date): reserved $wanted bytes of memory for the relay"
+}
+
 # Every night the images nginx and coturn run are pulled again, and the relay's
 # own is rebuilt on a fresh Python base (its packages stay at requirements.txt's versions), so
 # their security fixes arrive by themselves. Compose then restarts only what changed: calls
@@ -301,6 +315,7 @@ fi
 apply_nginx_conf
 apply_coturn_conf || echo "$(date): could not apply turnserver.conf"
 apply_mss_clamp || echo "$(date): could not set the MSS clamp"
+reserve_memory || echo "$(date): could not reserve memory for the relay"
 ensure_host_updates || echo "$(date): could not set up the machine's updates"
 update_images || echo "$(date): the image update stopped"
 
