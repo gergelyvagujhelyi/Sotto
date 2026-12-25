@@ -704,7 +704,8 @@ class GroupRepositoryImpl @Inject constructor(
         }
         val first = copies.take(1)
         send(first)
-        if (first.any { groupDao.getCopy(it.id)?.let { c -> c.state == COPY_FAILED && c.lastError == ERROR_OUTDATED } == true }) {
+        // Any failure: a lookup the relay refused says nothing about their Sotto.
+        if (first.any { groupDao.getCopy(it.id)?.state == COPY_FAILED }) {
             first
         } else {
             send(copies.drop(1))

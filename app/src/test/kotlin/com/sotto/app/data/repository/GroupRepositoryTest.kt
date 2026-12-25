@@ -673,6 +673,24 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `one failure doesn't send all that waits for a member's update`() = runTest {
+        val id = fika()
+        astrid.outdated += "cecilia"
+        repeat(5) { astrid.repo.sendText(id, "Fika $it?") }
+        astrid.outdated.clear()
+        relay.clock += 61_000
+        relay.failFor += "cecilia"
+        val before = astrid.seals["cecilia"] ?: 0
+        assertTrue("the rest still wait", astrid.repo.flushOutdated())
+        assertEquals(before + 1, astrid.seals["cecilia"])
+        relay.failFor.clear()
+        assertFalse(astrid.repo.flushOutdated())
+        assertFalse(astrid.repo.flushOutbox())
+        fetchAll()
+        assertEquals(5, cecilia.texts(id).size)
+    }
+
+    @Test
     fun `what waited for a member's update goes to the outbox if it then fails for another reason`() = runTest {
         val id = fika()
         astrid.outdated += "cecilia"
