@@ -6,6 +6,8 @@ import com.sotto.app.crypto.KeyManager
 import com.sotto.app.crypto.PrekeySecrets
 import com.sotto.app.crypto.PublicPrekeys
 import com.sotto.app.crypto.VerifiedKeys
+import com.sotto.app.crypto.hkdfSha256
+import com.sotto.app.crypto.lengthPrefixed
 import com.sotto.app.crypto.prekeyPayload
 import com.sotto.app.data.remote.dto.PrekeysDto
 import com.sotto.app.domain.repository.EncryptedEnvelope
@@ -134,6 +136,42 @@ class PrekeySessionTest {
             return
         }
         fail("Should have been refused")
+    }
+
+    /** The secret worked out here as docs/prekeys.md writes it, so that code and document can't drift apart. */
+    @Test
+    fun `the secret is the documented one and covers the ML-KEM ciphertext`() = runTest {
+        val alice = Peer("alice")
+        val bob = Peer("bob")
+        bob.publish(ID1)
+        val first = alice.send(bob, "hi")
+        val init = header(first).init!!
+        val ephemeral = Base64.getDecoder().decode(init.ephemeralKey)
+        val ciphertext = Base64.getDecoder().decode(init.kemCiphertext)
+        val own = bob.secrets.getValue(ID1)
+
+        fun open(vararg last: ByteArray): String {
+            val public = listOf(
+                alice.identity.publicIdentityKey, bob.identity.publicIdentityKey, ephemeral,
+                own.x25519Public, own.mlkemPublic, ID1.toByteArray(),
+            ) + last
+            val secret = hkdfSha256(
+                ikm = classical.agree(own.x25519Private, alice.identity.publicIdentityKey) +
+                    classical.agree(bob.identity.privateIdentityKey, ephemeral) +
+                    classical.agree(own.x25519Private, ephemeral) +
+                    pqc.decapsulate(ciphertext, own.mlkemPrivate),
+                salt = "Sotto-v3-session".toByteArray(),
+                info = public.fold("prekey-establishment".toByteArray()) { all, part -> all + lengthPrefixed(part) },
+                length = 32,
+            )
+            val ratchet = DoubleRatchet(classical)
+            val state = ratchet.initBob(secret, DhKeyPair(own.x25519Public.copyOf(), own.x25519Private.copyOf()))
+            return String(ratchet.decrypt(state, header(first), first.ciphertext, first.nonce))
+        }
+
+        assertEquals("hi", open(ciphertext))
+        assertRefused { open() }
+        assertRefused { open(ciphertext.copyOf().also { it[0] = (it[0] + 1).toByte() }) }
     }
 
     @Test

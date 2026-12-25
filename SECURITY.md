@@ -22,7 +22,8 @@ SK = HKDF-SHA256(
     IKM  = X25519(IK_Alice, SPK_Bob) || X25519(EK_Alice, IK_Bob) || X25519(EK_Alice, SPK_Bob)
            || ML-KEM-768 shared secret (Alice encapsulates to PQSPK_Bob),
     salt = "Sotto-v3-session",
-    info = "prekey-establishment" || LP(IK_Alice) || LP(IK_Bob) || LP(EK_Alice) || LP(SPK_Bob) || LP(PQSPK_Bob) || LP(prekey id),
+    info = "prekey-establishment" || LP(IK_Alice) || LP(IK_Bob) || LP(EK_Alice) || LP(SPK_Bob) || LP(PQSPK_Bob) || LP(prekey id)
+           || LP(ML-KEM ciphertext),
     length = 32
 )
 Alice: DoubleRatchet.initAlice(SK, SPK_Bob)     Bob: DoubleRatchet.initBob(SK, SPK_Bob pair)
