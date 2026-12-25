@@ -1,6 +1,6 @@
 # Fresh keys for each call: design
 
-Status: in the app since 0.9.0, and required since the version after 0.9.1 (step 4 below).
+Status: in the app since 0.9.0, and required since 0.9.2 (step 4 below).
 
 ## Summary
 
@@ -125,7 +125,7 @@ Two rules make this hold, each with a test:
 As today, none of this helps with a contact whose keys were swapped at first contact. That is what
 verifying in person or by phone is for.
 
-**Required** since the version after 0.9.1. Up to then a call with an older app went on with today's key.
+**Required** since 0.9.2. Up to then a call with an older app went on with today's key.
 
 ## Cost
 

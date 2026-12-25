@@ -1,7 +1,7 @@
 # Post-quantum ratchet: design
 
-Status: in the app since 0.9.0, for new and existing chats, and required in new sessions since the version after
-0.9.1. No independent cryptographer has reviewed Sotto's
+Status: in the app since 0.9.0, for new and existing chats, and required in new sessions since
+0.9.2. No independent cryptographer has reviewed Sotto's
 part of it yet (step 4 below).
 
 ## Summary
@@ -163,7 +163,7 @@ use isn't Signal's, and it is a question for the outside reviewer.
 
 ## Older versions and existing chats
 
-**Required** (step 6): since the version after 0.9.1 all our new sessions start with keys, and one that begins
+**Required** (step 6): since 0.9.2 all our new sessions start with keys, and one that begins
 without the ratchet is read but never answered in. Running chats that haven't moved go on and are moved as below,
 now offered as soon as the contact has prekeys. The rest of this section says how it was up to then.
 
