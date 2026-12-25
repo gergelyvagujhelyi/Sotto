@@ -68,6 +68,20 @@ apply_mss_clamp() {
     return $rc
 }
 
+# docker-compose.yml's mem_reservation keeps the relay's, the database's and nginx's memory from
+# going out to the disk (#132). Linux caps it at what the group they are in, system.slice, has
+# reserved itself, which is nothing by default: so the sum of the three is reserved there. Not a
+# limit on anything, and kept over a reboot by systemd. RESERVED_MEMORY_MB=0 takes it away.
+reserve_memory() {
+    local wanted now
+    command -v systemctl >/dev/null && [ -f /sys/fs/cgroup/system.slice/memory.low ] || return 0
+    wanted=$(( ${RESERVED_MEMORY_MB:-256} * 1024 * 1024 ))
+    now=$(cat /sys/fs/cgroup/system.slice/memory.low)
+    [ "$now" = "$wanted" ] && return 0
+    systemctl set-property system.slice "MemoryLow=$wanted" || return 1
+    echo "$(date): reserved $wanted bytes of memory for the relay"
+}
+
 # Every night the images nginx and coturn run are pulled again, and the relay's
 # own is rebuilt on a fresh Python base (its packages stay at requirements.txt's versions), so
 # their security fixes arrive by themselves. Compose then restarts only what changed: calls
@@ -184,6 +198,20 @@ nginx_config_ok() {
     $COMPOSE run --rm --no-deps -T nginx nginx -t >/dev/null 2>&1
 }
 
+# The relay's lines about slow sends (#132). Docker deletes a container's log with the container,
+# and each deploy replaces the relay's: so they are copied out before. A container that stays has
+# its lines copied again next time, so each is kept once; at most the newest 2000.
+SLOW_SENDS_LOG="${SLOW_SENDS_LOG:-/var/lib/sotto/slow-sends.log}"
+save_slow_sends() {
+    local container
+    container=$($COMPOSE ps -aq server 2>/dev/null) || true
+    [ -n "$container" ] || return 0
+    mkdir -p "$(dirname "$SLOW_SENDS_LOG")" && touch "$SLOW_SENDS_LOG" || return 1
+    # No match is fine (`|| true`). Sorted by time: each line starts with it.
+    { cat "$SLOW_SENDS_LOG"; docker logs "$container" 2>&1 | grep -F '"Slow send: ' || true; } \
+        | sort -u | tail -n 2000 > "$SLOW_SENDS_LOG.new" && mv "$SLOW_SENDS_LOG.new" "$SLOW_SENDS_LOG"
+}
+
 # Starts whatever changed, given the images nginx and coturn ran before (running_image). A new
 # nginx must pass `nginx -t` with nginx.conf first (compose run pulls it if it's new): if it
 # fails, the running image is put back under the name compose uses, so neither this start nor a
@@ -192,6 +220,7 @@ nginx_config_ok() {
 # next run tries again.
 start_checked() {
     local nginx_before="$1" coturn_before="$2" started=0
+    save_slow_sends || echo "$(date): could not save the lines about slow sends"
     if ! nginx_config_ok; then
         if [ -n "$nginx_before" ]; then
             echo "$(date): the new nginx fails nginx -t; keeping the running nginx"
@@ -301,6 +330,7 @@ fi
 apply_nginx_conf
 apply_coturn_conf || echo "$(date): could not apply turnserver.conf"
 apply_mss_clamp || echo "$(date): could not set the MSS clamp"
+reserve_memory || echo "$(date): could not reserve memory for the relay"
 ensure_host_updates || echo "$(date): could not set up the machine's updates"
 update_images || echo "$(date): the image update stopped"
 

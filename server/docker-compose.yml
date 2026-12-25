@@ -5,6 +5,11 @@ services:
     # `docker compose pull db && docker compose up -d` (a move to 17 is a data upgrade).
     image: postgres:16-alpine
     restart: unless-stopped
+    # Memory Linux leaves to this service while it can take it from others: on a 1 GB machine,
+    # what the relay needed for its next message went out to the disk in quiet hours, and reading
+    # it back took seconds (#132). Not a limit, and more isn't set aside: only what it uses counts.
+    # Works through deploy.sh's reserve_memory, whose figure is the sum of these.
+    mem_reservation: 96m
     environment:
       POSTGRES_DB: chatcontroll
       POSTGRES_USER: chatcontroll
@@ -14,9 +19,11 @@ services:
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U chatcontroll"]
       # Every 30 s: each check starts a process in the container, part of the idle load the
-      # e2-micro shows as CPU use. Deploys don't wait on it (the database keeps
-      # running); after a reboot the relay may start up to 30 s later.
+      # e2-micro shows as CPU use. The relay waits for the first good one whenever the database
+      # starts (a reboot, a change to this service), so until then it's asked every second.
       interval: 30s
+      start_period: 60s
+      start_interval: 1s
       timeout: 3s
       retries: 5
 
@@ -67,7 +74,9 @@ services:
   server:
     build: .
     restart: unless-stopped
-    # The relay's log is kept small: errors and a few events (app versions, purges).
+    mem_reservation: 144m # see db
+    # The relay's log is kept small: errors and a few events (app versions, purges, sends that
+    # took over a second: how long, without ids).
     logging:
       driver: json-file
       options:
@@ -135,6 +144,7 @@ services:
     # checks the new nginx with nginx.conf before it takes over.
     image: nginx:stable-alpine
     restart: unless-stopped
+    mem_reservation: 16m # see db
     ports:
       - "443:443"
       - "80:80"

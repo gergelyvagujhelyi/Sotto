@@ -125,6 +125,8 @@ Features: file-based locking (no overlapping deploys), Docker layer caching, cor
 
 It also keeps the server up to date. Every night at 02:00 UTC (`IMAGE_UPDATE_HOUR`) it pulls the nginx and coturn images again and rebuilds the app server on a fresh Python base. A new nginx takes over only once it passes `nginx -t`, and a new coturn stays only if it is healthy and relays within `COTURN_HEALTHY_SECONDS` (150); otherwise the image before it runs again. Deploys check new images the same way. A change to `turnserver.conf` alone starts coturn again with it, as a change to `nginx.conf` recreates nginx. PostgreSQL isn't updated this way (it isn't reachable from outside): `docker compose pull db && docker compose up -d` by hand. On Debian it also sets up unattended upgrades, which install Debian's updates, Docker's and Google's guest tools at 02:30 UTC and reboot at 03:00 UTC when an update needs it. The app server's Python packages stay at the exact versions in `requirements.txt`; Dependabot opens a pull request with their updates every Monday.
 
+It also has Linux keep memory for the relay, its database and nginx (`mem_reservation` in `docker-compose.yml`), so a small server doesn't move it out to disk in quiet hours. That needs the same amount reserved for the group they run in, which the script sets with systemd (`RESERVED_MEMORY_MB`, 256; 0 takes it away).
+
 ### Manual Deployment
 
 To deploy manually without waiting for the cron cycle:

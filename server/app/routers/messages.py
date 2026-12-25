@@ -66,10 +66,12 @@ async def send_message(
 
     The server never inspects or logs the encrypted body.
 
-    Each step's time goes into /metrics (SendTimer), for a send that is answered.
+    Each step's time goes into /metrics (SendTimer), for a send that is answered; a slow one's into the log too.
     """
     # Some sends took seconds at the relay with nothing in its log to say which step (#132).
-    timer = SendTimer(getattr(http_request.state, "metrics_started", None))
+    timer = SendTimer(
+        getattr(http_request.state, "metrics_started", None), getattr(http_request.state, "metrics_waits", None),
+    )
 
     # Prevent self-send
     if request.recipient_id == x_user_id:
