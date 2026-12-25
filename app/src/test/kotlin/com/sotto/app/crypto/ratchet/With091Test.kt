@@ -305,6 +305,31 @@ class With091Test {
     }
 
     @Test
+    fun `a first message of ours without prekeys that arrives after our answer in theirs ends up in one session`() = runTest {
+        for (newLower in listOf(true, false)) for (rounds in 0..2) {
+            var old = Peer("old", 91)
+            var new = Peer("new", 91)
+            while (new.lower(old) != newLower) {
+                old = Peer("old", 91)
+                new = Peer("new", 91)
+            }
+            old.hidden = true
+            val delayed = new.send(old, "delayed") // a group copy whose post failed
+            old.hidden = false
+            assertEquals("theirs", new.receive(old, old.send(new, "theirs")))
+            new.update(92)
+            assertEquals("ours", old.receive(new, new.send(old, "ours")))
+            chat(old, new, rounds)
+            assertEquals("delayed", old.receive(new, delayed))
+            chat(old, new)
+            assertHasRatchet(old, new)
+            val key = header(new.send(old, "lost")).publicKey
+            chat(new, old, rounds = 2)
+            assertTrue("its keys go on changing", key != header(new.send(old, "lost")).publicKey)
+        }
+    }
+
+    @Test
     fun `both starting at once, ours without prekeys before our update, end up in one session`() = runTest {
         for (newLower in listOf(true, false)) {
             var old = Peer("old", 91)

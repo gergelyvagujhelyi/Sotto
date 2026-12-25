@@ -637,6 +637,10 @@ class RatchetSessionManager @Inject constructor(
         record.leftTag = left.sessionTag
     }
 
+    /** Our last chain with messages is this one or, if they answered since, the one before. */
+    private fun hasSentIn(state: RatchetState): Boolean =
+        (state.sendingChainKey?.index ?: 0) > 0 || state.previousSendingChainLength > 0
+
     /** Decrypt within [target] transactionally; commit the updated copy on success. */
     private fun decryptInto(
         peer: PeerKeys,
@@ -680,9 +684,10 @@ class RatchetSessionManager @Inject constructor(
             if (working.readOnly && header.init != null) leaveForStartOver(record)
             if (record.current == null && working.sessionTag == record.leftTag) record.makeCurrent(working)
         }
-        // Both began one at once. We send in theirs, but by 0.9.1's tie rule they stay in ours if we have the
-        // lower key: no key would ever be answered. The next message starts one for both.
-        if (answeredWithoutPrekeys && record.current !== working && record.current?.isInitiator == false && localWinsTie(peer)) {
+        // Both began one. We send in theirs, but on 0.9.1 they are in ours if we have the lower key (its tie
+        // rule) or it came after our answer in theirs: no key would ever be answered. The next message starts one for both.
+        val current = record.current
+        if (answeredWithoutPrekeys && current != null && current !== working && !current.isInitiator && (localWinsTie(peer) || hasSentIn(current))) {
             record.archiveCurrent()
         }
         header.move?.let { acceptOffer(peer, record, working, it) }

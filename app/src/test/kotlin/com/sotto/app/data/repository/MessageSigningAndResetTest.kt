@@ -203,9 +203,10 @@ class MessageSigningAndResetTest {
         coEvery { messageDao.getFailedOutgoingSince(any()) } returns waiting
         for (m in waiting) coEvery { messageDao.getById(m.id) } returns m
         coEvery { messageDao.claimState(any(), any(), any()) } returns 1
+        coEvery { messageDao.getPendingUnsends() } returns
+            listOf(PendingUnsendEntity("u1", "peer", 0L), PendingUnsendEntity("u2", "third", 0L), PendingUnsendEntity("u3", "third", 0L))
         assertTrue("still waiting", repo.resendFailed())
-        coVerify(exactly = 1) { keyVerifier.check("peer") }
-        coVerify(exactly = 1) { keyVerifier.check("other") }
+        for (who in listOf("peer", "other", "third")) coVerify(exactly = 1) { keyVerifier.check(who) }
         verify(exactly = 0) { resendScheduler.schedule() }
     }
 

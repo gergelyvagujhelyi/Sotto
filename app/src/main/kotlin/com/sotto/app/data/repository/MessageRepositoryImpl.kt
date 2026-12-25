@@ -1089,7 +1089,7 @@ class MessageRepositoryImpl @Inject constructor(
      * Tells [recipientId] our message [messageId] is unsent; true once the relay has it (or there's
      * nobody to tell). Its row may be gone by now (deleted): the contact still has it.
      */
-    private suspend fun sendUnsend(messageId: String, recipientId: String): Boolean {
+    private suspend fun sendUnsend(messageId: String, recipientId: String, outdated: MutableSet<String> = mutableSetOf()): Boolean {
         val me = keyManager.getUserId() ?: return false
         suspend fun done() {
             messageDao.deletePendingUnsend(messageId)
@@ -1103,6 +1103,7 @@ class MessageRepositoryImpl @Inject constructor(
             throw e
         } catch (e: Exception) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Unsend not sent yet: ${e.message}")
+            if (e is com.sotto.app.domain.repository.PrekeysMissingException) outdated += recipientId
             // Someone whose account is gone has nothing left to take it from.
             if (conversationDao.getByContactId(recipientId)?.peerDeleted == true) {
                 done()
@@ -1112,11 +1113,14 @@ class MessageRepositoryImpl @Inject constructor(
         }
     }
 
-    /** Our unsends that didn't reach the relay yet, sent again; true while some still wait. */
-    private suspend fun sendPendingUnsends(): Boolean {
+    /**
+     * Our unsends that didn't reach the relay yet, sent again; true while some still wait. Those to
+     * someone found in this run to have an old Sotto ([outdated]) wait without another lookup.
+     */
+    private suspend fun sendPendingUnsends(outdated: MutableSet<String>): Boolean {
         var waiting = false
         for (pending in messageDao.getPendingUnsends()) {
-            if (!sendUnsend(pending.messageId, pending.recipientId)) waiting = true
+            if (pending.recipientId in outdated || !sendUnsend(pending.messageId, pending.recipientId, outdated)) waiting = true
         }
         return waiting
     }
@@ -1386,7 +1390,7 @@ class MessageRepositoryImpl @Inject constructor(
                 // Still failed; the worker tries again later.
             }
         }
-        val unsendsWaiting = sendPendingUnsends()
+        val unsendsWaiting = sendPendingUnsends(outdated)
         return due().isNotEmpty() || unsendsWaiting
     }
 
