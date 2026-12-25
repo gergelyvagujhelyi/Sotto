@@ -44,6 +44,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -365,6 +366,50 @@ class DirectFileTransferTest {
         coVerify { link.acceptAnswer("answer-sdp") }
         assertTrue(sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.NO)))
         coVerify(exactly = 0) { fileDrop.receiveDirect(any(), any(), any(), any(), any()) }
+    }
+
+    /** An OFFER or ANSWER has this phone's addresses in it (#154). */
+    @Test
+    fun `someone blocked while the receiver gets ready gets no offer, nor any other word`() = runTest {
+        rows["r1"] = incoming
+        coEvery { link.offer() } coAnswers {
+            coEvery { blockedUserDao.isBlocked("peer") } returns true
+            "offer-sdp"
+        }
+
+        repo.receiveDirect("r1")
+
+        assertEquals(emptyList<String>(), sent)
+        assertEquals("gone", rows["r1"]?.mediaState)
+        verify { link.close() }
+    }
+
+    @Test
+    fun `someone blocked before the receiver starts isn't connected to`() = runTest {
+        rows["r1"] = incoming
+        coEvery { blockedUserDao.isBlocked("peer") } returns true
+
+        repo.receiveDirect("r1")
+
+        assertEquals(emptyList<String>(), sent)
+        assertEquals("gone", rows["r1"]?.mediaState)
+        verify(exactly = 0) { fileDrop.newAutomaticLink(any()) }
+    }
+
+    @Test
+    fun `someone blocked while our file is offered to them gets no answer`() = runTest {
+        coEvery { link.answer(any()) } coAnswers {
+            coEvery { blockedUserDao.isBlocked("peer") } returns true
+            "answer-sdp"
+        }
+
+        val job = sendUntilOffered()
+        advanceUntilIdle()
+
+        assertTrue(job.isCompleted && !job.isCancelled)
+        coVerify { link.answer("offer-sdp") }
+        assertFalse(sent.any { "answer-sdp" in it })
+        verify { link.close() }
     }
 
     /** The contact's phone answers the OFFER, so r1 starts coming. */

@@ -4,7 +4,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
-- **Someone you reject, remove or block stays gone** (#154) — If a message from them came in at that same moment, it could bring the request back, or show a notification for a chat that was just deleted. Now it goes too. When you only delete a chat, a message that comes in at that moment starts a new one, as any later message does.
+- **Someone you reject, remove or block stays gone** (#154) — If a message from them came in at that same moment, it could bring the request back, or show a notification for a chat that was just deleted. Now it goes too. Nor does Sotto still answer a file they were just sending directly, which gave them this phone's IP address. When you only delete a chat, a message that comes in at that moment starts a new one, as any later message does.
 - **Relay: fewer messages held up for seconds** (relay only, #132) — About 1 in 43 messages took over a second at the relay. The likely reason is its small server: in quiet hours Linux moved parts of the relay and its database out to the slow disk, and the next message waited for them to be read back. It now keeps that memory for them where it can. A send that still takes over a second leaves a line in the relay's log with the step that was slow and what the machine was waiting for, without any ids. Your own relay needs Docker Engine 25 or later for this.
 
 ## 0.9.1 — 2026-12-25

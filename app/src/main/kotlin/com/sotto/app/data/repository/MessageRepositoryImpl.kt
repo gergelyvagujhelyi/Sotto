@@ -555,6 +555,8 @@ class MessageRepositoryImpl @Inject constructor(
             val doneWait = expectDirect(peer, token, ROLE_DONE)
             try {
                 val answer = link.answer(reply.sdp)
+                // The answer has this phone's addresses: not for someone blocked or removed meanwhile.
+                if (sentAway(peer)) throw java.io.IOException("Blocked or removed")
                 sendAboutFile(peer, com.sotto.app.domain.model.DirectPayload.encode(token, com.sotto.app.domain.model.DirectPayload.Kind.ANSWER, answer))
                 link.awaitOpen(DIRECT_OPEN_MS)
                 fileDrop.sendDirect(entity.id, link)
@@ -612,6 +614,7 @@ class MessageRepositoryImpl @Inject constructor(
             keepDirect(messageId, peer)
             return
         }
+        if (directFromSentAway(messageId, peer)) return
         val stun = stunServers()
         // A direct transfer that broke off (this job was stopped) isn't tried again: the
         // sender goes to the store, and the download there continues from what came.
@@ -624,6 +627,8 @@ class MessageRepositoryImpl @Inject constructor(
         try {
             val came = whileOnWifi { arrived ->
                 val offer = link.offer()
+                // The offer has this phone's addresses: not for someone blocked or removed meanwhile.
+                if (directFromSentAway(messageId, peer)) return@whileOnWifi false
                 sendAboutFile(peer, com.sotto.app.domain.model.DirectPayload.encode(messageId, com.sotto.app.domain.model.DirectPayload.Kind.OFFER, offer))
                 val reply = kotlinx.coroutines.withTimeout(DIRECT_ANSWER_WAIT_MS) { answerWait.await() }
                 if (reply.kind != com.sotto.app.domain.model.DirectPayload.Kind.ANSWER) return@whileOnWifi false
@@ -645,6 +650,16 @@ class MessageRepositoryImpl @Inject constructor(
             directWaits.remove(directKey(peer, messageId, ROLE_RECEIVER))
             link.close()
         }
+    }
+
+    /**
+     * Whether [peer], who offers the file [messageId] directly, was blocked or removed since: they
+     * get no answer, and it won't come.
+     */
+    private suspend fun directFromSentAway(messageId: String, peer: String): Boolean {
+        if (!sentAway(peer)) return false
+        messageDao.setMediaState(messageId, com.sotto.app.domain.model.FileState.GONE.wire)
+        return true
     }
 
     /** A file that came directly in full: it's ready, and the sender hears DONE. */
@@ -1955,7 +1970,7 @@ class MessageRepositoryImpl @Inject constructor(
     private suspend fun answerDirectOffer(entity: MessageEntity?, senderId: String, messageId: String) {
         if (entity?.mediaState != com.sotto.app.domain.model.FileState.DIRECT.wire) return
         // Removed or blocked right after it was stored: no answer to them.
-        if (sentAway(senderId)) return
+        if (directFromSentAway(messageId, senderId)) return
         // Take it when we may (our own consent, Wi-Fi); else say no at once, so the sender
         // puts it in the store without waiting.
         if (mayAcceptDirect(senderId)) {
@@ -2120,7 +2135,8 @@ class MessageRepositoryImpl @Inject constructor(
 
     /**
      * About a sender who wasn't blocked [before]: whether the user blocked, rejected or removed them
-     * meanwhile. Asked in a turn (ArrivalTurn) by whoever stores something of theirs. Not when only
+     * meanwhile. Asked in a turn (ArrivalTurn) by whoever stores something of theirs, and before
+     * something the app sends them by itself. Not when only
      * their chat was deleted: what they write then starts a new one.
      */
     private suspend fun sentAway(senderId: String, before: KnownBefore = KnownBefore(contact = true, request = false)): Boolean =
