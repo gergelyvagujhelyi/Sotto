@@ -275,6 +275,16 @@ interface GroupDao {
     )
     suspend fun setArrived(id: String, state: String, now: Long)
 
+    /**
+     * A failed copy goes again: the same bytes if it was sealed. Only if it still is failed: another
+     * run may have sent it meanwhile, and nothing of a sent one is kept ([setSent]).
+     */
+    @Query(
+        "UPDATE group_outbox SET state = CASE WHEN ciphertext IS NULL THEN 'queued' ELSE 'sealed' END, updatedAt = :now " +
+            "WHERE id = :id AND state = 'failed'",
+    )
+    suspend fun requeueFailed(id: String, now: Long)
+
     @Query("UPDATE group_outbox SET state = :state, updatedAt = :now WHERE id = :id AND state NOT IN ('delivered', 'read')")
     suspend fun setState(id: String, state: String, now: Long)
 

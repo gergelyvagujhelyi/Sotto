@@ -661,7 +661,7 @@ class GroupRepositoryImpl @Inject constructor(
         }
         for (copy in copies.filter { it.state == COPY_FAILED }) {
             // Sealed before it failed: the same bytes go again (see deliverClaimed). Never sealed: it's sealed now.
-            groupDao.setState(copy.id, if (copy.ciphertext != null) COPY_SEALED else COPY_QUEUED, env.now())
+            groupDao.requeueFailed(copy.id, env.now())
         }
         messageDao.updateState(messageId, MessageState.SENDING.name)
         deliver(groupDao.getCopiesForMessage(messageId))
@@ -675,7 +675,7 @@ class GroupRepositoryImpl @Inject constructor(
         // copies while it's fresh (AutoResend; older ones wait for a tap).
         val retrying = retryableFailed()
         for (copy in retrying) {
-            groupDao.setState(copy.id, if (copy.ciphertext != null) COPY_SEALED else COPY_QUEUED, env.now())
+            groupDao.requeueFailed(copy.id, env.now())
         }
         val all = waiting + retrying
         deliver(all.mapNotNull { groupDao.getCopy(it.id) })
@@ -706,10 +706,7 @@ class GroupRepositoryImpl @Inject constructor(
     private suspend fun deliverToUpdated(): List<GroupOutboxEntity> = outdatedMembers().flatMap { member ->
         val copies = groupDao.getOutdatedCopies(member, MAX_CONTROL_ATTEMPTS, env.now() - AutoResend.WINDOW_MS, OUTBOX_BATCH)
         suspend fun send(some: List<GroupOutboxEntity>) {
-            // Only those still waiting: another run may have sent some meanwhile, and nothing of those is kept.
-            for (copy in some.mapNotNull { groupDao.getCopy(it.id) }.filter { it.state == COPY_FAILED }) {
-                groupDao.setState(copy.id, if (copy.ciphertext != null) COPY_SEALED else COPY_QUEUED, env.now())
-            }
+            for (copy in some) groupDao.requeueFailed(copy.id, env.now())
             deliver(some.mapNotNull { groupDao.getCopy(it.id) })
         }
         val tried = mutableListOf<GroupOutboxEntity>()

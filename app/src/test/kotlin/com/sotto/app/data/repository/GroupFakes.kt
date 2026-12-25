@@ -162,6 +162,9 @@ class FakeGroupDao : GroupDao {
     }
     private fun open(id: String) = outbox[id]?.takeIf { it.state != "delivered" && it.state != "read" }
     override suspend fun setState(id: String, state: String, now: Long) { open(id)?.let { outbox[id] = it.copy(state = state, updatedAt = now) } }
+    override suspend fun requeueFailed(id: String, now: Long) {
+        outbox[id]?.takeIf { it.state == "failed" }?.let { outbox[id] = it.copy(state = if (it.ciphertext == null) "queued" else "sealed", updatedAt = now) }
+    }
     override suspend fun deleteCopiesForGroup(groupId: String) { outbox.values.removeAll { it.groupId == groupId } }
     override suspend fun deleteCopiesForMessage(messageId: String) { outbox.values.removeAll { it.messageId == messageId } }
     override suspend fun pruneControlCopies(before: Long) {
