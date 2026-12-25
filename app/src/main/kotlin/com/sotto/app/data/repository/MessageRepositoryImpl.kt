@@ -1164,7 +1164,10 @@ class MessageRepositoryImpl @Inject constructor(
         if (keyManager.getOwedKeyChange(peerId) != 0L) keyLineLock.withLock { writeOwedKeyChange(peerId) }
     }
 
-    override suspend fun forgetOwedKeyChange(peerId: String) = keyLineLock.withLock { keyManager.clearOwedKeyChange(peerId) }
+    override suspend fun forgetOwedKeyChange(peerId: String) = keyLineLock.withLock {
+        keyManager.clearOwedKeyChange(peerId)
+        keyManager.endKeyChange(peerId)
+    }
 
     private suspend fun writeOwedKeyChange(peerId: String) {
         try {

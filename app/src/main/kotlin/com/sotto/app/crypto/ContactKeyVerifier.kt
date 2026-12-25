@@ -137,14 +137,16 @@ class ContactKeyVerifier @Inject constructor(
      */
     suspend fun finishKeyChanges() {
         for (userId in keyManager.getKeyChangesUnderWay().map { it.userId }) {
-            storing.computeIfAbsent(userId) { Mutex() }.withLock {
-                // Read again in our turn: a check may have been taking up new keys just now.
-                val change = keyManager.getKeyChangesUnderWay().find { it.userId == userId } ?: return@withLock
-                // Without the new keys, it was stopped before that: the next check starts over.
-                if (contactDao.getByUserId(userId)?.keyFingerprint == change.fingerprint) messages.get().keysChanged(userId, change.at)
-                keyManager.endKeyChange(userId)
-            }
+            storing.computeIfAbsent(userId) { Mutex() }.withLock { finishKeyChange(userId) }
         }
+    }
+
+    /** In the contact's turn ([storing]): what is under way then was left by a stop. */
+    private suspend fun finishKeyChange(userId: String) {
+        val change = keyManager.getKeyChangesUnderWay().find { it.userId == userId } ?: return
+        // Without the new keys, it was stopped before that: the next check starts over.
+        if (contactDao.getByUserId(userId)?.keyFingerprint == change.fingerprint) messages.get().keysChanged(userId, change.at)
+        keyManager.endKeyChange(userId)
     }
 
     /**
@@ -238,13 +240,20 @@ class ContactKeyVerifier @Inject constructor(
             val updated = withContext(NonCancellable) {
                 // Sessions were bound to the old identity key; never reuse them.
                 cryptoEngine.moveToEndorsedKeys(userId, contact.publicIdentityKey, keys.publicIdentityKey)
+                // One left by a stop first: this one takes its place.
+                finishKeyChange(userId)
                 // If the app is stopped from here on, [finishKeyChanges] notes the change at the next start.
                 val change = KeyChange(userId, keys.fingerprintHex, System.currentTimeMillis())
                 keyManager.beginKeyChange(change)
-                val taken = contactDao.takeUpKeys(
-                    userId, contact.keyFingerprint, keys.publicIdentityKey, keys.publicSigningKey, keys.pqcSigningKey,
-                    keys.fingerprintHex, endorsedBy,
-                )
+                val taken = try {
+                    contactDao.takeUpKeys(
+                        userId, contact.keyFingerprint, keys.publicIdentityKey, keys.publicSigningKey, keys.pqcSigningKey,
+                        keys.fingerprintHex, endorsedBy,
+                    )
+                } catch (e: Exception) {
+                    keyManager.endKeyChange(userId) // not stored: the next check starts over
+                    throw e
+                }
                 if (taken != 0) messages.get().keysChanged(userId, change.at)
                 keyManager.endKeyChange(userId)
                 if (taken == 0) return@withContext null

@@ -792,6 +792,23 @@ class MessageSigningAndResetTest {
     }
 
     @Test
+    fun `the same change said twice is one line, and a removed contact's is forgotten`() = runTest {
+        val owed = stubOwed()
+        coEvery { contactDao.getByUserId("peer") } returns pqcContact
+        coEvery { conversationDao.getByContactId("peer") } returns conversation(true)
+        val ids = mutableListOf<MessageEntity>()
+        coEvery { messageDao.insert(capture(ids)) } returns Unit
+        repo.keysChanged("peer", 5)
+        repo.keysChanged("peer", 5) // REPLACE: the same id is the same line
+        assertEquals(listOf("keychange-peer-5", "keychange-peer-5"), ids.map { it.id })
+
+        keyManager.setOwedKeyChange("peer", 7)
+        repo.forgetOwedKeyChange("peer")
+        assertEquals(0L, owed())
+        verify(exactly = 1) { keyManager.endKeyChange("peer") }
+    }
+
+    @Test
     fun `a change that comes while an older one's line is written gets its own`() = runTest {
         val owed = stubOwed()
         keyManager.setOwedKeyChange("peer", 1)

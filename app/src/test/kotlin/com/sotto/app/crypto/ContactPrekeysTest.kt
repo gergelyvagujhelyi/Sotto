@@ -152,7 +152,8 @@ class ContactPrekeysTest {
 
         // While it was being noted: again with the same time, which makes it the same line.
         coEvery { dao.takeUpKeys(any(), any(), any(), any(), any(), any(), any()) } answers { takeUp(args) }
-        bundle = Keys().bundle(null, from = new)
+        val second = Keys()
+        bundle = second.bundle(null, from = new)
         val times = mutableListOf<Long>()
         coEvery { messages.keysChanged(any(), capture(times)) } throws Stopped()
         stopped()
@@ -162,11 +163,31 @@ class ContactPrekeysTest {
         assertEquals(1, times.toSet().size)
         assertTrue(underWay.isEmpty())
 
+        // Newer keys before the older ones were noted: each has its line.
+        val stored = contact!!.keyFingerprint!!
+        underWay = listOf(KeyChange("bob", stored, 1))
+        val newest = Keys()
+        bundle = newest.bundle(null, from = second)
+        assertTrue(known().rotated)
+        assertEquals(4, times.size)
+        assertEquals(1L, times[2])
+        assertTrue(underWay.isEmpty())
+
+        // They couldn't be stored: nothing is left to note.
+        bundle = Keys().bundle(null, from = newest)
+        coEvery { dao.takeUpKeys(any(), any(), any(), any(), any(), any(), any()) } throws IOException("full")
+        try {
+            known()
+            fail("The failure should come through")
+        } catch (_: IOException) {
+        }
+        assertTrue(underWay.isEmpty())
+
         // Removed meanwhile: forgotten.
         underWay = listOf(KeyChange("bob", contact!!.keyFingerprint!!, 1))
         contact = null
         verifier.finishKeyChanges()
-        assertEquals(2, times.size)
+        assertEquals(4, times.size)
         assertTrue(underWay.isEmpty())
     }
 
