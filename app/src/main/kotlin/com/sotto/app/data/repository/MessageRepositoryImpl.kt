@@ -550,12 +550,13 @@ class MessageRepositoryImpl @Inject constructor(
         // Unsent while waiting: the file goes nowhere.
         if (isUnsentNow(entity.id)) return
         val stun = if (reply?.kind == com.sotto.app.domain.model.DirectPayload.Kind.OFFER) stunServers() else emptyList()
-        if (reply?.kind == com.sotto.app.domain.model.DirectPayload.Kind.OFFER && stun.isNotEmpty()) {
+        // Taking their offer already connects to the addresses in it: not for someone blocked or
+        // removed meanwhile, and asked again before the answer goes out.
+        if (reply?.kind == com.sotto.app.domain.model.DirectPayload.Kind.OFFER && stun.isNotEmpty() && !sentAway(peer)) {
             val link = fileDrop.newDirectLink(stun)
             val doneWait = expectDirect(peer, token, ROLE_DONE)
             try {
                 val answer = link.answer(reply.sdp)
-                // The answer has this phone's addresses: not for someone blocked or removed meanwhile.
                 if (sentAway(peer)) throw java.io.IOException("Blocked or removed")
                 sendAboutFile(peer, com.sotto.app.domain.model.DirectPayload.encode(token, com.sotto.app.domain.model.DirectPayload.Kind.ANSWER, answer))
                 link.awaitOpen(DIRECT_OPEN_MS)
@@ -632,6 +633,8 @@ class MessageRepositoryImpl @Inject constructor(
                 sendAboutFile(peer, com.sotto.app.domain.model.DirectPayload.encode(messageId, com.sotto.app.domain.model.DirectPayload.Kind.OFFER, offer))
                 val reply = kotlinx.coroutines.withTimeout(DIRECT_ANSWER_WAIT_MS) { answerWait.await() }
                 if (reply.kind != com.sotto.app.domain.model.DirectPayload.Kind.ANSWER) return@whileOnWifi false
+                // This connects to them.
+                if (directFromSentAway(messageId, peer)) return@whileOnWifi false
                 link.acceptAnswer(reply.sdp)
                 link.awaitOpen(DIRECT_OPEN_MS)
                 fileDrop.receiveDirect(messageId, key, expected, link, onArrived = arrived)
@@ -645,6 +648,7 @@ class MessageRepositoryImpl @Inject constructor(
             // As on the sending side: only a stopped job is a stop; a wait that ran out is a NO.
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Direct receive failed: ${e.message}")
+            if (directFromSentAway(messageId, peer)) return
             runCatching { sendAboutFile(peer, com.sotto.app.domain.model.DirectPayload.encode(messageId, com.sotto.app.domain.model.DirectPayload.Kind.NO)) }
         } finally {
             directWaits.remove(directKey(peer, messageId, ROLE_RECEIVER))

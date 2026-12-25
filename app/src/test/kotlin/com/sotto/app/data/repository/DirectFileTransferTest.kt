@@ -412,6 +412,55 @@ class DirectFileTransferTest {
         verify { link.close() }
     }
 
+    @Test
+    fun `someone blocked before their offer is taken isn't connected to`() = runTest {
+        coEvery { apiService.getIceServers() } coAnswers {
+            coEvery { blockedUserDao.isBlocked("peer") } returns true
+            IceServersResponse(listOf(IceServerDto("stun:stun.example:3478")))
+        }
+
+        val job = sendUntilOffered()
+        advanceUntilIdle()
+
+        assertTrue(job.isCompleted && !job.isCancelled)
+        verify(exactly = 0) { fileDrop.newDirectLink(any()) }
+    }
+
+    @Test
+    fun `someone blocked while their answer is awaited isn't connected to`() = runTest {
+        rows["r1"] = incoming
+        coEvery { link.offer() } coAnswers {
+            backgroundScope.launch {
+                receive("a1", DirectPayload.encode("r1", DirectPayload.Kind.ANSWER, "answer-sdp"))
+                coEvery { blockedUserDao.isBlocked("peer") } returns true
+            }
+            "offer-sdp"
+        }
+
+        repo.receiveDirect("r1")
+
+        coVerify(exactly = 0) { link.acceptAnswer(any()) }
+        assertEquals("gone", rows["r1"]?.mediaState)
+        assertFalse(sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.NO)))
+    }
+
+    @Test
+    fun `someone blocked while their answer is awaited hears no NO when it doesn't come`() = runTest {
+        rows["r1"] = incoming
+        coEvery { link.offer() } coAnswers {
+            backgroundScope.launch {
+                kotlinx.coroutines.delay(1_000)
+                coEvery { blockedUserDao.isBlocked("peer") } returns true
+            }
+            "offer-sdp"
+        }
+
+        repo.receiveDirect("r1")
+
+        assertEquals("gone", rows["r1"]?.mediaState)
+        assertFalse(sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.NO)))
+    }
+
     /** The contact's phone answers the OFFER, so r1 starts coming. */
     private fun TestScope.theContactAnswers() {
         coEvery { link.offer() } coAnswers {
