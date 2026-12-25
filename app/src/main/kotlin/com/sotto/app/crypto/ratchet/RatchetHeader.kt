@@ -31,15 +31,12 @@ data class RatchetHeader(
     val pq: String? = null,
     /**
      * In a session without the post-quantum ratchet: the version of it the sender's app has. Tells
-     * the peer that a new session can have it. Null: from an app without it, or [pq] says so.
+     * 0.9.0 and 0.9.1 that a new session can have it; later apps ask for the peer's prekeys anyway.
      */
     val pqv: Int? = null,
-    /** In such a session, once the peer has shown they have it too: a new one to move the chat to. */
+    /** In such a session, once the peer has prekeys: a new one to move the chat to. */
     val move: SessionOffer? = null,
-) {
-    /** The sender's app has the post-quantum ratchet. Only to be believed of a message that opened. */
-    val showsPq: Boolean get() = pq != null || (pqv ?: 0) >= 1
-}
+)
 
 /**
  * A new session with the post-quantum ratchet, offered in the messages of the running one until the
@@ -69,8 +66,8 @@ data class SessionInit(
     /** The initiator's one-time X25519 key (X.509 encoded, base64), with [prekeyId]. */
     val ephemeralKey: String? = null,
     /**
-     * True if the initiator knows of prekeys but the relay offered none. A responder that has
-     * published some then knows the relay hid them.
+     * True if the initiator knows of prekeys but the relay offered none (0.9.0 and 0.9.1). A responder
+     * that has published some then knows the relay hid them.
      */
     val noPrekeys: Boolean? = null,
 )

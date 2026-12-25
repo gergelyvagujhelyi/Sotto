@@ -35,6 +35,7 @@ class ClearUnreadTest {
         blockedUserDao = mockk<BlockedUserDao>(relaxed = true),
         messages = dagger.Lazy { messages },
         arrivals = arrivals,
+        owedNames = mockk(relaxed = true),
     )
 
     @Test

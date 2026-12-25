@@ -10,6 +10,7 @@ import com.sotto.app.domain.repository.EncryptedEnvelope
 import com.sotto.app.domain.repository.KeyPair
 import com.sotto.app.domain.repository.LostMessageException
 import com.sotto.app.domain.repository.PeerKeys
+import com.sotto.app.domain.repository.PrekeysMissingException
 import com.sotto.spqr.Spqr
 import io.mockk.every
 import io.mockk.excludeRecords
@@ -85,6 +86,7 @@ class PostQuantumRatchetTest {
 
         init {
             restart()
+            if (!old) newPrekeys()
         }
 
         private fun newIdentity(): KeyPair {
@@ -102,6 +104,7 @@ class PostQuantumRatchetTest {
         fun update() {
             old = false
             restart()
+            newPrekeys()
         }
 
         /** A reset in 0.8.1. */
@@ -226,7 +229,7 @@ class PostQuantumRatchetTest {
     }
 
     @Test
-    fun `once a contact has shown it has the ratchet, new sessions have its keys from the first message`() = runTest {
+    fun `new sessions have the post-quantum keys from the first message`() = runTest {
         val alice = Peer("alice").apply { newPrekeys() }
         val bob = Peer("bob").apply { newPrekeys() }
         chat(alice, bob)
@@ -258,7 +261,7 @@ class PostQuantumRatchetTest {
     // ── Refusing to go without ───────────────────────────────────────────
 
     @Test
-    fun `a session without the ratchet, from a contact known to have it, is read but never answered in`() = runTest {
+    fun `a session without the ratchet is read but never answered in`() = runTest {
         for (haveSession in listOf(true, false)) {
             val alice = Peer("alice", old = true)
             val bob = Peer("bob").apply { newPrekeys() }
@@ -283,7 +286,7 @@ class PostQuantumRatchetTest {
     }
 
     @Test
-    fun `it stays known when either side gets new keys, unless the old ones didn't endorse them`() = runTest {
+    fun `sessions after either side's key change have the ratchet's keys from the first message`() = runTest {
         val alice = Peer("alice").apply { newPrekeys() }
         val bob = Peer("bob").apply { newPrekeys() }
         chat(alice, bob)
@@ -304,17 +307,14 @@ class PostQuantumRatchetTest {
             assertTrue(from.state(to).pqRequired)
         }
 
-        // New keys by a share code: maybe an older app.
+        // Also after new keys that nobody endorsed (a share code).
         bob.changeKeys()
         alice.send(bob, "x")
-        assertFalse(alice.state(bob).pqRequired)
-        val oldApp = Peer("bob", old = true)
-        alice.engine.deleteSession("bob")
-        chat(alice, oldApp)
+        assertTrue(alice.state(bob).pqRequired)
     }
 
     @Test
-    fun `it stays known through a key change that fails or is cut off halfway`() = runTest {
+    fun `a key change that fails or is cut off halfway still ends in a session with the new keys`() = runTest {
         val alice = Peer("alice").apply { newPrekeys() }
         val bob = Peer("bob").apply { newPrekeys() }
         chat(alice, bob)
@@ -344,20 +344,6 @@ class PostQuantumRatchetTest {
     }
 
     @Test
-    fun `what was known of older keys doesn't pass to new ones endorsed by others`() = runTest {
-        val alice = Peer("alice")
-        val bob = Peer("bob")
-        chat(alice, bob)
-        // An older app with keys of its own, taken from a share code; nothing was sent yet.
-        alice.engine.deleteSession("bob")
-        val oldApp = Peer("bob", old = true)
-        val second = oldApp.keys().publicIdentityKey
-        oldApp.changeKeys()
-        alice.engine.moveToEndorsedKeys("bob", second, oldApp.keys().publicIdentityKey)
-        chat(alice, oldApp)
-    }
-
-    @Test
     fun `changed, removed or malformed pieces are refused, and the message still opens after`() = runTest {
         val alice = Peer("alice")
         val bob = Peer("bob")
@@ -383,18 +369,48 @@ class PostQuantumRatchetTest {
     // ── With 0.8.1 ───────────────────────────────────────────────────────
 
     @Test
-    fun `chats between new and old apps go on as before, whoever starts`() = runTest {
-        for (oldStarts in listOf(true, false)) {
-            val old = Peer("old", old = true)
-            val new = Peer("new")
-            if (oldStarts) assertEquals("1", new.receive(old, old.send(new, "1"))) else assertEquals("1", old.receive(new, new.send(old, "1")))
-            chat(new, old)
-            val late = old.send(new, "late")
-            chat(old, new, rounds = 20)
-            assertEquals("late", new.receive(old, late))
-            assertNull(header(new.send(old, "x")).pq)
-            assertNull(new.state(old).pq)
+    fun `a running chat with an older app goes on, a new one is only read`() = runTest {
+        val old = Peer("old", old = true)
+        val new = Peer("new", old = true)
+        chat(new, old)
+        new.update()
+        val late = old.send(new, "late")
+        chat(old, new, rounds = 20)
+        assertEquals("late", new.receive(old, late))
+        assertNull(new.state(old).pq)
+
+        for (haveChat in listOf(true, false)) {
+            if (!haveChat) new.engine.deleteSession("old")
+            old.forget(new)
+            assertEquals("new chat", new.receive(old, old.send(new, "new chat")))
+            assertEquals("and more", new.receive(old, old.send(new, "and more")))
+            if (!haveChat) assertRefused<PrekeysMissingException> { new.send(old, "answer") }
+            new.restart()
         }
+        // Once they've updated, the answer goes out.
+        old.update()
+        assertEquals("answer", old.receive(new, new.send(old, "answer")))
+        chat(old, new)
+        assertMoved(old, new)
+    }
+
+    @Test
+    fun `a chat begun by an older version and not answered starts again from prekeys`() = runTest {
+        val alice = Peer("alice", old = true)
+        val bob = Peer("bob")
+        val first = alice.send(bob, "1")
+        assertNull(header(first).init!!.prekeyId)
+        alice.update()
+        val real = bob.prekeys
+        bob.prekeys = null
+        assertFalse(alice.engine.hasSendableSession(bob.known()))
+        assertRefused<PrekeysMissingException> { alice.send(bob, "hidden") }
+        bob.prekeys = real
+        val second = alice.send(bob, "2")
+        assertNotNull(header(second).init!!.prekeyId)
+        assertEquals("2", bob.receive(alice, second))
+        assertEquals("1", bob.receive(alice, first))
+        assertMoved(alice, bob)
     }
 
     @Test
@@ -409,6 +425,8 @@ class PostQuantumRatchetTest {
             assertNull("only one has it", peers[first].state(peers[1 - first]).pq)
             peers[1 - first].update()
             peers.forEach { it.newPrekeys() }
+            // The one who updated first has asked for the other's prekeys in vain; it asks again after this.
+            time += RatchetSessionManager.MOVE_RETRY_MS
             chat(alice, bob)
             assertEquals("late", bob.receive(alice, late))
             // It has moved to a session with the ratchet, once.
@@ -436,7 +454,6 @@ class PostQuantumRatchetTest {
         }
         fun hex(p: Peer) = p.keys().publicIdentityKey.joinToString("") { "%02x".format(it) }
         val (mover, other) = if (hex(alice) < hex(bob)) alice to bob else bob to alice
-        assertFalse("nothing heard yet", mover.engine.moveNeedsKeys(other.known()))
         val hi = other.send(mover, "hi")
         assertEquals(PQ_VERSION, header(hi).pqv)
         assertEquals("hi", mover.receive(other, hi))
@@ -739,8 +756,9 @@ class PostQuantumRatchetTest {
     @Test
     fun `an offer counts only as its sender made it, and only from the one whose turn it is`() = runTest {
         val old = Peer("old", old = true)
-        val new = Peer("new")
+        val new = Peer("new", old = true)
         chat(new, old)
+        new.update()
         val plain = old.send(new, "x")
         assertRefused<SecurityException> { new.receive(old, withHeader(plain) { copy(pqv = 1) }) }
         assertEquals("x", new.receive(old, plain))
@@ -797,21 +815,6 @@ class PostQuantumRatchetTest {
             other.newPrekeys()
             assertMoved(mover, other)
         }
-    }
-
-    @Test
-    fun `a phone that updates before it first answers gets the ratchet with a move`() = runTest {
-        val alice = Peer("alice")
-        val bob = Peer("bob", old = true)
-        assertEquals("1", bob.receive(alice, alice.send(bob, "1")))
-        bob.update()
-        assertEquals("2", bob.receive(alice, alice.send(bob, "2")))
-        chat(alice, bob)
-        assertNull("this session can't have it", alice.state(bob).pq)
-        alice.newPrekeys()
-        bob.newPrekeys()
-        time += RatchetSessionManager.MOVE_RETRY_MS
-        assertMoved(alice, bob)
     }
 
     // ── Late, lost and repeated messages ─────────────────────────────────

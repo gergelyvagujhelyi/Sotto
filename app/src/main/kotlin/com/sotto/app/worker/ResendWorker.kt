@@ -21,18 +21,26 @@ import javax.inject.Singleton
 /**
  * Sends our failed one-to-one messages again by itself (AutoResend), once there's a network,
  * and again, backing off, while some still fail: a short network drop no longer needs a tap
- * on each message. Group messages go through the group outbox the same way.
+ * on each message. Group messages go through the group outbox the same way,
+ * but for copies that wait for a member to update Sotto.
  */
 @HiltWorker
 class ResendWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val messages: MessageRepository,
+    private val sendMyName: com.sotto.app.domain.usecase.SendMyNameUseCase,
+    private val groups: com.sotto.app.domain.repository.GroupRepository,
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
         val waiting = try {
-            messages.resendFailed()
+            // Each of them, whatever the others say or throw.
+            listOf(
+                runCatching { messages.resendFailed() },
+                runCatching { sendMyName.sendOwed() },
+                runCatching { groups.flushOutdated() },
+            ).any { it.getOrThrow() }
         } catch (e: Exception) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("Resend", "Resend failed: ${e.message}")
             true

@@ -58,6 +58,8 @@
     <string name="call_contact_unavailable">Az ismerős nem érhető el</string>
     <string name="call_peer_gone">%1$s telefonja nem válaszol</string>
     <string name="call_peer_gone_other_phone">A másik telefon nem válaszol</string>
+    <string name="call_peer_outdated">Előbb %1$s telefonján frissíteni kell a Sottót</string>
+    <string name="call_peer_outdated_other_phone">Előbb a másik telefonon frissíteni kell a Sottót</string>
 
     <!-- Ongoing-call bar -->
     <string name="call_calling">Hívás…</string>

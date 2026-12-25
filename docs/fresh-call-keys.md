@@ -1,6 +1,6 @@
 # Fresh keys for each call: design
 
-Status: in the app since 0.9.0 (steps 0 to 3 below). Step 4, requiring it, is left.
+Status: in the app since 0.9.0, and required since the version after 0.9.1 (step 4 below).
 
 ## Summary
 
@@ -109,8 +109,8 @@ As elsewhere in the app, the arrays are wiped, but copies inside libraries can o
 | Caller | Callee | Result |
 |---|---|---|
 | new | new | fresh key |
-| new | old | the old app ignores `fresh` and answers without it: today's key |
-| old | new | no `fresh` in the offer: today's key |
+| new | old | the old app answers without `fresh`: the call ends, "needs to update Sotto first" |
+| old | new | no `fresh` in the offer: the same, once the call is accepted |
 
 **Can the relay force today's key? No.** `fresh` is inside the encrypted and signed payload, so
 removing it breaks the signature. A missing field therefore means the other app is old. Only someone
@@ -125,8 +125,7 @@ Two rules make this hold, each with a test:
 As today, none of this helps with a contact whose keys were swapped at first contact. That is what
 verifying in person or by phone is for.
 
-**Making it required.** The relay already records each account's app version. Once every account
-has the new version, a later release refuses calls without `fresh` and says which side has to update.
+**Required** since the version after 0.9.1. Up to then a call with an older app went on with today's key.
 
 ## Cost
 
@@ -165,7 +164,7 @@ mobile during a call, both calling at once, and a late answer.
 1. **Derivation and tests**, not connected to calls yet.
 2. **Prove the key replacement** on two phones.
 3. **Offer and answer**, with today's key for older apps. Release.
-4. **Require it** once everyone has updated.
+4. ~~**Require it** once everyone has updated.~~ Done.
 
 ## Decision
 

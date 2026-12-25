@@ -31,6 +31,7 @@ class RatchetKeyHygieneTest {
     private inner class Peer(val userId: String) {
         val identity: KeyPair
         val kemPublic: ByteArray
+        private var prekeys: PublicPrekeys? = null
         private val kemPrivate: ByteArray
         /** Session states as KeyManager stores them (bytes), and as stored up to 0.7.3 (JSON text). */
         val storage = mutableMapOf<String, ByteArray>()
@@ -60,12 +61,12 @@ class RatchetKeyHygieneTest {
             every { keyManager.loadLegacySessionState(any()) } answers { legacy[firstArg()] }
             every { keyManager.removeLegacySessionState(any()) } answers { legacy.remove(firstArg<String>()); Unit }
             engine = RatchetSessionManager(classical, pqc, keyManager)
+            publish()
         }
 
         fun keys() = PeerKeys(userId, identity.publicIdentityKey, kemPublic, prekeys)
 
-        /** From here on this peer's keys come with prekeys, as those of every app with the ratchet do. */
-        fun publish() {
+        private fun publish() {
             val x = classical.generateKeyAgreementKeyPair()
             val k = pqc.generateKemKeyPair()
             prekeys = PublicPrekeys("0123456789abcdef", 1L, x.first, k.encapsulationKey)
@@ -74,7 +75,6 @@ class RatchetKeyHygieneTest {
             }
         }
 
-        private var prekeys: PublicPrekeys? = null
     }
 
     @Before
@@ -123,7 +123,9 @@ class RatchetKeyHygieneTest {
         val alice = Peer("alice")
         val bob = Peer("bob")
         // A broken ML-KEM key from the server: encapsulation throws mid-setup.
-        val broken = PeerKeys("bob", bob.identity.publicIdentityKey, ByteArray(10) { 1 })
+        val broken = PeerKeys(
+            "bob", bob.identity.publicIdentityKey, bob.kemPublic, PublicPrekeys("0123456789abcdef", 1L, bob.identity.publicIdentityKey, ByteArray(10) { 1 }),
+        )
 
         try {
             alice.engine.encrypt(broken, "hej".toByteArray())
@@ -137,8 +139,8 @@ class RatchetKeyHygieneTest {
 
     @Test
     fun `when every session fails, every session's error is kept`() = runTest {
-        val alice = Peer("alice").apply { publish() }
-        val bob = Peer("bob").apply { publish() }
+        val alice = Peer("alice")
+        val bob = Peer("bob")
         bob.receive(alice, alice.send(bob, "1"))
         alice.receive(bob, bob.send(alice, "2"))
         val heldBack = alice.send(bob, "3")              // old session, delivered late

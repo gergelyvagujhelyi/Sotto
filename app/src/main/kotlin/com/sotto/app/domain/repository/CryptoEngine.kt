@@ -160,6 +160,9 @@ data class EncryptedEnvelope(
     override fun hashCode(): Int = ciphertext.contentHashCode()
 }
 
-/** A new session can't start for now: the relay sent no prekeys for a contact whose app publishes them. */
+/**
+ * A new session can't start: the relay sent no prekeys for this contact. Their Sotto is older than
+ * 0.9.0, or the relay hides them.
+ */
 class PrekeysMissingException(userId: String) :
-    IllegalStateException("No session with ${userId.take(8)} for now: the relay sent none of their prekeys")
+    IllegalStateException("No session with ${userId.take(8)}: the relay sent none of their prekeys")

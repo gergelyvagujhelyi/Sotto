@@ -44,6 +44,8 @@ interface GroupEnvironment {
     fun albumAfterUnsend(album: AlbumNow, ours: Boolean): String
     /** Sends what waits in the outbox in the background, when there's a network. */
     fun scheduleOutbox()
+    /** A copy waits for a member to update: [GroupRepositoryImpl.flushOutdated], in the job for one-to-one resends. */
+    fun scheduleOutdated()
     /** The relay took a copy whose post began at [createdAt] (this phone's clock): Diagnostics notes a slow one. */
     fun noteSent(createdAt: Long) {}
 }
@@ -55,6 +57,7 @@ class AndroidGroupEnvironment @Inject constructor(
     private val identityRepository: Provider<IdentityRepository>,
     private val notificationManager: dagger.Lazy<ChatNotificationManager>,
     private val outbox: com.sotto.app.worker.GroupOutboxScheduler,
+    private val resend: com.sotto.app.worker.ResendScheduler,
     private val deliveryLog: com.sotto.app.connection.DeliveryLog,
 ) : GroupEnvironment {
     override fun me(): String? = keyManager.getUserId()
@@ -113,6 +116,7 @@ class AndroidGroupEnvironment @Inject constructor(
     override fun albumAfterUnsend(album: AlbumNow, ours: Boolean): String = album.lineAfterUnsend(context, ours)
 
     override fun scheduleOutbox() = outbox.schedule()
+    override fun scheduleOutdated() = resend.schedule()
 
     override fun noteSent(createdAt: Long) = deliveryLog.sent(createdAt)
 }

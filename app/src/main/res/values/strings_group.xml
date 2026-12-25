@@ -88,6 +88,7 @@
     <string name="group_copy_failed">Not sent</string>
     <string name="group_copy_failed_keys">Not sent: keys don\'t match</string>
     <string name="group_copy_failed_no_keys">Waiting for their keys</string>
+    <string name="group_copy_failed_outdated">Needs to update Sotto</string>
     <string name="group_copy_skipped">Not sent (blocked or left)</string>
     <string name="group_roster_delivery">Latest change reached</string>
 

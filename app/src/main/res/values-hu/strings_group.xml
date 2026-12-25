@@ -88,6 +88,7 @@
     <string name="group_copy_failed">Nincs elküldve</string>
     <string name="group_copy_failed_keys">Nincs elküldve: a kulcsok nem egyeznek</string>
     <string name="group_copy_failed_no_keys">Várakozás a kulcsaira</string>
+    <string name="group_copy_failed_outdated">Frissítenie kell a Sottót</string>
     <string name="group_copy_skipped">Nincs elküldve (letiltva vagy kilépett)</string>
     <string name="group_roster_delivery">Kihez ért el a legutóbbi változás</string>
 

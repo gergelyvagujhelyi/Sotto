@@ -949,7 +949,7 @@ class CallManager @Inject constructor(
                 if (signal.signalType == "call_answer") {
                     // They have accepted and wait for the connection: tell them it won't come.
                     if (link?.callId == signal.callId) sendEndSignal(signal.senderId, "call_hangup", signal.callId)
-                    endCall(CallStatus.FAILED, signal.callId)
+                    endCall(if (e is OutdatedCallException) CallStatus.PEER_OUTDATED else CallStatus.FAILED, signal.callId)
                 }
             }
         }.invokeOnCompletion {
@@ -990,6 +990,7 @@ class CallManager @Inject constructor(
                 val sdpJson = decryptPayload(state.peerId, state.callId, offerPayload)
                 val sdpPayload = json.decodeFromString<SdpPayload>(sdpJson)
                 logDebug("Decoded offer SDP (${sdpPayload.sdp.length} chars)")
+                val offered = sdpPayload.requireFresh()
                 callLink.peerCaps = sdpPayload.caps
                 val agreeDirect = answerDirect(directCallsOn(), callLink.peerTrusted, sdpPayload.direct == 1)
                 if (sdpPayload.direct == 1) logInfo("Direct call proposed: ${if (agreeDirect) "agreed" else "declined, using the relay"}")
@@ -1003,8 +1004,7 @@ class CallManager @Inject constructor(
                 applyQuality(callLink, quality)
 
                 // Before the offer applies, so before any audio.
-                val fresh = sdpPayload.fresh?.let { answerFreshKeys(callLink, engine, state.peerId, it) }
-                logFreshKeys(fresh != null)
+                val fresh = answerFreshKeys(callLink, engine, state.peerId, offered)
 
                 val answerSdp = engine.handleRemoteOffer(sdpPayload.sdp)
                 if (link !== callLink) return@launch
@@ -1041,6 +1041,7 @@ class CallManager @Inject constructor(
                 val hangupSent = sendEndSignal(state.peerId, "call_hangup", state.callId)
                 endCall(
                     when {
+                        e is OutdatedCallException -> CallStatus.PEER_OUTDATED
                         e is NoRelayException -> CallStatus.NO_RELAY
                         !hasInternet() -> CallStatus.NO_NETWORK
                         else -> CallStatus.FAILED
@@ -1163,7 +1164,7 @@ class CallManager @Inject constructor(
         val sdpPayload = json.decodeFromString<SdpPayload>(sdpJson)
         if (link !== callLink) return
         // Before the answer applies, so before any audio.
-        takeFreshKeys(callLink, signal.senderId, sdpPayload.fresh)
+        takeFreshKeys(callLink, signal.senderId, sdpPayload.requireFresh())
         if (link !== callLink) return
         callLink.peerCaps = sdpPayload.caps
         // The answer holds the lower of the two levels; never more than this side asked for.
@@ -1197,7 +1198,7 @@ class CallManager @Inject constructor(
         requestAudioFocusIfActive(signal.callId)
     }
 
-    /** Callee: this side's one-time keys for the answer to an [offer] with some. The audio's key is made with both. */
+    /** Callee: this side's one-time keys for the answer to an [offer]. The audio's key is made with both. */
     private suspend fun answerFreshKeys(callLink: CallLink, engine: WebRtcEngine, peerId: String, offer: FreshKeys): FreshKeys {
         val call = freshCall(callLink, peerId)
         try {
@@ -1214,27 +1215,24 @@ class CallManager @Inject constructor(
         }
     }
 
-    /** Caller: the audio's key from our one-time keys and the callee's [answer]; an older app sends none. */
-    private suspend fun takeFreshKeys(callLink: CallLink, peerId: String, answer: FreshKeys?) {
+    /** Caller: the audio's key from our one-time keys and the callee's [answer]. */
+    private suspend fun takeFreshKeys(callLink: CallLink, peerId: String, answer: FreshKeys) {
         val ours = callLink.freshKeys
         callLink.freshKeys = null
         try {
-            if (answer != null) {
-                val call = freshCall(callLink, peerId)
+            val call = freshCall(callLink, peerId)
+            try {
+                val offered = ours ?: throw SecurityException("Fresh call keys refused: none were offered")
+                val key = withContext(Dispatchers.Default) { freshCallKeys.finish(offered, answer, call) }
                 try {
-                    val offered = ours ?: throw SecurityException("Fresh call keys refused: none were offered")
-                    val key = withContext(Dispatchers.Default) { freshCallKeys.finish(offered, answer, call) }
-                    try {
-                        if (link !== callLink) return
-                        checkNotNull(webRtcEngine) { "Call ended during setup" }.replaceFrameKey(key)
-                    } finally {
-                        key.fill(0)
-                    }
+                    if (link !== callLink) return
+                    checkNotNull(webRtcEngine) { "Call ended during setup" }.replaceFrameKey(key)
                 } finally {
-                    call.mediaKey.fill(0)
+                    key.fill(0)
                 }
+            } finally {
+                call.mediaKey.fill(0)
             }
-            logFreshKeys(answer != null)
         } finally {
             ours?.wipe()
         }
@@ -1251,9 +1249,6 @@ class CallManager @Inject constructor(
             mediaKey = deriveMediaKey(sessionKeys, callLink.callId),
         )
     }
-
-    private fun logFreshKeys(fresh: Boolean) =
-        logInfo(if (fresh) "Call keys: made for this call only" else "Call keys: from the long-term keys, the other phone has an older Sotto")
 
     /**
      * Caller: the callee agreed to a direct call. Our candidates gathered so far were held back
@@ -3442,7 +3437,7 @@ class CallManager @Inject constructor(
         private const val LOSS_HEARD_WITHIN_MS = 500L
         private val TERMINAL_STATUSES = CallStatus.values().filter { it.isOver }.toSet()
         /** End states whose reason takes reading: kept on screen for 4 s rather than 2. */
-        private val READ_STATUSES = setOf(CallStatus.PEER_GONE, CallStatus.NO_NETWORK)
+        private val READ_STATUSES = setOf(CallStatus.PEER_GONE, CallStatus.NO_NETWORK, CallStatus.PEER_OUTDATED)
     }
 }
 
@@ -3487,8 +3482,9 @@ internal val CallPayloadJson = Json { ignoreUnknownKeys = true }
  * [direct]: the caller proposes a direct call, or the callee agrees to it.
  * [quality]: the sound level ([CallQuality]) the caller wants, or in the answer the lower of
  * the two; older apps leave it out, which reads as standard.
- * [fresh]: this side's one-time keys for the call's audio ([FreshCallKeys]). Only an older app
- * leaves them out: the relay can't take them away, as it's all encrypted and signed.
+ * [fresh]: this side's one-time keys for the call's audio ([FreshCallKeys]). Only an app older than
+ * 0.9.0 leaves them out, and there's no call with it ([OutdatedCallException]): the relay can't take
+ * them away, as it's all encrypted and signed.
  */
 @Serializable
 internal data class SdpPayload(
@@ -3498,6 +3494,11 @@ internal data class SdpPayload(
     val quality: Int = 0,
     val fresh: FreshKeys? = null,
 )
+
+/** An offer or answer without one-time keys: the other phone's Sotto has to be updated first. */
+internal class OutdatedCallException : SecurityException("No one-time call keys: the other phone has an older Sotto")
+
+internal fun SdpPayload.requireFresh(): FreshKeys = fresh ?: throw OutdatedCallException()
 
 @Serializable
 data class IceCandidateDto(

@@ -50,6 +50,7 @@ class MessageSigningAndResetTest {
     private val messageDao = mockk<MessageDao>(relaxed = true)
     private val notifications = mockk<ChatNotificationManager>(relaxed = true)
     private val transfers = mockk<com.sotto.app.worker.FileTransfers>(relaxed = true)
+    private val fileDrop = mockk<com.sotto.app.data.media.FileDrop>(relaxed = true)
     private val mediaStore = mockk<com.sotto.app.data.media.MediaStore>(relaxed = true)
     private val conversationDao = mockk<ConversationDao>(relaxed = true)
     private val contactDao = mockk<ContactDao>(relaxed = true)
@@ -118,7 +119,7 @@ class MessageSigningAndResetTest {
             blockedUserDao = blockedUserDao,
             contactNames = mockk<ContactNameStore>(relaxed = true),
             mediaStore = mediaStore,
-            fileDrop = mockk<com.sotto.app.data.media.FileDrop>(relaxed = true),
+            fileDrop = fileDrop,
             transfers = transfers,
             context = mockk<Context>(relaxed = true) {
                 // The note a message request gets instead of a photo: the note, then the caption.
@@ -162,6 +163,81 @@ class MessageSigningAndResetTest {
         coEvery { contactDao.getByUserId("peer") } returns pqcContact
         coEvery { cryptoEngine.hasSendableSession(any()) } returns true
         coEvery { cryptoEngine.encrypt(any(), any()) } returns EncryptedEnvelope(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6))
+    }
+
+    @Test
+    fun `setting a chat up again leaves the running session alone if the contact has no prekeys`() = runTest {
+        val keys = com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(8) { 4 }, ByteArray(1952) { 3 })
+        coEvery { keyVerifier.check("peer") } returns KeyCheck.Known(keys, pqcContact, rotated = false)
+        try {
+            repo.reEstablishSession("peer")
+            fail("Nothing can take the session's place")
+        } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
+        }
+        coVerify(exactly = 0) { cryptoEngine.resetSession(any()) }
+        coVerify(exactly = 0) { conversationDao.setNeedsSessionReset("peer", false) }
+
+        keys.prekeys = com.sotto.app.crypto.PublicPrekeys("0123456789abcdef", 1L, ByteArray(44), ByteArray(8))
+        repo.reEstablishSession("peer")
+        coVerifyOrder {
+            cryptoEngine.resetSession("peer")
+            cryptoEngine.ensureSession(any())
+            conversationDao.setNeedsSessionReset("peer", false)
+        }
+    }
+
+    private fun failed(id: String, to: String = "peer") = MessageEntity(
+        id = id, conversationId = "c-$to", senderId = "me", recipientId = to, plaintext = "hi",
+        encryptedBody = ByteArray(0), nonce = ByteArray(0), expiresAt = null,
+        state = MessageState.FAILED.name, timestamp = System.currentTimeMillis() - 1_000, isOutgoing = true,
+    )
+
+    @Test
+    fun `messages to a contact with an old Sotto are tried once a run and start no new one`() = runTest {
+        stubSendableSession()
+        val keys = com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(8) { 4 }, ByteArray(1952) { 3 })
+        coEvery { cryptoEngine.hasSendableSession(any()) } returns false
+        coEvery { keyVerifier.check(any()) } returns KeyCheck.Known(keys, pqcContact, rotated = false)
+        coEvery { cryptoEngine.encrypt(any(), any()) } throws com.sotto.app.domain.repository.PrekeysMissingException("peer")
+        val waiting = listOf(failed("m1"), failed("m2"), failed("m3"), failed("m4", to = "other"))
+        coEvery { messageDao.getFailedOutgoingSince(any()) } returns waiting
+        for (m in waiting) coEvery { messageDao.getById(m.id) } returns m
+        coEvery { messageDao.claimState(any(), any(), any()) } returns 1
+        coEvery { messageDao.getPendingUnsends() } returns
+            listOf(PendingUnsendEntity("u1", "peer", 0L), PendingUnsendEntity("u2", "third", 0L), PendingUnsendEntity("u3", "third", 0L))
+        assertTrue("still waiting", repo.resendFailed())
+        for (who in listOf("peer", "other", "third")) coVerify(exactly = 1) { keyVerifier.check(who) }
+        verify(exactly = 0) { resendScheduler.schedule() }
+    }
+
+    @Test
+    fun `a file for a contact with an old Sotto isn't uploaded`() = runTest {
+        val keys = com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(8) { 4 }, ByteArray(1952) { 3 })
+        coEvery { cryptoEngine.hasSendableSession(any()) } returns false
+        coEvery { keyVerifier.check("peer") } returns KeyCheck.Known(keys, pqcContact, rotated = false)
+        val file = failed("f1").copy(mediaKind = "file", mediaKey = ByteArray(32), mediaState = "uploading")
+        coEvery { messageDao.getById("f1") } returns file
+        coEvery { messageDao.claimState(any(), any(), any()) } returns 1
+        try {
+            repo.retryFailed("f1")
+            fail("Can't go")
+        } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
+        }
+        // Queued before the lookup: the app may be closed during it.
+        io.mockk.coVerifyOrder {
+            transfers.upload("f1")
+            keyVerifier.check("peer")
+        }
+
+        // The job finds out before it uploads anything.
+        coEvery { messageDao.getById("f1") } returns file.copy(state = MessageState.SENDING.name)
+        try {
+            repo.finishSend("f1")
+            fail("Can't go")
+        } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
+        }
+        coVerify(exactly = 0) { apiService.sendMessage(any()) }
+        io.mockk.confirmVerified(fileDrop)
     }
 
     @Test

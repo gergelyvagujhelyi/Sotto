@@ -534,6 +534,15 @@ class GroupRepositoryImpl @Inject constructor(
         }
     }
 
+    /** Members whose Sotto was found too old for a new session, and when. */
+    private val outdatedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private suspend fun waitForUpdate(copy: GroupOutboxEntity) {
+        groupDao.setWaiting(copy.id, COPY_FAILED, ERROR_OUTDATED, env.now())
+        // Only the first time: later tries are that job's own, which backs off.
+        if (copy.lastError != ERROR_OUTDATED) env.scheduleOutdated()
+    }
+
     private suspend fun deliverClaimed(start: GroupOutboxEntity) {
         var copy = groupDao.getCopy(start.id) ?: return
         if (copy.state != COPY_QUEUED && copy.state != COPY_SEALED) return
@@ -564,7 +573,13 @@ class GroupRepositoryImpl @Inject constructor(
                     }
                 }
                 val packet = copy.packet ?: throw IllegalStateException("Copy without a packet")
+                // Found too old a moment ago: not asked for again with each of their copies.
+                if (outdatedAt[copy.recipientId]?.let { kotlin.math.abs(env.now() - it) < OUTDATED_KEEP_MS } == true) {
+                    waitForUpdate(copy)
+                    return
+                }
                 val sealed = transport.get().seal(copy.recipientId, packet)
+                outdatedAt.remove(copy.recipientId)
                 // Kept before it leaves: from here a retry sends exactly these bytes.
                 groupDao.setSealed(copy.id, sealed.ciphertext, sealed.nonce, sealed.signature, sealed.pqcSignature, keepPacket = sealed.usesPrekeys, env.now())
                 copy = groupDao.getCopy(copy.id) ?: return
@@ -582,6 +597,9 @@ class GroupRepositoryImpl @Inject constructor(
             noteIfSlow(copy, postedAt)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
+        } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
+            outdatedAt[copy.recipientId] = env.now()
+            waitForUpdate(copy)
         } catch (e: Exception) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w(TAG, "Copy to ${copy.recipientId.take(8)} failed: ${e.message}")
             groupDao.setFailed(copy.id, COPY_FAILED, e.message?.take(120) ?: e.javaClass.simpleName, env.now())
@@ -643,7 +661,7 @@ class GroupRepositoryImpl @Inject constructor(
         }
         for (copy in copies.filter { it.state == COPY_FAILED }) {
             // Sealed before it failed: the same bytes go again (see deliverClaimed). Never sealed: it's sealed now.
-            groupDao.setState(copy.id, if (copy.ciphertext != null) COPY_SEALED else COPY_QUEUED, env.now())
+            groupDao.requeueFailed(copy.id, env.now())
         }
         messageDao.updateState(messageId, MessageState.SENDING.name)
         deliver(groupDao.getCopiesForMessage(messageId))
@@ -657,14 +675,60 @@ class GroupRepositoryImpl @Inject constructor(
         // copies while it's fresh (AutoResend; older ones wait for a tap).
         val retrying = retryableFailed()
         for (copy in retrying) {
-            groupDao.setState(copy.id, if (copy.ciphertext != null) COPY_SEALED else COPY_QUEUED, env.now())
+            groupDao.requeueFailed(copy.id, env.now())
         }
         val all = waiting + retrying
         deliver(all.mapNotNull { groupDao.getCopy(it.id) })
+        // One got through to a member others wait for: they have updated, and the rest needn't wait out a backoff.
+        val outdated = outdatedMembers().toSet()
+        if (all.any { it.recipientId in outdated && groupDao.getCopy(it.id)?.state in GOT_THROUGH }) env.scheduleOutdated()
         all.mapNotNull { it.messageId }.distinct().forEach { refreshState(it) }
         groupDao.pruneControlCopies(env.now() - CONTROL_COPY_KEEP_MS)
         groupDao.getByStates(listOf(COPY_QUEUED, COPY_SEALED), 1).isNotEmpty() ||
             retryableFailed().isNotEmpty()
+    }
+
+    private suspend fun outdatedMembers() = groupDao.getOutdatedMembers(MAX_CONTROL_ATTEMPTS, env.now() - AutoResend.WINDOW_MS)
+
+    override suspend fun flushOutdated(): Boolean = withContext(NonCancellable) {
+        val tried = deliverToUpdated()
+        tried.mapNotNull { it.messageId }.distinct().forEach { refreshState(it) }
+        // They have updated, but it failed for another reason: the outbox's from now on.
+        if (tried.any { groupDao.getCopy(it.id)?.let { c -> c.state == COPY_FAILED && c.lastError != ERROR_OUTDATED } == true }) env.scheduleOutbox()
+        outdatedMembers().isNotEmpty()
+    }
+
+    /**
+     * One copy at a time, until one gets through: that member has updated, and the rest, which may be many,
+     * go too. A failure stops it, as it may be the relay's; a group whose roster doesn't
+     * have the member's keys is passed over. Returns those tried.
+     */
+    private suspend fun deliverToUpdated(): List<GroupOutboxEntity> = outdatedMembers().flatMap { member ->
+        val copies = groupDao.getOutdatedCopies(member, MAX_CONTROL_ATTEMPTS, env.now() - AutoResend.WINDOW_MS, OUTBOX_BATCH)
+        suspend fun send(some: List<GroupOutboxEntity>) {
+            for (copy in some) groupDao.requeueFailed(copy.id, env.now())
+            deliver(some.mapNotNull { groupDao.getCopy(it.id) })
+        }
+        val tried = mutableListOf<GroupOutboxEntity>()
+        val passedOver = mutableSetOf<String>()
+        while (true) {
+            val copy = copies.firstOrNull { it !in tried && it.groupId !in passedOver } ?: break
+            tried += copy
+            send(listOf(copy))
+            val now = groupDao.getCopy(copy.id)
+            if (now?.state in GOT_THROUGH) {
+                val rest = copies.filter { it !in tried && it.groupId !in passedOver }
+                send(rest)
+                tried += rest
+                break
+            }
+            if (now?.state == COPY_FAILED && now.lastError == ERROR_KEYS) {
+                passedOver += copy.groupId
+            } else if (now != null && now.state != COPY_SKIPPED) {
+                break // also if another run has it in hand: that one goes on from there (flushOutbox)
+            }
+        }
+        tried
     }
 
     /** Failed copies sent again without a tap, picked in SQL (see GroupDao.getRetryableFailed). */
@@ -1830,10 +1894,14 @@ class GroupRepositoryImpl @Inject constructor(
         const val ERROR_KEYS = "keys"
         /** A copy waiting for the member's keys (the relay couldn't be asked). */
         const val ERROR_NO_KEYS = "no_keys"
+        /** The member's Sotto is older than 0.9.0. Tried again without counting, as they may update. */
+        const val ERROR_OUTDATED = "outdated"
+        private val GOT_THROUGH = setOf(COPY_SENT, COPY_DELIVERED, COPY_READ)
         private val COPY_RANK = mapOf(COPY_QUEUED to 0, COPY_SEALED to 1, COPY_FAILED to 1, COPY_SENT to 2, COPY_DELIVERED to 3, COPY_READ to 4, COPY_SKIPPED to 5)
         private const val SEND_PARALLELISM = 4
         private const val OUTBOX_BATCH = 200
         private const val MAX_CONTROL_ATTEMPTS = 12
+        private const val OUTDATED_KEEP_MS = 60_000L
 
         /** How long an unsend waits for a copy of its message that is being posted. */
         private const val IN_FLIGHT_WAIT_MS = 30_000L

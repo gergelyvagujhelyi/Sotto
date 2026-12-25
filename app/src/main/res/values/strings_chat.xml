@@ -267,6 +267,7 @@
         <item quantity="other">Message is too long (max %1$d characters).</item>
     </plurals>
     <string name="chat_error_send_message">Couldn\'t send the message</string>
+    <string name="chat_error_contact_outdated">This contact needs to update Sotto first</string>
     <string name="chat_error_send_voice">Couldn\'t send the voice message</string>
     <string name="chat_error_send_photo">Couldn\'t send the photo</string>
     <string name="chat_error_send_file">Couldn\'t send the file</string>

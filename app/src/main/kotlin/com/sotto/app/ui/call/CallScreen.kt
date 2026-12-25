@@ -153,6 +153,7 @@ fun CallScreen(
             CallStatus.ENDED, CallStatus.FAILED, CallStatus.NO_RELAY,
             CallStatus.REJECTED, CallStatus.BUSY, CallStatus.UNAVAILABLE, CallStatus.PEER_GONE,
             CallStatus.NO_NETWORK,
+            CallStatus.PEER_OUTDATED,
         )
     } == true
     val minimize: () -> Unit = {
@@ -229,7 +230,7 @@ fun CallScreen(
                 onCallEnded()
             }
             // Why the call ended takes reading (CallManager keeps these states as long).
-            CallStatus.PEER_GONE, CallStatus.NO_NETWORK -> {
+            CallStatus.PEER_GONE, CallStatus.NO_NETWORK, CallStatus.PEER_OUTDATED -> {
                 delay(4000)
                 onCallEnded()
             }
@@ -938,6 +939,9 @@ private fun statusText(
     CallStatus.PEER_GONE ->
         if (peerName != null) stringResource(R.string.call_peer_gone, peerName)
         else stringResource(R.string.call_peer_gone_other_phone)
+    CallStatus.PEER_OUTDATED ->
+        if (peerName != null) stringResource(R.string.call_peer_outdated, peerName)
+        else stringResource(R.string.call_peer_outdated_other_phone)
     else -> ""
 }
 

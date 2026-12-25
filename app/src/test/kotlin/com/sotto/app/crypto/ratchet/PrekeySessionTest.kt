@@ -165,7 +165,8 @@ class PrekeySessionTest {
                 length = 32,
             )
             val ratchet = DoubleRatchet(classical)
-            val state = ratchet.initBob(secret, DhKeyPair(own.x25519Public.copyOf(), own.x25519Private.copyOf()))
+            val pq = startPostQuantum(secret, initiator = false, known = true)
+            val state = ratchet.initBob(secret, DhKeyPair(own.x25519Public.copyOf(), own.x25519Private.copyOf())).also { it.pq = pq }
             return String(ratchet.decrypt(state, header(first), first.ciphertext, first.nonce))
         }
 
@@ -250,23 +251,31 @@ class PrekeySessionTest {
     }
 
     @Test
-    fun `without prekeys a chat starts as before and says none were offered`() = runTest {
+    fun `without prekeys no chat starts, and one begun that way is read but answered only from prekeys`() = runTest {
         val alice = Peer("alice")
         val bob = Peer("bob")
-        val first = alice.send(bob, "hi")
-        assertNull(header(first).init!!.prekeyId)
-        assertEquals(true, header(first).init!!.noPrekeys)
-        assertEquals("hi", bob.receive(alice, first))
-        assertEquals("ok", alice.receive(bob, bob.send(alice, "ok")))
+        assertRefused { alice.send(bob, "hi") }
+        assertNull(alice.engine.sessionInfo("bob"))
+
+        // By 0.8.1, or by a phone the relay hid our prekeys from.
+        bob.publish(ID1)
+        assertEquals("old", bob.receive(alice, alice.old().encrypt(bob.keys(), "old".toByteArray())))
+        assertFalse(bob.engine.hasSendableSession(alice.stored()))
+        assertRefused { bob.send(alice, "ok") }
+        alice.publish(ID2)
+        val answer = bob.send(alice, "ok")
+        assertEquals(ID2, header(answer).init!!.prekeyId)
+        alice.restart()
+        assertEquals("ok", alice.receive(bob, answer))
     }
 
     @Test
-    fun `both starting at once end up in one chat, with prekeys on both sides or one`() = runTest {
-        for (bothPublish in listOf(true, false)) {
+    fun `both starting at once end up in one chat`() = runTest {
+        repeat(4) {
             val alice = Peer("alice")
             val bob = Peer("bob")
             bob.publish(ID1)
-            if (bothPublish) alice.publish(ID2)
+            alice.publish(ID2)
             val a = alice.send(bob, "from alice")
             val b = bob.send(alice, "from bob")
             assertEquals("from bob", alice.receive(bob, b))

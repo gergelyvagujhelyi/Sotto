@@ -1,6 +1,6 @@
 # Rotating prekeys for first messages: design
 
-Status: in the app since 0.9.0 (steps 1 to 3 below). Requiring it (step 4) is left. First of three steps; the
+Status: in the app since 0.9.0, and required since the version after 0.9.1 (step 4 below). First of three steps; the
 [post-quantum ratchet](post-quantum-ratchet.md) and [fresh call keys](fresh-call-keys.md) follow.
 
 ## Summary
@@ -94,7 +94,7 @@ ciphertext goes into `info` too: both sides then agree on everything that was ex
 `SPK_B` is also B's first ratchet key, in place of the identity key. `EK_A`'s private key is wiped as
 soon as `SK` exists.
 
-`SessionInit` gets three optional fields: `prekeyId` and `ephemeralKey`, or `noPrekeys` if none were offered; `kemCiphertext` then belongs to
+`SessionInit` gets three optional fields: `prekeyId` and `ephemeralKey`, or `noPrekeys` if none were offered (0.9.0 and 0.9.1 only); `kemCiphertext` then belongs to
 `PQSPK_B`. The init is still sent with every message until B replies. The header
 then takes about 2,200 characters as sent (its JSON goes in base64 once more); the relay allows 4,096.
 
@@ -121,11 +121,10 @@ still has; a reaction, or a message deleted there meanwhile, would show again.
 |---|---|
 | Swaps the prekeys | Refused: the signatures don't match |
 | Hands out an old set | A remembers the newest `created` it has seen per contact and refuses older ones. For a new contact the message may not open, which is only disruption |
-| Hides the prekeys of a contact A has seen them from, or whose app has shown it has the [post-quantum ratchet](post-quantum-ratchet.md) | A refuses to start without them |
-| Hides the prekeys of a **new** contact | A starts the way it does today. A's init says "no prekeys were offered" (signed), and B, knowing it published some, notes it in Diagnostics (as a possibility: the chat may have begun before B had any) |
+| Hides the prekeys | A refuses to start without them, and says the contact has to update: it can't tell the two apart |
 | Refuses a set, keeps it and hands it out later | The owner may see the warning about someone else's keys although nobody has them. A false alarm. First messages sent to that set can't be opened, as if the relay had dropped them |
 
-The row about a new contact only closes when prekeys become required. Even then it is never weaker than today.
+Up to 0.9.1, A started with a new contact from the long-term keys if the relay hid the prekeys.
 
 The newest `created` a contact remembers belongs to one fingerprint: when the keys change, it starts over.
 That this contact publishes prekeys is remembered apart from it and survives a key change, or the relay
@@ -139,15 +138,19 @@ one the relay accepted.
 | Starts the chat | Other phone | Result |
 |---|---|---|
 | new | new | prekeys |
-| new | old, publishes none | as today |
-| old | new | as today, accepted until prekeys are required |
+| new | old, publishes none | refused: "needs to update Sotto first" |
+| old | new | read, but never answered in: the answer starts a session from their prekeys, once they have some. Without the ratchet in the chat that was running, nothing more is sent there either, as they may have lost it, unless they write in it again |
 
 The relay has to be updated before the app: on one from before prekeys, two phones that know of each other's
 post-quantum ratchet can't start a new session. An old app ignores the new bundle field. After updating,
 going back to an older app isn't supported: it couldn't open chats started from a prekey.
 
-**Requiring it:** when every account on the relay has published prekeys, a later release refuses new
-sessions without them, in both directions. Sessions already running stay.
+**Required** since the version after 0.9.1: no new session without prekeys. A session begun without them is read,
+not refused: only messages already sent would be lost. One of ours that began without them and wasn't answered
+is replaced before the next message. If the relay hides the prekeys of a phone with the new version from one on 0.9.0 or 0.9.1,
+that one may go on in the session it began, which the other only reads, until it updates or looks the prekeys
+up again after a week: all of it is read, but its messages start from the long-term keys that long. Chats already running stay, also one received before the update, and those without the ratchet move to a session from
+prekeys with the [post-quantum ratchet](post-quantum-ratchet.md).
 
 ## Relay
 
@@ -210,7 +213,7 @@ sessions without them, in both directions. Sessions already running stay.
 1. Relay: migration, endpoint, tests. Safe to deploy alone; nothing uses it yet.
 2. App: make, publish, replace and delete prekeys. Also accept v3 sessions, but don't start them.
 3. App, next release: start v3 sessions. By then phones that publish prekeys can also accept them.
-4. Require them.
+4. ~~Require them.~~ Done.
 
 Steps 2 and 3 can be one release, because a phone publishes prekeys only if it can accept them.
 Recommended: one release.

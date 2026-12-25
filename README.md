@@ -85,7 +85,7 @@ The app works with any Sotto relay, so you can run one for your own people:
 2. **Configure it.** In `server/`, copy `.env.example` to `.env` and set `POSTGRES_PASSWORD`, `TURN_SECRET`, `TLS_CERT_PATH` and `TLS_KEY_PATH`. Set `RELAY_HOSTNAME` to the relay's name, so it refuses connections that don't ask for it, which most scanners don't. Outside Google Cloud, also set `TURN_RELAY_IP` to the server's public IP address and `TURN_INTERNAL_IP` to the address of its network interface (the same one if the server isn't behind NAT).
 3. **Start it** with `docker compose up -d --build`. Open TCP ports 80 and 443, and for calls UDP port 3478 and UDP ports 49152–65535.
 4. **Join it first.** In the app's setup, type the relay's address, like `relay.example.com`. The first account on a new relay needs no invite. After that, new people join with a member's invite (`INVITE_ONLY=true`, the default); `INVITE_ONLY=false` lets anyone who knows the address join.
-5. **Keep it up to date**, and update it before the app. Phones with 0.9.0 or later need a relay of at least 0.9.0: on an older one, new chats between them can fail to start.
+5. **Keep it up to date**, and update it before the app. Phones with 0.9.0 or later need a relay of at least 0.9.0: on an older one, new chats between them don't start.
 
 **Invite links on your relay** open its invite page, whose button opens the app; only the author's relay is built into the app for Android to open its links straight in Sotto. If you build the app yourself, set your relay's host as `sotto.ownerRelayHost` (see [Build & run](#build--run)) and your app's package and signing fingerprints in `.env` (`APP_LINK_PACKAGE`, `APP_LINK_CERT_FINGERPRINTS`), and its links open your app directly too.
 

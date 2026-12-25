@@ -6,7 +6,7 @@ import com.sotto.app.domain.model.MessageState
 import com.sotto.app.ui.text.UiText
 
 /** End states of a call that never got going: nobody declined or missed it. */
-private val CALL_FAILURES = setOf(CallStatus.FAILED, CallStatus.NO_RELAY, CallStatus.NO_NETWORK)
+private val CALL_FAILURES = setOf(CallStatus.FAILED, CallStatus.NO_RELAY, CallStatus.NO_NETWORK, CallStatus.PEER_OUTDATED)
 
 /**
  * The chat-history entry for a call that ended with [endStatus].

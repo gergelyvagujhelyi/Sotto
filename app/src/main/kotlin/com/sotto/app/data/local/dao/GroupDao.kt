@@ -190,13 +190,28 @@ interface GroupDao {
     /**
      * Failed copies the outbox sends again by itself, oldest first (GroupRepositoryImpl.retriesItself,
      * AutoResend; an unsend always): picked in SQL, so copies that never retry can't fill the batch and starve these.
+     * Not those for members with an old Sotto, which may wait for months: [getOutdatedMembers].
      */
     @Query(
-        "SELECT * FROM group_outbox WHERE state = 'failed' AND (kind = 'unsend' OR (attempts < :maxAttempts " +
+        "SELECT * FROM group_outbox WHERE state = 'failed' AND (lastError IS NULL OR lastError != 'outdated') AND (kind = 'unsend' OR (attempts < :maxAttempts " +
             "AND (lastError IS NULL OR lastError != 'keys') " +
             "AND (messageId IS NULL OR createdAt >= :messagesSince))) ORDER BY createdAt LIMIT :limit"
     )
     suspend fun getRetryableFailed(maxAttempts: Int, messagesSince: Long, limit: Int): List<GroupOutboxEntity>
+
+    /** Members with copies that wait for them to update Sotto, and still go by themselves then. */
+    @Query(
+        "SELECT DISTINCT recipientId FROM group_outbox WHERE state = 'failed' AND lastError = 'outdated' AND (kind = 'unsend' OR " +
+            "(attempts < :maxAttempts AND (messageId IS NULL OR createdAt >= :messagesSince)))"
+    )
+    suspend fun getOutdatedMembers(maxAttempts: Int, messagesSince: Long): List<String>
+
+    /** The copies [getOutdatedMembers] is about for [recipientId], oldest first. */
+    @Query(
+        "SELECT * FROM group_outbox WHERE state = 'failed' AND lastError = 'outdated' AND recipientId = :recipientId AND (kind = 'unsend' OR " +
+            "(attempts < :maxAttempts AND (messageId IS NULL OR createdAt >= :messagesSince))) ORDER BY createdAt LIMIT :limit"
+    )
+    suspend fun getOutdatedCopies(recipientId: String, maxAttempts: Int, messagesSince: Long, limit: Int): List<GroupOutboxEntity>
 
     /** For each of our messages in [groupId]: how many members it goes to, how many have it, how many read it. */
     @Query(
@@ -246,6 +261,10 @@ interface GroupDao {
     @Query("UPDATE group_outbox SET state = :state, attempts = attempts + 1, lastError = :error, updatedAt = :now WHERE id = :id AND state NOT IN ('delivered', 'read')")
     suspend fun setFailed(id: String, state: String, error: String?, now: Long)
 
+    /** As [setFailed], for a reason that takes the member a while (an old Sotto): not counted as a try. */
+    @Query("UPDATE group_outbox SET state = :state, lastError = :error, updatedAt = :now WHERE id = :id AND state NOT IN ('delivered', 'read')")
+    suspend fun setWaiting(id: String, state: String, error: String, now: Long)
+
     /**
      * The recipient has it ([state] delivered or read): as [setSent], also if the relay's answer
      * was lost. The others here leave such a copy alone: its receipt can overtake that answer.
@@ -255,6 +274,16 @@ interface GroupDao {
             "pqcSignature = NULL, packet = NULL, lastError = NULL, updatedAt = :now WHERE id = :id",
     )
     suspend fun setArrived(id: String, state: String, now: Long)
+
+    /**
+     * A failed copy goes again: the same bytes if it was sealed. Only if it still is failed: another
+     * run may have sent it meanwhile, and nothing of a sent one is kept ([setSent]).
+     */
+    @Query(
+        "UPDATE group_outbox SET state = CASE WHEN ciphertext IS NULL THEN 'queued' ELSE 'sealed' END, updatedAt = :now " +
+            "WHERE id = :id AND state = 'failed'",
+    )
+    suspend fun requeueFailed(id: String, now: Long)
 
     @Query("UPDATE group_outbox SET state = :state, updatedAt = :now WHERE id = :id AND state NOT IN ('delivered', 'read')")
     suspend fun setState(id: String, state: String, now: Long)

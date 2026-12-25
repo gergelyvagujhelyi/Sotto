@@ -258,6 +258,7 @@
         <item quantity="other">Az üzenet túl hosszú (legfeljebb %1$d karakter).</item>
     </plurals>
     <string name="chat_error_send_message">Nem sikerült elküldeni az üzenetet</string>
+    <string name="chat_error_contact_outdated">Az ismerősödnek előbb frissítenie kell a Sottót</string>
     <string name="chat_error_send_voice">Nem sikerült elküldeni a hangüzenetet</string>
     <string name="chat_error_send_photo">Nem sikerült elküldeni a fényképet</string>
     <string name="chat_error_send_file">Nem sikerült elküldeni a fájlt</string>

@@ -63,6 +63,7 @@ class GroupRepositoryTest {
         val notified = mutableListOf<Pair<String, String>>()
         val invitations = mutableListOf<String>()
         var outboxScheduled = 0
+        var outdatedScheduled = 0
         /** When each copy the relay took was queued (for Diagnostics' slow sends). */
         val notedSent = mutableListOf<Long>()
         /** How long each post takes on the relay's clock (a slow line). */
@@ -73,6 +74,9 @@ class GroupRepositoryTest {
         var unanswered = false
         /** Sealing for these finds an endorsed key change (as MessageRepositoryImpl.recordRemoteRotation reports it). */
         val rotatedOnSeal = mutableSetOf<String>()
+        /** Their Sotto is too old for a new session; how often we found out. */
+        val outdated = mutableSetOf<String>()
+        var outdatedFound = 0
         val uploads = mutableListOf<List<String>>()
         val deletedAttachments = mutableListOf<String>()
         /** Notifications brought up to date after an unsend, by group title. */
@@ -82,6 +86,10 @@ class GroupRepositoryTest {
             override suspend fun seal(peerId: String, plaintext: String): GroupTransport.Sealed {
                 // As the real channel: only to someone whose keys are pinned on this phone.
                 contactDao.getByUserId(peerId) ?: throw SecurityException("No keys pinned for $peerId")
+                if (peerId in outdated) {
+                    outdatedFound++
+                    throw com.sotto.app.domain.repository.PrekeysMissingException(peerId)
+                }
                 seals[peerId] = (seals[peerId] ?: 0) + 1
                 if (peerId in rotatedOnSeal) repo.keysRotated(peerId)
                 return GroupTransport.Sealed(plaintext.toByteArray(), byteArrayOf(seals[peerId]!!.toByte()), "sig", "pq", usesPrekeys = unanswered)
@@ -126,6 +134,7 @@ class GroupRepositoryTest {
                 else -> if (ours) "You unsent ${album.unsent} photos" else "Unsent ${album.unsent} photos"
             }
             override fun scheduleOutbox() { outboxScheduled++ }
+            override fun scheduleOutdated() { outdatedScheduled++ }
             override fun noteSent(createdAt: Long) { notedSent += createdAt }
         }
 
@@ -602,6 +611,27 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `a member with an old Sotto gets what waits for them however often it was tried, once they update`() = runTest {
+        val id = fika()
+        astrid.outdated += "cecilia"
+        repeat(3) { astrid.repo.sendText(id, "Fika $it?") }
+        assertEquals("asked once, not with each message", 1, astrid.outdatedFound)
+        val copy = astrid.groupDao.getCopiesForMessage(astrid.messageDao.messagesIn(id).first().id).single { it.recipientId == "cecilia" }
+        assertEquals(GroupRepositoryImpl.ERROR_OUTDATED, copy.lastError)
+        repeat(20) {
+            relay.clock += 61_000
+            assertTrue(astrid.repo.flushOutdated())
+        }
+        assertEquals("a new job for each new copy, none from the job itself", 3, astrid.outdatedScheduled)
+        assertEquals("once a run", 21, astrid.outdatedFound)
+        astrid.outdated.clear()
+        relay.clock += 61_000
+        assertFalse(astrid.repo.flushOutdated())
+        fetchAll()
+        assertEquals(3, cecilia.texts(id).size)
+    }
+
+    @Test
     fun `copies that never retry can't crowd out a fresh one`() = runTest {
         val id = fika()
         // 250 old copies whose member's keys don't match: failed for good, oldest in the outbox.
@@ -620,6 +650,104 @@ class GroupRepositoryTest {
         assertFalse(astrid.repo.flushOutbox())
         assertEquals(MessageState.SENT.name, astrid.messageDao.getById(row.id)!!.state)
         assertEquals(listOf("cecilia"), relay.posted.map { it.to })
+    }
+
+    @Test
+    fun `what waits for a member with an old Sotto can't crowd out a copy for another`() = runTest {
+        val id = fika()
+        repeat(250) { i ->
+            astrid.groupDao.outbox["waits$i"] = com.sotto.app.data.local.entity.GroupOutboxEntity(
+                id = "waits$i", groupId = id, messageId = null, recipientId = "cecilia", kind = "react", packet = "{}",
+                relayId = "r-waits$i", state = "failed", attempts = 0, lastError = GroupRepositoryImpl.ERROR_OUTDATED,
+                createdAt = relay.clock - 1_000, updatedAt = relay.clock - 1_000,
+            )
+        }
+        astrid.outdated += "cecilia"
+        relay.failFor += "bjorn"
+        astrid.repo.sendText(id, "Fika?")
+        relay.failFor.clear()
+        relay.posted.clear()
+        assertFalse("nor does it keep the outbox waiting", astrid.repo.flushOutbox())
+        assertEquals(listOf("bjorn"), relay.posted.map { it.to })
+        assertTrue("some still wait", astrid.repo.flushOutdated())
+    }
+
+    @Test
+    fun `one failure doesn't send all that waits for a member's update`() = runTest {
+        val id = fika()
+        astrid.outdated += "cecilia"
+        repeat(5) { astrid.repo.sendText(id, "Fika $it?") }
+        astrid.outdated.clear()
+        relay.clock += 61_000
+        relay.failFor += "cecilia"
+        val before = astrid.seals["cecilia"] ?: 0
+        assertTrue("the rest still wait", astrid.repo.flushOutdated())
+        assertEquals(before + 1, astrid.seals["cecilia"])
+        val scheduled = astrid.outdatedScheduled
+        astrid.repo.flushOutbox()
+        assertEquals("not while it fails", scheduled, astrid.outdatedScheduled)
+        relay.failFor.clear()
+        assertFalse(astrid.repo.flushOutbox())
+        assertEquals("one got through: the rest go now", scheduled + 1, astrid.outdatedScheduled)
+        assertFalse(astrid.repo.flushOutdated())
+        fetchAll()
+        assertEquals(5, cecilia.texts(id).size)
+    }
+
+    @Test
+    fun `a group that lists other keys for a member doesn't hold up what waits for them in another`() = runTest {
+        val first = fika()
+        val second = fika()
+        astrid.outdated += "cecilia"
+        repeat(3) { astrid.repo.sendText(first, "Fika $it?") }
+        astrid.repo.sendText(second, "Lunch?")
+        astrid.outdated.clear()
+        relay.clock += 61_000
+        val member = astrid.groupDao.getMember(first, "cecilia")!!
+        astrid.groupDao.upsertMembers(listOf(member.copy(fingerprint = "0".repeat(64), keyState = GroupKeyState.MISMATCH.wire)))
+        astrid.repo.flushOutdated()
+        val errors = astrid.groupDao.outbox.values.filter { it.groupId == first && it.recipientId == "cecilia" && it.state == "failed" }.map { it.lastError }
+        assertEquals("tried once there", 1, errors.count { it == GroupRepositoryImpl.ERROR_KEYS })
+        fetchAll()
+        assertEquals(1, cecilia.texts(second).size)
+    }
+
+    @Test
+    fun `what another run sent meanwhile isn't sent again`() = runTest {
+        val id = fika()
+        astrid.outdated += "cecilia"
+        repeat(3) { astrid.repo.sendText(id, "Fika $it?") }
+        astrid.outdated.clear()
+        relay.clock += 61_000
+        val before = astrid.seals["cecilia"] ?: 0
+        relay.holdFor += "cecilia"
+        val slow = launch { astrid.repo.flushOutdated() }
+        testScheduler.runCurrent()
+        astrid.repo.flushOutdated() // the other two, while the slow run still has the first
+        relay.gate.complete(Unit)
+        slow.join()
+        assertEquals("each sealed once", before + 3, astrid.seals["cecilia"])
+        val copies = astrid.groupDao.outbox.values.filter { it.recipientId == "cecilia" && it.messageId != null }
+        assertEquals(listOf("sent", "sent", "sent"), copies.map { it.state })
+        fetchAll()
+        assertEquals(3, cecilia.texts(id).size)
+    }
+
+    @Test
+    fun `what waited for a member's update goes to the outbox if it then fails for another reason`() = runTest {
+        val id = fika()
+        astrid.outdated += "cecilia"
+        astrid.repo.sendText(id, "Fika?")
+        astrid.outdated.clear()
+        relay.clock += 61_000
+        relay.failFor += "cecilia"
+        val before = astrid.outboxScheduled
+        assertFalse(astrid.repo.flushOutdated())
+        assertEquals(before + 1, astrid.outboxScheduled)
+        relay.failFor.clear()
+        assertFalse(astrid.repo.flushOutbox())
+        fetchAll()
+        assertEquals(1, cecilia.texts(id).size)
     }
 
     @Test
