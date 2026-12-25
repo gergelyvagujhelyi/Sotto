@@ -658,11 +658,13 @@ class MessageRepositoryImpl @Inject constructor(
 
     /**
      * Whether [peer], who offers the file [messageId] directly, was blocked or removed since: they
-     * get no answer, and it won't come.
+     * get no answer, and it won't come. One that came in full already stays (only the DONE failed).
      */
     private suspend fun directFromSentAway(messageId: String, peer: String): Boolean {
         if (!sentAway(peer)) return false
-        messageDao.setMediaState(messageId, com.sotto.app.domain.model.FileState.GONE.wire)
+        if (messageDao.getById(messageId)?.mediaState == com.sotto.app.domain.model.FileState.DIRECT.wire) {
+            messageDao.setMediaState(messageId, com.sotto.app.domain.model.FileState.GONE.wire)
+        }
         return true
     }
 

@@ -482,6 +482,21 @@ class DirectFileTransferTest {
     }
 
     @Test
+    fun `a file that came in full stays, also when its sender was blocked meanwhile and the DONE fails`() = runTest {
+        rows["r1"] = incoming
+        theContactAnswers()
+        coEvery { fileDrop.receiveDirect(any(), any(), any(), any(), any()) } coAnswers {
+            coEvery { blockedUserDao.isBlocked("peer") } returns true
+            coEvery { apiService.sendMessage(any()) } throws java.io.IOException("offline")
+        }
+
+        repo.receiveDirect("r1")
+
+        assertTrue(sent.contains(DirectPayload.encode("r1", DirectPayload.Kind.DONE)))
+        assertEquals("ready", rows["r1"]?.mediaState)
+    }
+
+    @Test
     fun `leaving Wi-Fi stops a file on its way, and the sender hears NO`() = runTest {
         rows["r1"] = incoming
         theContactAnswers()
