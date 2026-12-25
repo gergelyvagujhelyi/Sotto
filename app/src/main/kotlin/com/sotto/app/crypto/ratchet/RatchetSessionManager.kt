@@ -295,7 +295,7 @@ class RatchetSessionManager @Inject constructor(
                     kemSecret = kemSecret,
                     publicParts = listOf(
                         local.publicIdentityKey, peer.publicIdentityKey, ekPublic,
-                        prekeys.x25519Key, prekeys.mlkemKey, prekeys.id.toByteArray(Charsets.UTF_8),
+                        prekeys.x25519Key, prekeys.mlkemKey, prekeys.id.toByteArray(Charsets.UTF_8), enc.ciphertext,
                     ),
                 )
             } finally {
@@ -392,7 +392,7 @@ class RatchetSessionManager @Inject constructor(
                 kemSecret = pqcProvider.decapsulate(kemCiphertext, own.mlkemPrivate),
                 publicParts = listOf(
                     peer.publicIdentityKey, local.publicIdentityKey, ephemeral,
-                    own.x25519Public, own.mlkemPublic, prekeyId.toByteArray(Charsets.UTF_8),
+                    own.x25519Public, own.mlkemPublic, prekeyId.toByteArray(Charsets.UTF_8), kemCiphertext,
                 ),
             )
             // initBob keeps the arrays it's given: copies, as everything here is wiped.

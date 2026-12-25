@@ -83,10 +83,14 @@ keys it trusts for B, and makes a one-time X25519 pair `EK`.
 SK = HKDF-SHA256(
   ikm  = X25519(IK_A, SPK_B) || X25519(EK_A, IK_B) || X25519(EK_A, SPK_B) || ML-KEM secret to PQSPK_B,
   salt = "Sotto-v3-session",
-  info = "prekey-establishment" || LP(IK_A) || LP(IK_B) || LP(EK_A) || LP(SPK_B) || LP(PQSPK_B) || LP(prekey id),
+  info = "prekey-establishment" || LP(IK_A) || LP(IK_B) || LP(EK_A) || LP(SPK_B) || LP(PQSPK_B) || LP(prekey id)
+         || LP(ML-KEM ciphertext),
   length = 32)
 A: DoubleRatchet.initAlice(SK, SPK_B)      B: DoubleRatchet.initBob(SK, SPK_B pair)
 ```
+
+ML-KEM (FIPS 203) makes its secret from a random value and the public key, not from the ciphertext, so the
+ciphertext goes into `info` too: both sides then agree on everything that was exchanged.
 
 `SPK_B` is also B's first ratchet key, in place of the identity key. `EK_A`'s private key is wiped as
 soon as `SK` exists.
