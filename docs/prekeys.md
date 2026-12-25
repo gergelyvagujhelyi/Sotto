@@ -1,6 +1,6 @@
 # Rotating prekeys for first messages: design
 
-Status: in the app since 0.9.0, and required since the version after 0.9.1 (step 4 below). First of three steps; the
+Status: in the app since 0.9.0, and required since 0.9.2 (step 4 below). First of three steps; the
 [post-quantum ratchet](post-quantum-ratchet.md) and [fresh call keys](fresh-call-keys.md) follow.
 
 ## Summary
@@ -145,7 +145,7 @@ The relay has to be updated before the app: on one from before prekeys, two phon
 post-quantum ratchet can't start a new session. An old app ignores the new bundle field. After updating,
 going back to an older app isn't supported: it couldn't open chats started from a prekey.
 
-**Required** since the version after 0.9.1: no new session without prekeys. A session begun without them is read,
+**Required** since 0.9.2: no new session without prekeys. A session begun without them is read,
 not refused: only messages already sent would be lost. One of ours that began without them and wasn't answered
 is replaced before the next message. If the relay hides the prekeys of a phone with the new version from one on 0.9.0 or 0.9.1,
 that one may go on in the session it began, which the other only reads, until it updates or looks the prekeys
