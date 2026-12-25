@@ -19,9 +19,11 @@ services:
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U chatcontroll"]
       # Every 30 s: each check starts a process in the container, part of the idle load the
-      # e2-micro shows as CPU use. Deploys don't wait on it (the database keeps
-      # running); after a reboot the relay may start up to 30 s later.
+      # e2-micro shows as CPU use. The relay waits for the first good one whenever the database
+      # starts (a reboot, a change to this service), so until then it's asked every second.
       interval: 30s
+      start_period: 60s
+      start_interval: 1s
       timeout: 3s
       retries: 5
 
@@ -73,7 +75,8 @@ services:
     build: .
     restart: unless-stopped
     mem_reservation: 144m # see db
-    # The relay's log is kept small: errors and a few events (app versions, purges).
+    # The relay's log is kept small: errors and a few events (app versions, purges, sends that
+    # took over a second: how long, without ids).
     logging:
       driver: json-file
       options:

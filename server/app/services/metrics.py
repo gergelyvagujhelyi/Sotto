@@ -63,7 +63,8 @@ class Metrics:
 
     def record_send(self, steps: dict[str, float]) -> None:
         """One send that was answered: how long each of its steps took (SendTimer). Only totals
-        are kept, and the step times of slow sends: no ids, and no timeline of sends."""
+        are kept here, and the step times of slow sends: no ids, and no timeline of sends. (Slow
+        ones have a dated line in the log: SendTimer.done.)"""
         steps = {step: duration for step, duration in steps.items() if step in SEND_STEPS}
         with self._lock:
             self._send_count += 1
@@ -173,7 +174,7 @@ def machine_waits() -> dict[str, float] | None:
 
 class SendTimer:
     """Times the steps of one send ([SEND_STEPS]) for [Metrics.record_send]. A slow send also
-    gets a line in the log, which a restart doesn't clear as it does /metrics: its steps and what
+    gets a line in the log, which outlives a restart (deploy.sh's save_slow_sends), as /metrics doesn't: its steps and what
     the machine waited for meanwhile ([waits]: [machine_waits] when the request came). No ids.
 
     [started]: when the request reached the relay (MetricsMiddleware, time.monotonic); the time

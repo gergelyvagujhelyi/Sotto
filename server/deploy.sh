@@ -198,6 +198,20 @@ nginx_config_ok() {
     $COMPOSE run --rm --no-deps -T nginx nginx -t >/dev/null 2>&1
 }
 
+# The relay's lines about slow sends (#132). Docker deletes a container's log with the container,
+# and each deploy replaces the relay's: so they are copied out before. A container that stays has
+# its lines copied again next time, so each is kept once; at most the newest 2000.
+SLOW_SENDS_LOG="${SLOW_SENDS_LOG:-/var/lib/sotto/slow-sends.log}"
+save_slow_sends() {
+    local container
+    container=$($COMPOSE ps -aq server 2>/dev/null) || true
+    [ -n "$container" ] || return 0
+    mkdir -p "$(dirname "$SLOW_SENDS_LOG")" && touch "$SLOW_SENDS_LOG" || return 1
+    # No match is fine (`|| true`). Sorted by time: each line starts with it.
+    { cat "$SLOW_SENDS_LOG"; docker logs "$container" 2>&1 | grep -F '"Slow send: ' || true; } \
+        | sort -u | tail -n 2000 > "$SLOW_SENDS_LOG.new" && mv "$SLOW_SENDS_LOG.new" "$SLOW_SENDS_LOG"
+}
+
 # Starts whatever changed, given the images nginx and coturn ran before (running_image). A new
 # nginx must pass `nginx -t` with nginx.conf first (compose run pulls it if it's new): if it
 # fails, the running image is put back under the name compose uses, so neither this start nor a
@@ -206,6 +220,7 @@ nginx_config_ok() {
 # next run tries again.
 start_checked() {
     local nginx_before="$1" coturn_before="$2" started=0
+    save_slow_sends || echo "$(date): could not save the lines about slow sends"
     if ! nginx_config_ok; then
         if [ -n "$nginx_before" ]; then
             echo "$(date): the new nginx fails nginx -t; keeping the running nginx"

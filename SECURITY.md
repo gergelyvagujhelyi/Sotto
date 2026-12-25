@@ -346,7 +346,7 @@ The same release dropped two routes no app used: `DELETE /v1/push/register` (del
 - nginx logs each request's time, method, path, protocol, status, size and duration, but not the client's address. The account id in `/v1/identity/<id>/keys` and the share code in `/v1/identity/resolve/<code>` are cut from the path.
 - nginx adds the client's address to every error it logs about a connection, so its error log keeps only emergencies, which are about nginx itself.
 - coturn keeps no log, because its log names every client's address.
-- The app server logs no addresses.
+- The app server logs no addresses. A message that took it over a second gets a line with the time, how long each step took and what the machine was waiting for, without any ids; `deploy.sh` keeps the newest 2,000 of those.
 - Before this, nginx's default log format recorded every request's address, and coturn's log recorded every call's.
 
 **Only its own name.** With `RELAY_HOSTNAME` set in `.env`:
