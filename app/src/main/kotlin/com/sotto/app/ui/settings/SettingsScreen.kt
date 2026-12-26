@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.RingVolume
 import androidx.compose.material.icons.rounded.Screenshot
+import androidx.compose.material.icons.rounded.SpeakerPhone
 import androidx.compose.material.icons.rounded.SwapCalls
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WifiTethering
@@ -446,6 +447,7 @@ fun SettingsScreen(
         onHighQualityCallsChange = viewModel::updateHighQualityCalls,
         onLevelVoicesChange = viewModel::updateLevelVoices,
         onWebRtcVoiceProcessingChange = viewModel::updateWebRtcVoiceProcessing,
+        onNarrowLoudspeakerChange = viewModel::updateNarrowLoudspeaker,
         onBackgroundConnectionChange = { on ->
             backgroundWanted = on
             if (!on) {
@@ -508,6 +510,7 @@ fun SettingsContent(
     onHighQualityCallsChange: (Boolean) -> Unit = {},
     onLevelVoicesChange: (Boolean) -> Unit = {},
     onWebRtcVoiceProcessingChange: (Boolean) -> Unit = {},
+    onNarrowLoudspeakerChange: (Boolean) -> Unit = {},
     onBackgroundConnectionChange: (Boolean) -> Unit,
     /** No Google push on this phone, so the background connection is how messages arrive. */
     backgroundConnectionRecommended: Boolean,
@@ -676,6 +679,13 @@ fun SettingsContent(
                         subtitle = stringResource(R.string.settings_webrtc_voice_subtitle),
                         checked = settings.webRtcVoiceProcessing,
                         onCheckedChange = onWebRtcVoiceProcessingChange,
+                    )
+                    SettingsSwitchRow(
+                        icon = Icons.Rounded.SpeakerPhone,
+                        title = stringResource(R.string.settings_narrow_speaker),
+                        subtitle = stringResource(R.string.settings_narrow_speaker_subtitle),
+                        checked = settings.narrowLoudspeaker,
+                        onCheckedChange = onNarrowLoudspeakerChange,
                     )
                 }
 

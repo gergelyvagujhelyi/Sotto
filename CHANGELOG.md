@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Full sound on the loudspeaker again** — Since 0.7.59, a phone on the loudspeaker played the other person's voice only up to 7 kHz, against a high-pitched echo. That echo turned out to be a hardware fault in one phone, so the voice plays in full again, as it does to the ear. If the other person hears a high, hissing echo of themselves while you're on speaker, turn on Settings > Calls > Narrower sound on speaker on your phone; it applies from the next call.
+
 ## 0.9.3 — 2026-12-26
 
 - **A waiting message says what it waits for** — A message to someone whose Sotto is too old said "Sends when connected". Now it says that it goes when they update Sotto, in groups too. If they write first after updating, it goes right away.

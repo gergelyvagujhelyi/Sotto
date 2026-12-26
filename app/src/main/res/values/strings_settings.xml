@@ -209,6 +209,8 @@
     <string name="settings_level_voices_subtitle">Lifts a quiet voice in a call to a normal level. Without it, Louder on the call screen lifts one person\'s voice, and is remembered for them.</string>
     <string name="settings_webrtc_voice">Alternative voice processing</string>
     <string name="settings_webrtc_voice_subtitle">Sotto\'s own echo and noise removal and volume instead of the phone\'s. Try it if people hear an echo or you sound too quiet. From the next call.</string>
+    <string name="settings_narrow_speaker">Narrower sound on speaker</string>
+    <string name="settings_narrow_speaker_subtitle">Try it if the other person hears a high, hissing echo of their own voice while you\'re on speaker. Voices then sound a little duller on this phone\'s speaker. From the next call.</string>
 
     <!-- Privacy -->
     <string name="settings_section_privacy">Privacy</string>

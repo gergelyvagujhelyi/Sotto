@@ -7,7 +7,8 @@ import java.nio.ByteOrder
 
 /**
  * Processing of the incoming voice in every call, inside WebRTC's own playback (ADR-23): on the
- * loudspeaker [speakerLowPass] keeps it to a phone call's range (ADR-37), then the [leveler]
+ * loudspeaker [speakerLowPass] keeps it to a phone call's range if Settings has that on
+ * (ADR-37), then the [leveler]
  * lifts quiet voices, and more with Louder. Both run before WebRTC's echo canceller sees the
  * voice, so it cancels what actually plays.
  *
