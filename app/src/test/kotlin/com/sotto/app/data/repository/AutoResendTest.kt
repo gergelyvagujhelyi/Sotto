@@ -16,6 +16,13 @@ class AutoResendTest {
     }
 
     @Test
+    fun `a message just written goes again by itself, one from the future doesn't`() {
+        assertTrue(AutoResend.messageDue(writtenAt = now, now = now))
+        // So the chat must not check a new message against a clock read before it was written.
+        assertFalse(AutoResend.messageDue(writtenAt = now + 1, now = now))
+    }
+
+    @Test
     fun `a one-to-one message to someone blocked, or a file, waits for a tap`() {
         assertTrue(AutoResend.oneToOneDue(writtenAt = now - hour, now = now, blocked = false, storeBacked = false))
         assertFalse(AutoResend.oneToOneDue(writtenAt = now - hour, now = now, blocked = true, storeBacked = false))
