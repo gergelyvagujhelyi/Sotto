@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -52,6 +53,7 @@ import com.sotto.app.update.AppUpdateNotifier
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -248,14 +250,15 @@ class MainActivity : ComponentActivity() {
                 val appUpdate by appUpdates.state.collectAsState()
                 val update = appUpdate.takeIf { startDestination == Routes.CONVERSATIONS } ?: com.sotto.app.update.AppUpdate.None
                 // The relay out of reach for a few seconds: a bar says so (messages wait, none come in).
-                val connected by webSocketClient.connected.collectAsState()
-                val network by networkMonitor.defaultNetwork.collectAsState()
-                // A phone whose network can't be watched counts as online: never a false "No internet".
-                val connectionProblem = com.sotto.app.ui.components.rememberConnectionProblem(
-                    connected,
-                    online = network != null || !networkMonitor.watching,
-                )
-                    .takeIf { startDestination == Routes.CONVERSATIONS }
+                // Watched only while Sotto is on screen, so the seconds count from opening it.
+                val problem by remember {
+                    com.sotto.app.ui.components.connectionProblems(
+                        webSocketClient.connected,
+                        // A phone whose network can't be watched counts as online: never a false "No internet".
+                        online = networkMonitor.defaultNetwork.map { it != null || !networkMonitor.watching },
+                    )
+                }.collectAsStateWithLifecycle(initialValue = null)
+                val connectionProblem = problem.takeIf { startDestination == Routes.CONVERSATIONS }
                 val anyBar = ongoingCall != null || update != com.sotto.app.update.AppUpdate.None || connectionProblem != null
                 Column(Modifier.fillMaxSize()) {
                     ongoingCall?.let { call ->
