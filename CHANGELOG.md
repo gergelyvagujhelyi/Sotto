@@ -5,6 +5,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 ## Unreleased
 
 - **A waiting message says what it waits for** — A message to someone whose Sotto is too old said "Sends when connected". Now it says that it goes when they update Sotto, in groups too. If they write first after updating, it goes right away.
+- **A message written offline no longer looks failed at first** — In a chat with one person, a message that couldn't go out yet could say "Not delivered · Tap to retry" in red for up to a minute, though it goes out by itself. Now it says "Not sent yet" from the start.
 
 ## 0.9.2 — 2026-12-26
 

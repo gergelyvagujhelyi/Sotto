@@ -1648,12 +1648,15 @@ private fun ChatRowItem(
                 // Failed, but it goes again by itself once there's a connection: shown as waiting, by
                 // the same rules the resend goes by (AutoResend; in a group, the outbox's own count).
                 // Not a file that couldn't follow its message (shownState): that's a tap.
+                // [now] only ticks once a minute: a message written since would look like one from the
+                // future, which never goes by itself, so the time is read again when its state changes.
+                val checkedAt = remember(now, status.id, status.state) { System.currentTimeMillis() }
                 val waiting = status.isOutgoing && status.state == MessageState.FAILED && if (group != null) {
                     (group.progress[status.id]?.retrying ?: 0) > 0
                 } else {
                     com.sotto.app.data.repository.AutoResend.oneToOneDue(
                         writtenAt = status.timestamp.toEpochMilliseconds(),
-                        now = now,
+                        now = checkedAt,
                         blocked = contactBlocked,
                         storeBacked = status.media?.let { it.kind == MediaKind.FILE || (it.kind == MediaKind.PHOTO && it.hd) } == true,
                     )
