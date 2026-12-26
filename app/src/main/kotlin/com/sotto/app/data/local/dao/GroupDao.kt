@@ -220,7 +220,9 @@ interface GroupDao {
             "SUM(CASE WHEN state IN ('delivered', 'read') THEN 1 ELSE 0 END) AS delivered, " +
             "SUM(CASE WHEN state = 'read' THEN 1 ELSE 0 END) AS seen, " +
             "SUM(CASE WHEN state = 'failed' AND attempts < :maxAttempts AND (lastError IS NULL OR lastError != 'keys') " +
-            "AND createdAt >= :since THEN 1 ELSE 0 END) AS retrying " +
+            "AND createdAt >= :since THEN 1 ELSE 0 END) AS retrying, " +
+            "SUM(CASE WHEN state = 'failed' AND attempts < :maxAttempts AND lastError = 'outdated' " +
+            "AND createdAt >= :since THEN 1 ELSE 0 END) AS outdated " +
             "FROM group_outbox WHERE groupId = :groupId AND messageId IS NOT NULL AND state != 'skipped' GROUP BY messageId"
     )
     fun observeProgress(groupId: String, maxAttempts: Int, since: Long): Flow<List<GroupCopyProgressRow>>
@@ -353,6 +355,8 @@ data class GroupCopyProgressRow(
     val seen: Int,
     /** Failed copies the outbox will still send by itself. */
     val retrying: Int = 0,
+    /** Those of [retrying] that wait for a member to update Sotto. */
+    val outdated: Int = 0,
 )
 
 /** Member [userId] read our message [messageId], written at [timestamp]. */

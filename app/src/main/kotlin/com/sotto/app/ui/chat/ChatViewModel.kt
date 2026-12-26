@@ -92,6 +92,11 @@ class ChatViewModel @Inject constructor(
         conversationRepository.observeBlocked(contactId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    /** Their Sotto is too old for a new chat: what waits goes once they update. */
+    val contactOutdated: StateFlow<Boolean> =
+        messageRepository.observeOutdated(contactId)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     /** Everyone blocked; null until the database has answered. Their GIFs don't come down by themselves. */
     val blockedIds: StateFlow<Set<String>?> = conversationRepository.blockedIds()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)

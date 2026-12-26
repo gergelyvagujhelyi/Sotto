@@ -46,9 +46,11 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Instant
@@ -1441,7 +1443,30 @@ class MessageRepositoryImpl @Inject constructor(
      * there is one; otherwise starts a new session with server keys that passed
      * [ContactKeyVerifier] (never raw server output).
      */
-    private suspend fun encryptFor(peerId: String, plaintext: ByteArray, allowFirstUse: Boolean = true): EncryptedEnvelope {
+    private suspend fun encryptFor(peerId: String, plaintext: ByteArray, allowFirstUse: Boolean = true): EncryptedEnvelope =
+        notingOutdated(peerId) { encryptWithSession(peerId, plaintext, allowFirstUse) }
+
+    /** Contacts whose Sotto was too old for a new session the last time one was needed: the chat says what a message waits for. */
+    private val outdatedContacts = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+
+    override fun observeOutdated(contactId: String): Flow<Boolean> =
+        outdatedContacts.map { contactId in it }.distinctUntilChanged()
+
+    private inline fun <T> notingOutdated(peerId: String, block: () -> T): T = try {
+        block().also { outdatedContacts.update { it - peerId } }
+    } catch (e: com.sotto.app.domain.repository.PrekeysMissingException) {
+        outdatedContacts.update { it + peerId }
+        throw e
+    }
+
+    /** [peerId] turns out to have updated: what waited for that, in groups too, goes now. */
+    private fun sendWhatWaited(peerId: String) {
+        outdatedContacts.update { it - peerId }
+        groups.get().forgetOutdated(peerId)
+        resend.retryNow()
+    }
+
+    private suspend fun encryptWithSession(peerId: String, plaintext: ByteArray, allowFirstUse: Boolean): EncryptedEnvelope {
         val peerMutex = peerLocks.computeIfAbsent(peerId) { kotlinx.coroutines.sync.Mutex() }
         return peerMutex.withLock {
             val contact = contactDao.getByUserId(peerId)
@@ -1473,7 +1498,9 @@ class MessageRepositoryImpl @Inject constructor(
     }
 
     /** Throws if a message to [peerId] would need a new session and none can start now. */
-    private suspend fun requireSession(peerId: String) {
+    private suspend fun requireSession(peerId: String) = notingOutdated(peerId) { checkSession(peerId) }
+
+    private suspend fun checkSession(peerId: String) {
         val contact = contactDao.getByUserId(peerId)
         if (contact != null && cryptoEngine.hasSendableSession(PeerKeys(peerId, contact.publicIdentityKey))) return
         if (verifiedKeysForNewSession(peerId).toPeerKeys().prekeys == null) {
@@ -1538,11 +1565,16 @@ class MessageRepositoryImpl @Inject constructor(
                 contactDao.upsert(check.keys.toNewContact(verified = false))
                 check.keys
             }
-            is KeyCheck.Mismatch -> throw SecurityException(
-                "Keys for ${peerId.take(8)} changed and could not be verified (${check.reason})"
-            )
+            // An update wouldn't help here: not what the chat should say a message waits for.
+            is KeyCheck.Mismatch -> {
+                outdatedContacts.update { it - peerId }
+                throw SecurityException("Keys for ${peerId.take(8)} changed and could not be verified (${check.reason})")
+            }
             KeyCheck.Unavailable -> throw IllegalStateException("Could not fetch keys for ${peerId.take(8)}")
-            KeyCheck.NotFound -> throw IllegalStateException("${peerId.take(8)} no longer exists on the server")
+            KeyCheck.NotFound -> {
+                outdatedContacts.update { it - peerId }
+                throw IllegalStateException("${peerId.take(8)} no longer exists on the server")
+            }
         }
     }
 
@@ -1780,6 +1812,11 @@ class MessageRepositoryImpl @Inject constructor(
         if (receiveRetries.count(pqcKey(dto.messageId)) > 0) receiveRetries.clear(pqcKey(dto.messageId))
         // Their session works again: should it break later, it needs a new reset.
         sessionResetSentTo.remove(dto.senderId)
+        // They have updated and wrote first: what waited for that can go in the session they began.
+        // One begun by an old Sotto is only read, and doesn't count.
+        if (dto.senderId in outdatedContacts.value && cryptoEngine.hasSendableSession(PeerKeys(dto.senderId, senderIdentityKey))) {
+            sendWhatWaited(dto.senderId)
+        }
 
         val plaintextStr = String(plaintext, Charsets.UTF_8)
         // A group packet (ADR-32): the group decides, before anything one-to-one happens. A
@@ -2439,6 +2476,7 @@ class MessageRepositoryImpl @Inject constructor(
 
         // Clear the flag — sending is now allowed again
         conversationDao.setNeedsSessionReset(contactId, false)
+        if (contactId in outdatedContacts.value) sendWhatWaited(contactId)
 
         // Clear dedup tracking so future decrypt failures from this peer are handled
         sessionResetSentTo.remove(contactId)

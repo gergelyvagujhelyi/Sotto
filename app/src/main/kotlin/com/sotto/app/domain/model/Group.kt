@@ -96,6 +96,17 @@ data class GroupReaction(val reactorId: String, val reactorName: String, val emo
 
 /**
  * How far one of our group messages got: the relay took [sent] of [total] members' copies,
- * [delivered] members' phones have it, [seen] read it.
+ * [delivered] members' phones have it, [seen] read it. [retrying] failed copies still go by themselves, [outdated] of them once
+ * the member updates Sotto.
  */
-data class GroupProgress(val total: Int, val delivered: Int, val seen: Int, val sent: Int = delivered, val retrying: Int = 0)
+data class GroupProgress(
+    val total: Int,
+    val delivered: Int,
+    val seen: Int,
+    val sent: Int = delivered,
+    val retrying: Int = 0,
+    val outdated: Int = 0,
+) {
+    /** All that still go by themselves wait for an update, not for a connection. */
+    val waitsForUpdate: Boolean get() = retrying > 0 && outdated == retrying
+}

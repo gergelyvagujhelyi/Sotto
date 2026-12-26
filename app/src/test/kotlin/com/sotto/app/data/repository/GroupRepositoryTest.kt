@@ -769,6 +769,38 @@ class GroupRepositoryTest {
     }
 
     @Test
+    fun `a member known to have updated gets what waited at once`() = runTest {
+        val id = fika()
+        astrid.outdated += "cecilia"
+        astrid.repo.sendText(id, "Fika?")
+        astrid.outdated.clear()
+        assertTrue("found too old a moment ago", astrid.repo.flushOutdated())
+        astrid.repo.forgetOutdated("cecilia")
+        assertFalse(astrid.repo.flushOutdated())
+        fetchAll()
+        assertEquals(1, cecilia.texts(id).size)
+    }
+
+    @Test
+    fun `a group message says it waits for an update only if that's all it waits for`() = runTest {
+        val id = fika()
+        astrid.outdated += "cecilia"
+        relay.failFor += "bjorn"
+        astrid.repo.sendText(id, "Fika?")
+        val row = astrid.messageDao.messagesIn(id).single()
+        suspend fun progress() = astrid.repo.observeProgress(id).first()[row.id]!!
+        assertEquals(com.sotto.app.domain.model.GroupProgress(total = 2, delivered = 0, seen = 0, sent = 0, retrying = 2, outdated = 1), progress())
+        assertFalse("one waits for a connection", progress().waitsForUpdate)
+        relay.failFor.clear()
+        astrid.repo.flushOutbox()
+        assertTrue(progress().waitsForUpdate)
+        astrid.outdated.clear()
+        relay.clock += 61_000
+        astrid.repo.flushOutdated()
+        assertFalse(progress().waitsForUpdate)
+    }
+
+    @Test
     fun `how far our group message got, how many have it and how many read it`() = runTest {
         val id = fika()
         astrid.repo.sendText(id, "Fika?")

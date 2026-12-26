@@ -179,7 +179,7 @@ class GroupRepositoryImpl @Inject constructor(
 
     override fun observeProgress(groupId: String): Flow<Map<String, com.sotto.app.domain.model.GroupProgress>> =
         groupDao.observeProgress(groupId, AutoResend.MAX_COPY_ATTEMPTS, env.now() - AutoResend.WINDOW_MS).map { rows ->
-            rows.associate { it.messageId to com.sotto.app.domain.model.GroupProgress(it.total, it.delivered, it.seen, it.sent, it.retrying) }
+            rows.associate { it.messageId to com.sotto.app.domain.model.GroupProgress(it.total, it.delivered, it.seen, it.sent, it.retrying, it.outdated) }
         }
 
     override fun observeReadUpTo(groupId: String): Flow<Map<String, List<String>>> =
@@ -536,6 +536,11 @@ class GroupRepositoryImpl @Inject constructor(
 
     /** Members whose Sotto was found too old for a new session, and when. */
     private val outdatedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** [userId] has updated: their copies needn't wait out [OUTDATED_KEEP_MS]. */
+    fun forgetOutdated(userId: String) {
+        outdatedAt.remove(userId)
+    }
 
     private suspend fun waitForUpdate(copy: GroupOutboxEntity) {
         groupDao.setWaiting(copy.id, COPY_FAILED, ERROR_OUTDATED, env.now())

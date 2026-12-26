@@ -76,10 +76,13 @@
     <string name="chat_not_delivered">Not delivered · Tap to retry</string>
     <!-- Under our message that failed but goes again by itself once there's a connection; a tap sends it now -->
     <string name="chat_waiting_to_send">Not sent yet · Sends when connected</string>
+    <!-- The same, when it waits for the other person, whose Sotto is too old -->
+    <string name="chat_waiting_for_update">Not sent yet · Sends when they update Sotto</string>
     <!-- Under our message while its send takes more than a few seconds -->
     <string name="chat_sending_slow">Sending…</string>
     <!-- Under our group message that some members got and others not yet: %1$d got it, of %2$d -->
     <string name="chat_group_partly_sent_waiting">Sent to %1$d of %2$d · The rest when connected</string>
+    <string name="chat_group_partly_sent_waiting_for_update">Sent to %1$d of %2$d · The rest when they update Sotto</string>
     <string name="chat_group_partly_sent">Sent to %1$d of %2$d · Tap for details</string>
     <!-- Under our group message nobody got and that won't go by itself; a tap shows who has it, with a retry -->
     <string name="chat_group_not_delivered">Not delivered · Tap for details</string>

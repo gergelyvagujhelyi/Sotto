@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **A waiting message says what it waits for** — A message to someone whose Sotto is too old said "Sends when connected". Now it says that it goes when they update Sotto, in groups too. If they write first after updating, it goes right away.
+
 ## 0.9.2 — 2026-12-26
 
 - **The older encryption is gone from new chats and calls** (#233) — Since 0.9.0, new chats start from temporary keys, chats use the post-quantum ratchet and each call gets its own keys, but Sotto still went without them if the other phone seemed to have an older version. With a new contact, a relay could pretend that. Now no new chat and no call goes without them. With someone on 0.8.1 or older, Sotto says that they need to update first; what they write is still read, and a message to them goes out by itself if they update within a day. Chats already running go on, and those that haven't moved to the post-quantum ratchet yet still do so by themselves once both people have written.

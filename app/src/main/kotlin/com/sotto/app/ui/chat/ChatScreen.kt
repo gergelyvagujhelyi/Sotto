@@ -177,6 +177,7 @@ fun ChatScreen(
     val sendError by viewModel.sendError.collectAsState()
     val isReEstablishing by viewModel.isReEstablishing.collectAsState()
     val isBlocked by viewModel.isBlocked.collectAsState()
+    val contactOutdated by viewModel.contactOutdated.collectAsState()
     val blockedIds by viewModel.blockedIds.collectAsState()
     val contact by viewModel.contact.collectAsState()
     val replyingTo by viewModel.replyingTo.collectAsState()
@@ -384,6 +385,7 @@ fun ChatScreen(
         isReEstablishing = isReEstablishing,
         isMessageRequest = conversation?.isApproved == false,
         isBlocked = isBlocked,
+        contactOutdated = contactOutdated,
         snackbarHostState = snackbarHostState,
         onBack = { if (isResumed()) onBack() },
         onCall = { if (isResumed()) startCall(false) },
@@ -566,6 +568,8 @@ fun ChatContent(
     isReEstablishing: Boolean,
     isMessageRequest: Boolean,
     isBlocked: Boolean,
+    /** See [ChatRowItem]. */
+    contactOutdated: Boolean = false,
     snackbarHostState: SnackbarHostState,
     onBack: () -> Unit,
     onCall: () -> Unit,
@@ -937,6 +941,7 @@ fun ChatContent(
                                     row = row,
                                     onRetry = onRetry,
                                     contactBlocked = isBlocked,
+                                    contactOutdated = contactOutdated,
                                     now = now,
                                     contactName = (row as? ChatRow.Entry)?.message?.let(quoteAuthor) ?: quoteName,
                                     peerName = contactName.takeIf { group == null },
@@ -1571,6 +1576,8 @@ private fun ChatRowItem(
     group: GroupChatUi? = null,
     /** The contact is blocked: a failed message to them doesn't go by itself. */
     contactBlocked: Boolean = false,
+    /** Their Sotto is too old: a failed message goes once they update, not once there's a connection. */
+    contactOutdated: Boolean = false,
     /** The time, kept fresh so "Not sent yet" turns into the tap-to-retry when a day has passed. */
     now: Long = System.currentTimeMillis(),
 ) {
@@ -1709,12 +1716,19 @@ private fun ChatRowItem(
                             val p = group.progress[status.id]
                             when {
                                 p != null && p.sent > 0 -> stringResource(
-                                    if (waiting) R.string.chat_group_partly_sent_waiting else R.string.chat_group_partly_sent,
+                                    when {
+                                        waiting && p.waitsForUpdate -> R.string.chat_group_partly_sent_waiting_for_update
+                                        waiting -> R.string.chat_group_partly_sent_waiting
+                                        else -> R.string.chat_group_partly_sent
+                                    },
                                     p.sent, p.total,
                                 )
+                                waiting && p?.waitsForUpdate == true -> stringResource(R.string.chat_waiting_for_update)
                                 waiting -> null
                                 else -> stringResource(R.string.chat_group_not_delivered)
                             }
+                        } else if (waiting && contactOutdated) {
+                            stringResource(R.string.chat_waiting_for_update)
                         } else {
                             null
                         },

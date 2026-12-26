@@ -67,6 +67,9 @@ interface MessageRepository {
     /** Sends our fresh failed one-to-one messages again (AutoResend); true while some still wait. */
     suspend fun resendFailed(): Boolean = false
 
+    /** Whether the last message to [contactId] couldn't go because their Sotto is too old. Known until the app stops. */
+    fun observeOutdated(contactId: String): Flow<Boolean> = kotlinx.coroutines.flow.flowOf(false)
+
     /** Our messages not out yet (sending or failed). */
     suspend fun countUnsent(): Int = 0
     suspend fun deleteMessage(messageId: String)

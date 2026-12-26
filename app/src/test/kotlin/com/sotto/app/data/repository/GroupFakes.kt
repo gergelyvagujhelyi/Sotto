@@ -135,6 +135,7 @@ class FakeGroupDao : GroupDao {
                         id, copies.size, copies.count { it.state in listOf("sent", "delivered", "read") },
                         copies.count { it.state == "delivered" || it.state == "read" }, copies.count { it.state == "read" },
                         copies.count { it.state == "failed" && it.attempts < maxAttempts && it.lastError != "keys" && it.createdAt >= since },
+                        copies.count { it.state == "failed" && it.attempts < maxAttempts && it.lastError == "outdated" && it.createdAt >= since },
                     )
                 },
         )

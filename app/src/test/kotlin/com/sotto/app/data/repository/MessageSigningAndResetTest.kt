@@ -35,6 +35,8 @@ import io.mockk.unmockkAll
 import io.mockk.verify
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertFalse
+import kotlinx.coroutines.flow.first
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -208,6 +210,74 @@ class MessageSigningAndResetTest {
         assertTrue("still waiting", repo.resendFailed())
         for (who in listOf("peer", "other", "third")) coVerify(exactly = 1) { keyVerifier.check(who) }
         verify(exactly = 0) { resendScheduler.schedule() }
+    }
+
+    @Test
+    fun `the chat knows that a message waits for the contact to update, until one goes`() = runTest {
+        stubSendableSession()
+        val keys = com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(8) { 4 }, ByteArray(1952) { 3 })
+        coEvery { cryptoEngine.hasSendableSession(any()) } returns false
+        coEvery { keyVerifier.check(any()) } returns KeyCheck.Known(keys, pqcContact, rotated = false)
+        coEvery { messageDao.getById("m1") } returns failed("m1")
+        coEvery { messageDao.claimState(any(), any(), any()) } returns 1
+        suspend fun outdated(who: String = "peer") = repo.observeOutdated(who).first()
+        coEvery { cryptoEngine.encrypt(any(), any()) } throws java.io.IOException("no connection")
+        runCatching { repo.retryFailed("m1") }
+        assertFalse("another reason", outdated())
+        coEvery { cryptoEngine.encrypt(any(), any()) } throws com.sotto.app.domain.repository.PrekeysMissingException("peer")
+        runCatching { repo.retryFailed("m1") }
+        assertTrue(outdated())
+        assertFalse(outdated("other"))
+        coEvery { cryptoEngine.encrypt(any(), any()) } returns EncryptedEnvelope(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6))
+        runCatching { repo.retryFailed("m1") }
+        assertFalse("they updated", outdated())
+
+        coEvery { cryptoEngine.encrypt(any(), any()) } throws com.sotto.app.domain.repository.PrekeysMissingException("peer")
+        runCatching { repo.retryFailed("m1") }
+        assertTrue(outdated())
+        for (other in listOf(KeyCheck.Mismatch("unendorsed"), KeyCheck.NotFound)) {
+            coEvery { keyVerifier.check(any()) } returns KeyCheck.Known(keys, pqcContact, rotated = false)
+            runCatching { repo.retryFailed("m1") }
+            assertTrue(outdated())
+            coEvery { keyVerifier.check(any()) } returns other
+            runCatching { repo.retryFailed("m1") }
+            assertFalse("an update wouldn't help: $other", outdated())
+        }
+    }
+
+    @Test
+    fun `what waits for a contact to update goes once they write in a session we can answer in`() = runTest {
+        stubSendableSession()
+        val keys = com.sotto.app.crypto.VerifiedKeys("peer", ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(8) { 4 }, ByteArray(1952) { 3 })
+        coEvery { keyVerifier.check(any()) } returns KeyCheck.Known(keys, pqcContact, rotated = false)
+        coEvery { cryptoEngine.hasSendableSession(any()) } returns false
+        coEvery { cryptoEngine.encrypt(any(), any()) } throws com.sotto.app.domain.repository.PrekeysMissingException("peer")
+        coEvery { messageDao.getById("m1") } returns failed("m1")
+        coEvery { messageDao.claimState(any(), any(), any()) } returns 1
+        runCatching { repo.retryFailed("m1") }
+        coEvery { cryptoEngine.decrypt(any(), any()) } returns "Hej".toByteArray()
+
+        // Still the old Sotto: only read.
+        coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("in1"))
+        repo.fetchPendingAndWait()
+        assertTrue(repo.observeOutdated("peer").first())
+        verify(exactly = 0) { resendScheduler.retryNow() }
+
+        coEvery { cryptoEngine.hasSendableSession(any()) } returns true
+        coEvery { apiService.fetchPendingMessages() } returns listOf(chatDto("in2"), chatDto("in3"))
+        repo.fetchPendingAndWait()
+        assertFalse(repo.observeOutdated("peer").first())
+        verify(exactly = 1) { resendScheduler.retryNow() }
+        verify(exactly = 1) { groupRepo.forgetOutdated("peer") }
+
+        // Or once the user sets the chat up again.
+        coEvery { cryptoEngine.hasSendableSession(any()) } returns false
+        runCatching { repo.retryFailed("m1") }
+        assertTrue(repo.observeOutdated("peer").first())
+        keys.prekeys = com.sotto.app.crypto.PublicPrekeys("0123456789abcdef", 1L, ByteArray(44), ByteArray(8))
+        repo.reEstablishSession("peer")
+        assertFalse(repo.observeOutdated("peer").first())
+        verify(exactly = 2) { resendScheduler.retryNow() }
     }
 
     @Test
