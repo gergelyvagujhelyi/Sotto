@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.9.4 — 2026-12-26
+
 - **Full sound on the loudspeaker again** — Since 0.7.59, a phone on the loudspeaker played the other person's voice only up to 7 kHz, against a high-pitched echo. That echo turned out to be a hardware fault in one phone, so the voice plays in full again, as it does to the ear. If the other person hears a high, hissing echo of themselves while you're on speaker, turn on Settings > Calls > Narrower sound on speaker on your phone; it applies from the next call.
 - **"Connecting…" waits longer when you open Sotto** — It could be there the moment Sotto came on screen, if the connection had ended as you left, or for an instant when connecting took a little over 3 seconds. Now it shows only if Sotto still isn't connected 8 seconds after you open it. If the connection is lost while you use Sotto, it still shows after 3 seconds, and so does "No internet connection".
 
