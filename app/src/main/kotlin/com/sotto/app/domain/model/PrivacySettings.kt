@@ -34,6 +34,12 @@ data class PrivacySettings(
      */
     val webRtcVoiceProcessing: Boolean = false,
     /**
+     * On this phone's loudspeaker the other person's voice plays only up to 7 kHz, against a
+     * high-pitched echo they hear of themselves (ADR-37). Off by default, the owner's choice:
+     * the voice plays in full.
+     */
+    val narrowLoudspeaker: Boolean = false,
+    /**
      * What incoming calls ring with: null for the phone's ringtone, "" for no sound (it still
      * vibrates), else the chosen sound's URI (CallRingtone).
      */

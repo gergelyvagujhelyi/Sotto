@@ -1293,8 +1293,9 @@ class CallManager @Inject constructor(
 
     /**
      * This call's sound settings: whose processing the microphone gets (ADR-25), returned for the
-     * engine, and the leveler for the incoming voice (ADR-23), levelling as Settings has it and
-     * Louder if it was on in the last call with this person.
+     * engine, the leveler for the incoming voice (ADR-23), levelling as Settings has it and
+     * Louder if it was on in the last call with this person, and whether the loudspeaker plays
+     * the narrower sound (ADR-37).
      */
     private suspend fun startCallAudio(callId: String, peerId: String): VoiceProcessing {
         val settings = try {
@@ -1311,8 +1312,12 @@ class CallManager @Inject constructor(
         }
         check(link?.callId == callId) { "Call ended during audio setup" }
         CallAudioProcessing.leveler.startCall(levelling = settings.levelVoices, louder = louder)
+        CallAudioProcessing.speakerLowPass.enabled = settings.narrowLoudspeaker
         _callState.update { if (it?.callId == callId) it.copy(louder = louder) else it }
-        logInfo("Voice levelling ${if (settings.levelVoices) "on" else "off"}, Louder ${if (louder) "on" else "off"}")
+        logInfo(
+            "Voice levelling ${if (settings.levelVoices) "on" else "off"}, Louder ${if (louder) "on" else "off"}, " +
+                "narrower sound on speaker ${if (settings.narrowLoudspeaker) "on" else "off"}",
+        )
         return if (settings.webRtcVoiceProcessing) VoiceProcessing.WEBRTC else VoiceProcessing.PHONE
     }
 
@@ -3249,13 +3254,15 @@ class CallManager @Inject constructor(
     }
 
     /**
-     * On the loudspeaker the incoming voice plays only up to a phone call's 7 kHz, so its echo
-     * leaves no high-pitched hiss for the other person to hear (ADR-37). Logged when it changes.
+     * Tells the loudspeaker's filter the route: with "Narrower sound on speaker" on, the incoming
+     * voice plays only up to a phone call's 7 kHz there, so its echo leaves no high-pitched hiss
+     * for the other person to hear (ADR-37). Logged when it changes, if that's on.
      */
     private fun setSpeakerLowPass(onSpeaker: Boolean) {
         val lowPass = CallAudioProcessing.speakerLowPass
         if (lowPass.onSpeaker == onSpeaker) return
         lowPass.onSpeaker = onSpeaker
+        if (!lowPass.enabled) return
         logInfo(
             if (onSpeaker) {
                 "Loudspeaker: the voice plays up to ${SpeakerLowPass.CUTOFF_HZ / 1000} kHz"

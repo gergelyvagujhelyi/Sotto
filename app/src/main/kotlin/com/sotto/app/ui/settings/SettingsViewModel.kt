@@ -416,6 +416,15 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun updateNarrowLoudspeaker(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsMutex.withLock {
+                val current = settingsRepository.getPrivacySettings().first()
+                settingsRepository.updatePrivacySettings(current.copy(narrowLoudspeaker = enabled))
+            }
+        }
+    }
+
     fun updateWebRtcVoiceProcessing(enabled: Boolean) {
         viewModelScope.launch {
             settingsMutex.withLock {

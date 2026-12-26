@@ -175,6 +175,8 @@
     <string name="settings_level_voices_subtitle">Hívásban normál szintre emeli a halk hangot. Enélkül a hívásképernyő „Hangosabb” gombja egy-egy ember hangját emeli meg, és ezt meg is jegyzi.</string>
     <string name="settings_webrtc_voice">Másik hangfeldolgozás</string>
     <string name="settings_webrtc_voice_subtitle">A telefon saját feldolgozása helyett a Sotto visszhangszűrése, zajcsökkentése és hangerő-szabályozása. Próbáld ki, ha mások visszhangot hallanak, vagy túl halk vagy. A következő hívástól.</string>
+    <string name="settings_narrow_speaker">Szűkebb hangtartomány kihangosításkor</string>
+    <string name="settings_narrow_speaker_subtitle">Próbáld ki, ha a másik fél magas, sziszegő visszhangot hall a saját hangjából, amikor ki vagy hangosítva. A hangok ilyenkor kicsit tompábbak a telefon hangszóróján. A következő hívástól.</string>
 
     <!-- Privacy -->
     <string name="settings_section_privacy">Adatvédelem</string>

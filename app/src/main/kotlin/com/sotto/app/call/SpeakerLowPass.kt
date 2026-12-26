@@ -5,7 +5,8 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * While a call plays on the phone's loudspeaker, keeps the other person's voice to the range of
+ * With "Narrower sound on speaker" on in Settings ([enabled]; off by default), and while a call
+ * plays on the phone's loudspeaker, keeps the other person's voice to the range of
  * an ordinary phone call (up to [CUTOFF_HZ]), just before it plays (ADR-37).
  *
  * A loudspeaker sends the voice back into the microphone, and the echo canceller must take it
@@ -21,10 +22,13 @@ import kotlin.math.sin
  * never clicks, and whenever the filter starts from nothing (a new call, a new rate) it's
  * filled from the first sample, so it doesn't start with a step either. The object lives as
  * long as the app and serves every call: a pause in the playback ([NEW_STREAM_GAP_NS]) tells
- * it a new call began. No allocation and no locks on the playback thread; [onSpeaker] is set
- * from other threads.
+ * it a new call began. No allocation and no locks on the playback thread; [enabled]
+ * and [onSpeaker] are set from other threads.
  */
 internal class SpeakerLowPass {
+
+    /** Settings has it on, read when a call starts; without it the voice plays as it came. */
+    @Volatile var enabled: Boolean = false
 
     /** The call plays on the phone's own loudspeaker. */
     @Volatile var onSpeaker: Boolean = false
@@ -55,7 +59,7 @@ internal class SpeakerLowPass {
      */
     fun process(samples: FloatArray, count: Int, nowNs: Long = System.nanoTime()) {
         if (count <= 0 || count > samples.size) return
-        val target = if (onSpeaker) 1f else 0f
+        val target = if (enabled && onSpeaker) 1f else 0f
         val gap = lastBlockNs == Long.MIN_VALUE || nowNs - lastBlockNs > NEW_STREAM_GAP_NS
         lastBlockNs = nowNs
         if (gap) {

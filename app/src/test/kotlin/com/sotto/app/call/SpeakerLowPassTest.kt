@@ -30,9 +30,12 @@ class SpeakerLowPassTest {
         return sqrt(sum / count)
     }
 
+    /** The filter with the setting on. */
+    private fun narrowing() = SpeakerLowPass().apply { enabled = true }
+
     /** How much quieter the tone plays on the speaker than as it came, in dB, once settled. */
     private fun lossDb(hz: Double, rate: Int): Double {
-        val filter = SpeakerLowPass().apply { onSpeaker = true }
+        val filter = narrowing().apply { onSpeaker = true }
         val input = tone(hz, rate, 50)
         val output = input.map { it.copyOf() }
         for (block in output) filter.process(block, block.size)
@@ -42,7 +45,17 @@ class SpeakerLowPassTest {
 
     @Test
     fun `off the speaker the voice plays exactly as it came`() {
-        val filter = SpeakerLowPass()
+        val filter = narrowing()
+        for (block in tone(12_000.0, 48_000, 5)) {
+            val before = block.copyOf()
+            filter.process(block, block.size)
+            assertArrayEquals(before, block, 0f)
+        }
+    }
+
+    @Test
+    fun `with the setting off, as it is by default, the speaker plays the voice exactly as it came`() {
+        val filter = SpeakerLowPass().apply { onSpeaker = true }
         for (block in tone(12_000.0, 48_000, 5)) {
             val before = block.copyOf()
             filter.process(block, block.size)
@@ -64,7 +77,7 @@ class SpeakerLowPassTest {
 
     @Test
     fun `at 16 kHz there is nothing to take out`() {
-        val filter = SpeakerLowPass().apply { onSpeaker = true }
+        val filter = narrowing().apply { onSpeaker = true }
         for (block in tone(7_500.0, 16_000, 5)) {
             val before = block.copyOf()
             filter.process(block, block.size)
@@ -76,7 +89,7 @@ class SpeakerLowPassTest {
     @Test
     fun `switching fades instead of jumping`() {
         // A loud high tone, the part that changes most when the filter comes in or goes out.
-        val filter = SpeakerLowPass()
+        val filter = narrowing()
         val input = tone(12_000.0, 48_000, 40)
         val output = input.map { it.copyOf() }
         for ((b, block) in output.withIndex()) {
@@ -111,7 +124,7 @@ class SpeakerLowPassTest {
      * the 1 kHz part (a few samples late, as the filter delays it), the 12 kHz part gone.
      */
     private fun settled(rate: Int, index: Int): FloatArray {
-        val filter = SpeakerLowPass().apply { onSpeaker = true }
+        val filter = narrowing().apply { onSpeaker = true }
         val blocks = voice(rate, index + 1)
         for ((b, block) in blocks.withIndex()) filter.process(block, block.size, b * 10 * ms)
         return blocks[index]
@@ -133,7 +146,7 @@ class SpeakerLowPassTest {
     @Test
     fun `a new call starts clean, whatever the last one left`() {
         // The last call ended on the loudspeaker, mid-word: no block came after to fade out.
-        val filter = SpeakerLowPass().apply { onSpeaker = true }
+        val filter = narrowing().apply { onSpeaker = true }
         for ((b, block) in voice(48_000, 10).withIndex()) filter.process(block, block.size, b * 10 * ms)
         // The next one starts a second later, on the earpiece: exactly as it came from the first sample.
         filter.onSpeaker = false
@@ -151,7 +164,7 @@ class SpeakerLowPassTest {
 
     @Test
     fun `a new playback rate keeps the filter on, without a jump`() {
-        val filter = SpeakerLowPass().apply { onSpeaker = true }
+        val filter = narrowing().apply { onSpeaker = true }
         var now = 0L
         for (block in voice(48_000, 10)) filter.process(block, block.size, now.also { now += 10 * ms })
         for (rate in listOf(32_000, 48_000)) {
