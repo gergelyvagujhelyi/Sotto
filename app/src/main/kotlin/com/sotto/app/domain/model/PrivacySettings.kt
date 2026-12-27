@@ -40,6 +40,11 @@ data class PrivacySettings(
      */
     val narrowLoudspeaker: Boolean = false,
     /**
+     * An incoming call opens the call screen by itself on a locked phone, and turns its screen
+     * on. Off by default: it rings and shows as a notification.
+     */
+    val fullScreenCalls: Boolean = false,
+    /**
      * What incoming calls ring with: null for the phone's ringtone, "" for no sound (it still
      * vibrates), else the chosen sound's URI (CallRingtone).
      */

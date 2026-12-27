@@ -9,12 +9,18 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import com.sotto.app.MainActivity
+import com.sotto.app.domain.model.CallDirection
+import com.sotto.app.domain.model.CallStatus
 import com.sotto.app.domain.repository.SettingsRepository
 import com.sotto.app.ui.call.CallScreen
 import com.sotto.app.ui.theme.SottoTheme
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -25,8 +31,8 @@ import javax.inject.Inject
  * The manifest marks it to show over the lock screen, so Answer on a locked phone opens the
  * call without unlocking. Android only lets a notification open an activity over the lock
  * screen when the manifest says so, and MainActivity can't: that would put the chats over the
- * lock screen too. It opens only when tapped: an incoming call never takes over the screen by
- * itself. Leaving this screen while the phone is unlocked hands over to the app (with its
+ * lock screen too. It opens when tapped; an incoming call opens it by itself, on a locked phone,
+ * only with Settings > Calls > Full-screen incoming calls. Leaving this screen while the phone is unlocked hands over to the app (with its
  * ongoing-call bar); while it's locked, the screen just goes away.
  */
 @AndroidEntryPoint
@@ -34,6 +40,9 @@ class CallActivity : ComponentActivity() {
 
     @Inject lateinit var callManager: CallManager
     @Inject lateinit var settingsRepository: SettingsRepository
+
+    /** The call filled the screen by itself; false once the user opens it (a tap, Answer). */
+    private var openedByCall by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,9 +53,11 @@ class CallActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
-            // The manifest attribute exists from Android 8.1.
+            // The manifest attributes exist from Android 8.1.
             @Suppress("DEPRECATION")
-            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
+            )
         }
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         lifecycleScope.launch {
@@ -59,9 +70,20 @@ class CallActivity : ComponentActivity() {
             }
         }
         if (!handle(intent)) return
+        // A locked phone's screen goes off within seconds: not while the call still rings.
+        lifecycleScope.launch {
+            callManager.callState
+                .map { it?.direction == CallDirection.INCOMING && it.status == CallStatus.RINGING }
+                .distinctUntilChanged()
+                .collect { ringing ->
+                    val keepOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                    if (ringing) window.addFlags(keepOn) else window.clearFlags(keepOn)
+                }
+        }
         setContent {
             SottoTheme {
                 CallScreen(
+                    openedByCall = openedByCall,
                     onCallEnded = { finishAndRemoveTask() },
                     onMinimize = {
                         startActivity(
@@ -96,6 +118,7 @@ class CallActivity : ComponentActivity() {
             finishAndRemoveTask()
             return false
         }
+        openedByCall = intent?.action == CallNotifier.ACTION_FILL_SCREEN
         if (intent?.action == CallNotifier.ACTION_ACCEPT_CALL) callManager.requestAutoAccept(call.callId)
         return true
     }

@@ -12,7 +12,15 @@ import androidx.core.app.Person
 import com.sotto.app.R
 import com.sotto.app.domain.model.CallState
 import com.sotto.app.domain.model.CallStatus
+import com.sotto.app.domain.repository.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -24,14 +32,28 @@ import javax.inject.Singleton
 @Singleton
 class CallNotifier @Inject constructor(
     @ApplicationContext private val context: Context,
+    settingsRepository: SettingsRepository,
 ) {
+    private val settings = settingsRepository.getPrivacySettings()
+
+    /** Settings > Calls > Full-screen incoming calls; null until it's read. */
+    @Volatile private var fullScreenSetting: Boolean? = null
+
     init {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            settings.collect { fullScreenSetting = it.fullScreenCalls }
+        }
         createChannels()
         // A new process has no call: a ringing notification left by a process that
         // died mid-call would offer to accept a call that no longer exists.
         NotificationManagerCompat.from(context).cancel(INCOMING_ID)
         NotificationManagerCompat.from(context).cancel(ONGOING_ID)
     }
+
+    /** The setting, read now if it hasn't come yet: a call can wake a cold app (as in IncomingRinger). */
+    private fun fullScreen(): Boolean = fullScreenSetting
+        ?: runBlocking { withTimeoutOrNull(1_000) { settings.first().fullScreenCalls } }
+        ?: false
 
     /** Makes the channels, or renames them into the current language (MainActivity, after a language switch). */
     fun createChannels() {
@@ -75,10 +97,13 @@ class CallNotifier @Inject constructor(
     }
 
     /**
-     * The incoming-call notification: a heads-up notification with Decline and Answer, never a
-     * full-screen alert. Answer and a tap open [CallActivity], which may show over the lock
-     * screen; Decline needs no screen. Not a CallStyle notification: Android accepts those only
-     * with a full-screen alert or from a foreground service.
+     * The incoming-call notification: a heads-up notification with Decline and Answer. Answer and
+     * a tap open [CallActivity], which may show over the lock screen; Decline needs no screen.
+     * With Settings > Calls > Full-screen incoming calls, Android opens it by itself when the
+     * phone is locked or its screen is off; on a phone in use it stays a notification, and so
+     * does a call from someone the user hasn't added or accepted: they can't light up the phone. Not a
+     * CallStyle notification: Android accepts those only with a full-screen alert or from a
+     * foreground service.
      */
     fun buildIncoming(state: CallState): Notification {
         val open = activityIntent(ACTION_SHOW_CALL, state.callId, REQUEST_SHOW)
@@ -101,12 +126,17 @@ class CallNotifier @Inject constructor(
             .setPublicVersion(publicVersion)
             .setOngoing(true)
             .setAutoCancel(false)
+            // The call's service posts it again (once the call screen opens, say): no second
+            // banner, which would lie over that screen.
+            .setOnlyAlertOnce(true)
             .setContentIntent(open)
             .addPerson(person(state))
             .addAction(0, context.getString(R.string.call_decline), decline)
             .addAction(0, context.getString(R.string.call_answer), answer)
-            .build()
-        return notification
+        if (state.fromTrusted && fullScreen()) {
+            notification.setFullScreenIntent(activityIntent(ACTION_FILL_SCREEN, state.callId, REQUEST_FILL_SCREEN), true)
+        }
+        return notification.build()
     }
 
     fun cancelIncoming() {
@@ -185,6 +215,8 @@ class CallNotifier @Inject constructor(
         const val ONGOING_ID = 0x0CA12
 
         const val ACTION_SHOW_CALL = "com.sotto.app.action.SHOW_CALL"
+        /** Opened by the call itself, not by a tap. */
+        const val ACTION_FILL_SCREEN = "com.sotto.app.action.FILL_SCREEN"
         const val ACTION_ACCEPT_CALL = "com.sotto.app.action.ACCEPT_CALL"
         const val EXTRA_CALL_ID = "call_id"
 
@@ -192,5 +224,6 @@ class CallNotifier @Inject constructor(
         private const val REQUEST_ACCEPT = 7002
         private const val REQUEST_DECLINE = 7003
         private const val REQUEST_HANG_UP = 7004
+        private const val REQUEST_FILL_SCREEN = 7005
     }
 }

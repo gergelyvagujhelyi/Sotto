@@ -13,6 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -92,6 +93,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -132,6 +134,8 @@ import kotlinx.coroutines.delay
 fun CallScreen(
     onCallEnded: () -> Unit,
     onMinimize: () -> Unit = {},
+    /** The call filled a locked phone's screen by itself, wherever the phone is. */
+    openedByCall: Boolean = false,
     viewModel: CallViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -156,7 +160,12 @@ fun CallScreen(
             CallStatus.PEER_OUTDATED,
         )
     } == true
-    val minimize: () -> Unit = {
+    val pocket = rememberPocketState(
+        active = openedByCall && callState?.direction == CallDirection.INCOMING && callState?.status == CallStatus.RINGING,
+        callId = callState?.callId,
+    )
+    val minimize: () -> Unit = minimize@{
+        if (pocket.blocks) return@minimize
         val locked = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
         if (locked) (context as? android.app.Activity)?.moveTaskToBack(true) else onMinimize()
     }
@@ -251,6 +260,9 @@ fun CallScreen(
             }
         },
         onDecline = viewModel::rejectCall,
+        blocked = pocket.blocks,
+        covered = pocket.covered,
+        onUnblock = pocket::release,
         onHangup = viewModel::hangup,
         onToggleMute = viewModel::toggleMute,
         onToggleSpeaker = viewModel::toggleSpeaker,
@@ -284,6 +296,11 @@ fun CallContent(
     onVerifyDismiss: () -> Unit = {},
     /** Leave the screen now, once the call is over. */
     onClose: () -> Unit = {},
+    /** Accept and Decline take no touch: the phone may be in a pocket (see rememberPocketState). */
+    blocked: Boolean = false,
+    /** Its front reads covered: say so. */
+    covered: Boolean = false,
+    onUnblock: () -> Unit = {},
 ) = ForcedDarkTheme {
     val name = callState?.peerDisplayName ?: stringResource(R.string.call_unknown_caller)
     val colors = MaterialTheme.colorScheme
@@ -338,6 +355,9 @@ fun CallContent(
                             onSelectAudioRoute = onSelectAudioRoute,
                             onToggleLouder = onToggleLouder,
                             onClose = onClose,
+                            blocked = blocked,
+                            covered = covered,
+                            onUnblock = onUnblock,
                         )
                     }
                     if (sideBySide) {
@@ -525,19 +545,43 @@ private fun CallControls(
     onSelectAudioRoute: (AudioRoute) -> Unit,
     onToggleLouder: () -> Unit,
     onClose: () -> Unit = {},
+    blocked: Boolean = false,
+    covered: Boolean = false,
+    onUnblock: () -> Unit = {},
 ) {
     val state = callState
     when {
         state != null && state.status == CallStatus.RINGING && state.direction == CallDirection.INCOMING -> {
             // Incoming: Accept / Decline
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                val decline = stringResource(R.string.call_decline)
-                val accept = stringResource(R.string.call_accept)
-                RoundCallButton(Icons.Rounded.CallEnd, decline, CallRed, onDecline, label = decline)
-                RoundCallButton(Icons.Rounded.Call, accept, CallGreen, onAccept, label = accept, beckon = true)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (blocked && covered) {
+                    Text(
+                        stringResource(R.string.call_uncover),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .combinedClickable(onLongClick = onUnblock, onClick = {})
+                            .padding(vertical = 12.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    val decline = stringResource(R.string.call_decline)
+                    val accept = stringResource(R.string.call_accept)
+                    val slide = rememberSlideState()
+                    RoundCallButton(
+                        Icons.Rounded.CallEnd, decline, CallRed, onDecline, label = decline,
+                        modifier = Modifier.onGloballyPositioned { slide.decline = it }, enabled = !blocked,
+                    )
+                    RoundCallButton(
+                        Icons.Rounded.Call, accept, CallGreen, onAccept, label = accept, beckon = true, slide = slide,
+                        enabled = !blocked,
+                    )
+                }
             }
         }
         state != null && state.status == CallStatus.CONNECTED -> {
@@ -607,7 +651,10 @@ private fun CallControls(
     }
 }
 
-/** A big round button; [beckon] adds a pulse (an incoming call waiting for an answer). */
+/**
+ * A big round button; [beckon] adds a pulse (an incoming call waiting for an answer). With
+ * [slide] a press that moves counts too, unless it's taken back (see [slideAnswers]).
+ */
 @Composable
 private fun RoundCallButton(
     icon: ImageVector,
@@ -616,7 +663,10 @@ private fun RoundCallButton(
     onClick: () -> Unit,
     label: String? = null,
     beckon: Boolean = false,
+    slide: SlideState? = null,
     size: Dp = 72.dp,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     // The pulse draws outside the button's bounds, so it doesn't change the layout.
     val pulse = if (beckon) rememberPulse() else null
@@ -625,15 +675,17 @@ private fun RoundCallButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         // The whole button takes the tap, its label too. Only the circle used to, so a tap on
         // "End" under it did nothing, and a call went on that way.
-        modifier = Modifier.clickable(
+        modifier = modifier.clickable(
             interactionSource = interaction,
             indication = null,
             role = Role.Button,
+            enabled = enabled,
             onClick = onClick,
-        ),
+        ).then(if (slide != null) Modifier.slides(slide, enabled, onClick) else Modifier),
     ) {
         Box(
             modifier = Modifier
+                .then(if (slide != null) with(slide) { Modifier.followsSlide() } else Modifier)
                 .size(size)
                 .drawWithCache {
                     val ring = Stroke(width = 1.5.dp.toPx())

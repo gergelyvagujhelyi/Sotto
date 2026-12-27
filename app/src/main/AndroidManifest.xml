@@ -26,6 +26,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- An incoming call fills the screen of a locked phone, if Settings > Calls has that on. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- The optional background connection (Settings > Connection): a remote-messaging foreground
          service, and asking to be exempt from battery optimisation so Doze doesn't cut it off. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
@@ -136,8 +138,9 @@
 
         <!-- The call screen for call notifications. Answer on a locked phone opens it over the
              lock screen without unlocking, which Android only allows when the manifest says it
-             may show there; MainActivity must not (its chats would show too). Incoming calls
-             never take over the screen by themselves: no full-screen alert. -->
+             may show there; MainActivity must not (its chats would show too). An incoming
+             call opens it by itself, and turns the screen on, only with Settings > Calls >
+             Full-screen incoming calls. -->
         <activity
             android:name=".call.CallActivity"
             android:theme="@style/Theme.SottoCall"
@@ -146,6 +149,7 @@
             android:taskAffinity="com.vagujhelyigergely.sotto.call"
             android:excludeFromRecents="true"
             android:showWhenLocked="true"
+            android:turnScreenOn="true"
             tools:targetApi="o_mr1" />
 
         <receiver
