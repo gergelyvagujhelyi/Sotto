@@ -333,10 +333,13 @@ fun SettingsScreen(
     LifecycleResumeEffect(Unit) {
         batteryOptimised = isBatteryOptimised()
         fullScreenCallsAllowed = FullScreenCalls.allowed(context)
-        if (fullScreenCallsWanted) {
-            fullScreenCallsWanted = false
-            if (fullScreenCallsAllowed) viewModel.updateFullScreenCalls(true)
+        if (!fullScreenCallsAllowed) {
+            // Not only shown as off: allowed again later, it mustn't come back on by itself.
+            viewModel.updateFullScreenCalls(false)
+        } else if (fullScreenCallsWanted) {
+            viewModel.updateFullScreenCalls(true)
         }
+        fullScreenCallsWanted = false
         // A sound may have been changed in Android's settings meanwhile.
         viewModel.refreshSounds()
         onPauseOrDispose { }
