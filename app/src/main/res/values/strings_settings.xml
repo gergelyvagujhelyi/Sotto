@@ -205,8 +205,7 @@
     <string name="settings_section_calls">Calls</string>
     <string name="settings_full_screen_calls">Full-screen incoming calls</string>
     <string name="settings_full_screen_calls_subtitle">When this phone is locked, a contact\'s call turns the screen on and shows who\'s calling, and you can answer without unlocking. While you use the phone it stays a notification, and Do Not Disturb can hold it back.</string>
-    <string name="settings_allow_full_screen_calls">Allow full-screen calls</string>
-    <string name="settings_allow_full_screen_calls_subtitle">Until you do, Android shows calls on a locked phone only as a notification</string>
+    <string name="settings_full_screen_calls_not_allowed">When this phone is locked, a contact\'s call turns the screen on and shows who\'s calling. Android has to allow this first: turn it on here, then allow it on the page that opens.</string>
     <string name="settings_hq_calls">High-quality calls</string>
     <string name="settings_hq_calls_subtitle">Fuller sound in calls with someone who has this on too; the call screen then shows HD. Uses about a quarter more data.</string>
     <string name="settings_level_voices">Level quiet voices</string>

@@ -171,8 +171,7 @@
     <string name="settings_section_calls">Hívások</string>
     <string name="settings_full_screen_calls">Teljes képernyős bejövő hívás</string>
     <string name="settings_full_screen_calls_subtitle">Ha a telefon le van zárva, egy ismerősöd hívása bekapcsolja a képernyőt és mutatja, ki hív; feloldás nélkül is felveheted. Ha épp használod a telefont, csak értesítés jelenik meg, és a Ne zavarjanak mód is visszatarthatja.</string>
-    <string name="settings_allow_full_screen_calls">Teljes képernyős hívások engedélyezése</string>
-    <string name="settings_allow_full_screen_calls_subtitle">Addig az Android lezárt telefonon csak értesítésként mutatja a hívásokat</string>
+    <string name="settings_full_screen_calls_not_allowed">Ha a telefon le van zárva, egy ismerősöd hívása bekapcsolja a képernyőt és mutatja, ki hív. Ezt előbb az Androidnak engedélyeznie kell: kapcsold be itt, majd engedélyezd a megnyíló oldalon.</string>
     <string name="settings_hq_calls">Jó minőségű hívások</string>
     <string name="settings_hq_calls_subtitle">Teltebb hang, ha a másik félnél is be van kapcsolva; ilyenkor a hívásképernyőn HD látszik. Nagyjából negyedével több adatot használ.</string>
     <string name="settings_level_voices">Halk hangok kiegyenlítése</string>
