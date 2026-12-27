@@ -39,7 +39,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/select_checks.sh >> "$GITHUB_OUTPUT"
 
-  app:
+  # The app's two checks run side by side; the job "app" below stands for both.
+  app-tests:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: ubuntu-latest
@@ -64,29 +65,9 @@ jobs:
       - name: Install protoc, Rust and the NDK
         run: .github/scripts/install_native_tools.sh
 
-      # The release build shrinks the app with R8 (release.yml builds it only at a release): a
-      # library update that wants new keep rules breaks it, and its tests and lint don't notice.
-      # Signed with a throwaway key; without the owner relay's host (a release secret).
-      - name: Throwaway signing key for the release build
-        if: needs.changes.outputs.release != 'false'
-        run: |
-          keytool -genkeypair -keystore "$RUNNER_TEMP/ci.jks" -storepass ci-store -keypass ci-store \
-            -alias ci -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Sotto CI" -noprompt
-
-      - name: Unit tests, lint and optional release build
-        env:
-          RELEASE: ${{ needs.changes.outputs.release }}
-        run: |
-          # Tests also read source files, schemas and the relay outside Gradle's test inputs.
-          args=(--build-cache :app:testDebugUnitTest --rerun :app:lintDebug)
-          if [[ "$RELEASE" != false ]]; then
-            args+=(:app:assembleRelease
-              -Pandroid.injected.signing.store.file="$RUNNER_TEMP/ci.jks"
-              -Pandroid.injected.signing.store.password=ci-store
-              -Pandroid.injected.signing.key.alias=ci
-              -Pandroid.injected.signing.key.password=ci-store)
-          fi
-          ./gradlew "${args[@]}"
+      # Tests also read source files, schemas and the relay outside Gradle's test inputs.
+      - name: Unit tests and lint
+        run: ./gradlew --build-cache :app:testDebugUnitTest --rerun :app:lintDebug
 
       - name: Upload test and lint reports
         if: failure()
@@ -97,6 +78,63 @@ jobs:
             app/build/reports/tests/testDebugUnitTest/
             app/build/reports/lint-results-debug.html
           if-no-files-found: ignore
+
+  # The release build shrinks the app with R8 (release.yml builds it only at a release): a
+  # library update that wants new keep rules breaks it, and its tests and lint don't notice.
+  # Signed with a throwaway key; without the owner relay's host (a release secret).
+  app-release:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.release != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v5
+
+      # A placeholder: the real Firebase config is a secret only release builds get.
+      - name: Placeholder google-services.json
+        run: .github/scripts/placeholder_google_services.sh
+
+      - name: Install protoc, Rust and the NDK
+        run: .github/scripts/install_native_tools.sh
+
+      - name: Throwaway signing key
+        run: |
+          keytool -genkeypair -keystore "$RUNNER_TEMP/ci.jks" -storepass ci-store -keypass ci-store \
+            -alias ci -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Sotto CI" -noprompt
+
+      - name: Release build
+        run: |
+          ./gradlew --build-cache :app:assembleRelease \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/ci.jks" \
+            -Pandroid.injected.signing.store.password=ci-store \
+            -Pandroid.injected.signing.key.alias=ci \
+            -Pandroid.injected.signing.key.password=ci-store
+
+  # The check that develop requires and release_checked.sh looks for. Also after a cancelled run
+  # (always()): a skipped job counts as passed.
+  app:
+    needs: [changes, app-tests, app-release]
+    if: ${{ always() && needs.changes.outputs.app != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tests, lint and the release build passed
+        env:
+          TESTS: ${{ needs.app-tests.result }}
+          BUILD: ${{ needs.app-release.result }}
+          BUILD_WANTED: ${{ needs.changes.outputs.release }}
+        run: |
+          echo "Tests and lint: $TESTS. Release build: $BUILD (wanted: ${BUILD_WANTED:-yes})."
+          [[ $TESTS == success ]] &&
+            [[ $BUILD == success || ($BUILD == skipped && $BUILD_WANTED == false) ]]
 
   # The post-quantum ratchet's library (native/spqr) by itself.
   native:
