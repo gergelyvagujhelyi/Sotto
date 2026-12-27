@@ -165,4 +165,5 @@
     <string name="call_history_outgoing">Outgoing call</string>
     <string name="call_history_declined">Declined call</string>
     <string name="call_history_missed">Missed call</string>
+    <string name="call_uncover">Uncover the top of the phone, or hold here, to use the buttons</string>
 </resources>

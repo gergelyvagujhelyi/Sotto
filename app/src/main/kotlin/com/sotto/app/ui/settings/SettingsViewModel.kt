@@ -425,6 +425,15 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun updateFullScreenCalls(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsMutex.withLock {
+                val current = settingsRepository.getPrivacySettings().first()
+                settingsRepository.updatePrivacySettings(current.copy(fullScreenCalls = enabled))
+            }
+        }
+    }
+
     fun updateWebRtcVoiceProcessing(enabled: Boolean) {
         viewModelScope.launch {
             settingsMutex.withLock {

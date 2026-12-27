@@ -64,6 +64,7 @@ class SettingsRepositoryImpl @Inject constructor(
                 levelVoices = prefs[LEVEL_VOICES] ?: false,
                 webRtcVoiceProcessing = prefs[WEBRTC_VOICE_PROCESSING] ?: false,
                 narrowLoudspeaker = prefs[NARROW_LOUDSPEAKER] ?: false,
+                fullScreenCalls = prefs[FULL_SCREEN_CALLS] ?: false,
                 callRingtone = prefs[CALL_RINGTONE],
             )
         }
@@ -82,6 +83,7 @@ class SettingsRepositoryImpl @Inject constructor(
             prefs[LEVEL_VOICES] = settings.levelVoices
             prefs[WEBRTC_VOICE_PROCESSING] = settings.webRtcVoiceProcessing
             prefs[NARROW_LOUDSPEAKER] = settings.narrowLoudspeaker
+            prefs[FULL_SCREEN_CALLS] = settings.fullScreenCalls
             settings.callRingtone?.let { prefs[CALL_RINGTONE] = it } ?: prefs.remove(CALL_RINGTONE)
         }
     }
@@ -181,6 +183,7 @@ class SettingsRepositoryImpl @Inject constructor(
         private val LEVEL_VOICES = booleanPreferencesKey("level_voices")
         private val WEBRTC_VOICE_PROCESSING = booleanPreferencesKey("webrtc_voice_processing")
         private val NARROW_LOUDSPEAKER = booleanPreferencesKey("narrow_loudspeaker")
+        private val FULL_SCREEN_CALLS = booleanPreferencesKey("full_screen_calls")
         private val CALL_RINGTONE = stringPreferencesKey("call_ringtone")
     }
 }

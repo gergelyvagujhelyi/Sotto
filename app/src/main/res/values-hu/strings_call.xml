@@ -165,4 +165,5 @@
     <string name="call_history_outgoing">Kimenő hívás</string>
     <string name="call_history_declined">Elutasított hívás</string>
     <string name="call_history_missed">Nem fogadott hívás</string>
+    <string name="call_uncover">A gombokhoz tedd szabaddá a telefon tetejét, vagy tartsd ezt lenyomva</string>
 </resources>

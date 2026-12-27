@@ -39,6 +39,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.PhoneLocked
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.BatteryAlert
@@ -115,6 +117,7 @@ import com.sotto.app.domain.model.PrivacySettings
 import com.sotto.app.notification.PickSound
 import com.sotto.app.notification.SoundKind
 import com.sotto.app.notification.SoundPickerRequest
+import com.sotto.app.ui.components.FullScreenCalls
 import com.sotto.app.ui.components.AppSnackbarHost
 import com.sotto.app.ui.components.ScreenBackground
 import com.sotto.app.ui.components.AppTextField
@@ -324,9 +327,11 @@ fun SettingsScreen(
     // Whether Android may still stop the app in the background (battery optimisation on).
     fun isBatteryOptimised() = com.sotto.app.ui.components.BackgroundActivity.isRestricted(context)
     var batteryOptimised by remember { mutableStateOf(isBatteryOptimised()) }
+    var fullScreenCallsAllowed by remember { mutableStateOf(FullScreenCalls.allowed(context)) }
     // Re-checked when coming back from Android's dialog or its settings.
     LifecycleResumeEffect(Unit) {
         batteryOptimised = isBatteryOptimised()
+        fullScreenCallsAllowed = FullScreenCalls.allowed(context)
         // A sound may have been changed in Android's settings meanwhile.
         viewModel.refreshSounds()
         onPauseOrDispose { }
@@ -448,6 +453,12 @@ fun SettingsScreen(
         onLevelVoicesChange = viewModel::updateLevelVoices,
         onWebRtcVoiceProcessingChange = viewModel::updateWebRtcVoiceProcessing,
         onNarrowLoudspeakerChange = viewModel::updateNarrowLoudspeaker,
+        onFullScreenCallsChange = { on ->
+            viewModel.updateFullScreenCalls(on)
+            if (on && !fullScreenCallsAllowed) FullScreenCalls.openSettings(context)
+        },
+        fullScreenCallsAllowed = fullScreenCallsAllowed,
+        onAllowFullScreenCalls = { FullScreenCalls.openSettings(context) },
         onBackgroundConnectionChange = { on ->
             backgroundWanted = on
             if (!on) {
@@ -511,6 +522,10 @@ fun SettingsContent(
     onLevelVoicesChange: (Boolean) -> Unit = {},
     onWebRtcVoiceProcessingChange: (Boolean) -> Unit = {},
     onNarrowLoudspeakerChange: (Boolean) -> Unit = {},
+    onFullScreenCallsChange: (Boolean) -> Unit = {},
+    /** False while Android (14 and later) doesn't let calls fill the screen. */
+    fullScreenCallsAllowed: Boolean = true,
+    onAllowFullScreenCalls: () -> Unit = {},
     onBackgroundConnectionChange: (Boolean) -> Unit,
     /** No Google push on this phone, so the background connection is how messages arrive. */
     backgroundConnectionRecommended: Boolean,
@@ -659,6 +674,22 @@ fun SettingsContent(
 
                 SectionLabel(stringResource(R.string.settings_section_calls), Modifier.padding(start = 4.dp))
                 SettingsGroup {
+                    SettingsSwitchRow(
+                        icon = Icons.Rounded.PhoneLocked,
+                        title = stringResource(R.string.settings_full_screen_calls),
+                        subtitle = stringResource(R.string.settings_full_screen_calls_subtitle),
+                        checked = settings.fullScreenCalls,
+                        onCheckedChange = onFullScreenCallsChange,
+                    )
+                    if (settings.fullScreenCalls && !fullScreenCallsAllowed) {
+                        SettingsRow(
+                            icon = Icons.Rounded.WarningAmber,
+                            title = stringResource(R.string.settings_allow_full_screen_calls),
+                            subtitle = stringResource(R.string.settings_allow_full_screen_calls_subtitle),
+                            onClick = onAllowFullScreenCalls,
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     SettingsSwitchRow(
                         icon = Icons.Rounded.GraphicEq,
                         title = stringResource(R.string.settings_hq_calls),

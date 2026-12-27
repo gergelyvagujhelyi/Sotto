@@ -799,6 +799,9 @@ class CallManager @Inject constructor(
                                 direction = CallDirection.INCOMING,
                                 status = CallStatus.RINGING,
                                 isNewContact = isNew,
+                                // A missed call gives a group's stranger a chat that counts as
+                                // accepted (recordCallEvent): still nobody the user chose.
+                                fromTrusted = trustedCaller && !verifiedContact.groupOnly,
                             )
                             _pendingOfferPayload = signal.encryptedPayload
                             earlyCandidatesForOffer = earlyIceCandidates.remove(earlyKey)?.second.orEmpty()

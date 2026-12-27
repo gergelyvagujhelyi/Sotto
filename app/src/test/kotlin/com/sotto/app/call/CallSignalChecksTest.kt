@@ -191,6 +191,10 @@ class CallSignalChecksTest {
                     id = CHAT, contactId = CALLER, contactDisplayName = "Astrid", lastMessagePreview = null,
                     lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true,
                 )
+                coEvery { getByContactId(GROUP_MEMBER) } returns com.sotto.app.data.local.entity.ConversationEntity(
+                    id = "group-chat", contactId = GROUP_MEMBER, contactDisplayName = "Linnea", lastMessagePreview = null,
+                    lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true,
+                )
                 coEvery { getOrInsert(any()) } returns CHAT
                 coEvery { getByIdOnce(any()) } returns null
             },
@@ -236,6 +240,34 @@ class CallSignalChecksTest {
         assertNotNull("The phone should ring", made.awaitCall(CallStatus.RINGING))
         assertEquals("Both signatures were checked", 2, checkThreads.size)
         assertTrue("Checked on the main thread: $checkThreads", checkThreads.none { it === mainThreadOf })
+    }
+
+    @Test
+    fun `only a call from someone the user added or accepted may fill the screen`() {
+        // Astrid has an accepted chat.
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        assertEquals(true, made.awaitCall(CallStatus.RINGING)?.fromTrusted)
+    }
+
+    @Test
+    fun `a call from someone who is only stored, not accepted, may not fill the screen`() {
+        // Sixten is on this phone (from a request or a group), but the user never accepted them.
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", from = UNVERIFIED))
+        val ringing = made.awaitCall(CallStatus.RINGING)
+        assertEquals(false, ringing?.isNewContact)
+        assertEquals(false, ringing?.fromTrusted)
+    }
+
+    @Test
+    fun `a call from someone known only from a group may not fill the screen, even with a chat`() {
+        // Linnea called before: the missed call gave her a chat.
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", from = GROUP_MEMBER))
+        val ringing = made.awaitCall(CallStatus.RINGING)
+        assertNotNull("The phone should ring", ringing)
+        assertEquals(false, ringing?.fromTrusted)
     }
 
     @Test
