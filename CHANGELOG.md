@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.9.5 — 2026-12-27
+
 - **The date stays in view while you scroll** — Scrolling back through a chat, you saw a date only where a new day began. Now the day of the messages at the top of the screen shows there while you scroll, and goes away shortly after you stop.
 
 ## 0.9.4 — 2026-12-26
