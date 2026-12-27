@@ -817,7 +817,7 @@ internal const val CALL_PUSH_QUIET_MS = 5_000L
 internal val CALL_SIGNAL_TYPES = setOf(
     "call_offer", "call_answer", "call_ice_candidate",
     "call_hangup", "call_busy", "call_reject", "call_ringing", "call_ice_restart",
-    "call_verify",
+    "call_verify", "group_ring", "group_call",
 )
 
 /**

@@ -19,6 +19,7 @@ from typing import Awaitable, Callable, Dict, Optional
 from fastapi import WebSocket
 
 from app.services.answer_copies import AnswerCopies
+from app.services.call_signals import RINGING_SIGNAL_TYPES
 from app.services.metrics import metrics
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,9 @@ _PENDING_SIGNAL_TTL = 120  # seconds
 _MAX_PENDING_SIGNAL_USERS = 10_000  # global cap on distinct recipient entries
 # Global cap on buffered signal bytes. Without it, signals to many (possibly
 # non-existent) recipients could hold ~10k users x 20 signals x ~73 KB in memory.
-_MAX_PENDING_SIGNAL_BYTES = 32 * 1024 * 1024
+_MAX_PENDING_SIGNAL_BYTES = 48 * 1024 * 1024
+# The part of it that group calls' signals never fill: it is there for calls between two.
+_KEPT_FROM_GROUP_SIGNALS = 32 * 1024 * 1024
 _MAX_PENDING_SIGNALS_PER_USER = 20
 # Per-sender share of the buffer (bytes buffered within _PENDING_SIGNAL_TTL). Without it a
 # few accounts could keep the global budget full, so every offline call offer
@@ -77,6 +80,10 @@ _MAX_PENDING_SIGNALS_PER_USER = 20
 # caller trying an offline phone several times in a row still fits; filling the 32 MB takes
 # 64 accounts (128 before, when the share was 256 KB per 30 s).
 _MAX_PENDING_SIGNAL_BYTES_PER_SENDER = 512 * 1024
+# A group call's signals go to up to 31 phones, ~6.5 KB each: a ring to all is 200 KB, and so is
+# the news of each who comes. They have a share of their own, so the calls and hangups of someone who
+# rings a large group still fit in theirs; the last part of it is only for rings.
+_GROUP_SIGNAL_BYTES_PER_SENDER = {"group_call": 1024 * 1024, "group_ring": 1536 * 1024}
 # Copies of call-ending signals that went to a socket (_CALL_ENDING_SIGNALS) only cover a socket
 # that died as it took them: they're kept 30 s, as all signals were until 2026-12-07.
 _DELIVERED_COPY_TTL = 30  # seconds
@@ -100,6 +107,11 @@ _CALLER_GIVES_UP = 65  # seconds
 _REFRESH_AFTER = 10  # seconds
 _SENDER_ACCOUNTING_HIGH_WATER = 2000
 _ICE_SIGNAL = "call_ice_candidate"
+# A group call's connections, candidates and news all come as this. They have places of their own
+# in a phone's buffer, so they and other calls' signals never push each other out: up to three
+# others with a connection and its candidates each. Then the oldest goes.
+_GROUP_SIGNAL = "group_call"
+_MAX_PENDING_GROUP_SIGNALS_PER_USER = 60
 # A peer that stops reading must not block senders (or the manager) forever.
 _SEND_TIMEOUT = 5.0  # seconds
 # How many answered calls, and how many offered calls, are remembered at most (each for _PENDING_SIGNAL_TTL).
@@ -388,17 +400,21 @@ class WebSocketManager:
         async with self._lock:
             newer = self._pending_call_signals.get(user_id, [])
             merged = signals + newer
-            while len(merged) > _MAX_PENDING_SIGNALS_PER_USER:
-                ice = next((i for i, (_, p) in enumerate(merged) if _signal_type_of(p) == _ICE_SIGNAL), None)
-                if ice is not None:
-                    del merged[ice]
+            while len(merged) - _others(merged) > _MAX_PENDING_GROUP_SIGNALS_PER_USER:
+                del merged[_first_of(merged, _GROUP_SIGNAL)]
+            while _others(merged) > _MAX_PENDING_SIGNALS_PER_USER:
+                first = _first_of(merged, _ICE_SIGNAL)
+                if first is not None:
+                    del merged[first]
                     continue
                 oldest = _oldest_call_over(merged)
                 if oldest is not None:
                     merged = [(ts, p) for ts, p in merged if _call_key(_signal_fields(p)) != oldest]
                     continue
                 # The oldest that isn't a hangup: a hangup may be for a phone ringing for its call.
-                other = next((i for i, (_, p) in enumerate(merged) if _signal_type_of(p) != "call_hangup"), 0)
+                other = next((i for i, (_, p) in enumerate(merged) if _signal_type_of(p) not in ("call_hangup", _GROUP_SIGNAL)), None)
+                if other is None:
+                    other = _first_of(merged, "call_hangup")
                 del merged[other]
             self._pending_signal_bytes += sum(len(p) for _, p in merged) - sum(len(p) for _, p in newer)
             self._pending_call_signals[user_id] = merged
@@ -414,16 +430,18 @@ class WebSocketManager:
             else:
                 del self._pending_call_signals[uid]
 
-    def _charge_sender(self, sender_id: str, size: int, now: float, stored_at: float) -> bool:
-        """Count ``size`` buffered bytes against ``sender_id``; False if over its share.
+    def _charge_sender(self, sender_id: str, size: int, now: float, stored_at: float, signal_type: str = "") -> bool:
+        """Count ``size`` buffered bytes against ``sender_id``; False if over its share
+        (a group call's signals have their own).
         Caller holds the lock."""
         if len(self._buffered_by_sender) > _SENDER_ACCOUNTING_HIGH_WATER:
             for sid in [s for s, e in self._buffered_by_sender.items()
                         if not e or now - max(ts for ts, _ in e) > _PENDING_SIGNAL_TTL]:
                 del self._buffered_by_sender[sid]
-        entries = self._buffered_by_sender.setdefault(sender_id, [])
+        share = _GROUP_SIGNAL_BYTES_PER_SENDER.get(signal_type)
+        entries = self._buffered_by_sender.setdefault(f"group:{sender_id}" if share else sender_id, [])
         entries[:] = [(ts, n) for ts, n in entries if now - ts <= _PENDING_SIGNAL_TTL]
-        if sum(n for _, n in entries) + size > _MAX_PENDING_SIGNAL_BYTES_PER_SENDER:
+        if sum(n for _, n in entries) + size > (share or _MAX_PENDING_SIGNAL_BYTES_PER_SENDER):
             return False
         entries.append((stored_at, size))  # counted for as long as the signal is kept
         return True
@@ -473,24 +491,27 @@ class WebSocketManager:
                 # that isn't connected), and charged as a new signal would be: refreshed for free,
                 # a signal sent over and over would stay without counting against the sender's share.
                 if stored_at > ts + _REFRESH_AFTER and (
-                    not sender_id or self._charge_sender(sender_id, len(payload), now, stored_at)
+                    not sender_id or self._charge_sender(sender_id, len(payload), now, stored_at, signal_type)
                 ):
                     pending[i] = (stored_at, p)
                 return []
-        if sender_id and not self._charge_sender(sender_id, len(payload), now, stored_at):
+        if sender_id and not self._charge_sender(sender_id, len(payload), now, stored_at, signal_type):
             logger.warning("Signal buffer share used up by %s; dropping %s", sender_id[:8], signal_type)
             return []
         over_users = (
             recipient_id not in self._pending_call_signals
             and len(self._pending_call_signals) >= _MAX_PENDING_SIGNAL_USERS
         )
-        over_bytes = self._pending_signal_bytes + len(payload) > _MAX_PENDING_SIGNAL_BYTES
+        most = _MAX_PENDING_SIGNAL_BYTES
+        if signal_type in _GROUP_SIGNAL_BYTES_PER_SENDER:
+            most -= _KEPT_FROM_GROUP_SIGNALS
+        over_bytes = self._pending_signal_bytes + len(payload) > most
         if over_users or over_bytes:
             self._prune_expired_signals(now)
             if (
                 recipient_id not in self._pending_call_signals
                 and len(self._pending_call_signals) >= _MAX_PENDING_SIGNAL_USERS
-            ) or self._pending_signal_bytes + len(payload) > _MAX_PENDING_SIGNAL_BYTES:
+            ) or self._pending_signal_bytes + len(payload) > most:
                 return []  # Still full after pruning — drop the signal
 
         pending = self._pending_call_signals.setdefault(recipient_id, [])
@@ -501,23 +522,30 @@ class WebSocketManager:
         if signal_type == "call_hangup" and (key := _call_key(_signal_fields(payload))):
             self._drop_pending(pending, lambda f: f.get("type") == _ICE_SIGNAL and _call_key(f) == key)
         # Cap at a reasonable number to prevent abuse
-        if len(pending) >= _MAX_PENDING_SIGNALS_PER_USER and signal_type != _ICE_SIGNAL:
-            for i, (_, p) in enumerate(pending):
-                if _signal_type_of(p) == _ICE_SIGNAL:
-                    self._pending_signal_bytes -= len(p)
-                    del pending[i]
-                    break
+        if signal_type == _GROUP_SIGNAL:
+            if len(pending) - _others(pending) >= _MAX_PENDING_GROUP_SIGNALS_PER_USER:
+                first = _first_of(pending, _GROUP_SIGNAL)
+                self._pending_signal_bytes -= len(pending[first][1])
+                del pending[first]
+            pending.append((stored_at, payload))
+            self._pending_signal_bytes += len(payload)
+            return []
+        if _others(pending) >= _MAX_PENDING_SIGNALS_PER_USER and signal_type != _ICE_SIGNAL:
+            first = _first_of(pending, _ICE_SIGNAL)
+            if first is not None:
+                self._pending_signal_bytes -= len(pending[first][1])
+                del pending[first]
         # An ICE candidate only for a call whose offer waits here: alone it's no use.
         own = _call_key(_signal_fields(payload))
         offer_waits = signal_type != _ICE_SIGNAL or any(
-            f.get("type") == "call_offer" and _call_key(f) == own for f in (_signal_fields(p) for _, p in pending)
+            f.get("type") in RINGING_SIGNAL_TYPES and _call_key(f) == own for f in (_signal_fields(p) for _, p in pending)
         )
-        if len(pending) >= _MAX_PENDING_SIGNALS_PER_USER and offer_waits:
+        if _others(pending) >= _MAX_PENDING_SIGNALS_PER_USER and offer_waits:
             # Never the signal's own call: a repeated hangup would push out its own offer.
             oldest = _oldest_call_over(pending, besides=own)
             if oldest is not None:
                 self._drop_pending(pending, lambda f: _call_key(f) == oldest)
-        if len(pending) < _MAX_PENDING_SIGNALS_PER_USER:
+        if _others(pending) < _MAX_PENDING_SIGNALS_PER_USER:
             pending.append((stored_at, payload))
             self._pending_signal_bytes += len(payload)
         return []
@@ -595,7 +623,7 @@ class WebSocketManager:
 
         if not sockets and recipient_exists is not None and not await recipient_exists():
             return False
-        if signal_type == "call_offer":
+        if signal_type in RINGING_SIGNAL_TYPES:
             # A phone that exists (it is connected, or the account was checked): offers to made-up
             # ids would push real calls out of what is remembered.
             _note_call(self._offered, (sender_id, recipient_id, call_id))
@@ -617,7 +645,7 @@ class WebSocketManager:
         # the caller's app sends its offer again when the relay's reply to the first got lost,
         # the callee's app drops the repeat without a word, and watching it ended with the
         # relay closing the socket of a phone that was ringing.
-        is_offer = expect_answer and signal_type == "call_offer"
+        is_offer = expect_answer and signal_type in RINGING_SIGNAL_TYPES
         answered = is_offer and self._answered_lately(recipient_id, sender_id, call_id)
         if is_offer and not answered:
             now = time.monotonic()
@@ -775,7 +803,7 @@ class WebSocketManager:
         """Whether the offer of this call waits in the recipient's buffer."""
         key = (caller_id, call_id)
         return any(
-            f.get("type") == "call_offer" and _call_key(f) == key
+            f.get("type") in RINGING_SIGNAL_TYPES and _call_key(f) == key
             for f in (_signal_fields(p) for _, p in self._pending_call_signals.get(recipient_id, []))
         )
 
@@ -810,7 +838,7 @@ def _mark_ended_offers(signals: list[tuple[float, str]], now: float) -> list[str
     hung_up = {_call_key(f) for f in fields if f.get("type") == "call_hangup"} - {None}
     return [
         json.dumps({**f, "ended": True})
-        if f.get("type") == "call_offer" and (_call_key(f) in hung_up or now - ts > _CALLER_GIVES_UP)
+        if f.get("type") in RINGING_SIGNAL_TYPES and (_call_key(f) in hung_up or now - ts > _CALLER_GIVES_UP)
         else payload
         for (ts, payload), f in zip(signals, fields)
     ]
@@ -825,12 +853,22 @@ def _signal_fields(payload: str) -> dict:
     return signal if isinstance(signal, dict) else {}
 
 
+def _others(signals: list[tuple[float, str]]) -> int:
+    """How many of ``signals`` aren't a group call's: those count against _MAX_PENDING_SIGNALS_PER_USER."""
+    return sum(1 for _, p in signals if _signal_type_of(p) != _GROUP_SIGNAL)
+
+
+def _first_of(signals: list[tuple[float, str]], signal_type: str) -> Optional[int]:
+    """Where the oldest signal of ``signal_type`` is; None if there's none."""
+    return next((i for i, (_, p) in enumerate(signals) if _signal_type_of(p) == signal_type), None)
+
+
 def _oldest_call_over(signals: list[tuple[float, str]], besides: Optional[tuple[str, str]] = None) -> Optional[tuple[str, str]]:
     """The oldest call among ``signals`` with both its offer and its hangup among them; None if
     there's none. A hangup whose offer already went out is for a phone that may be ringing."""
     fields = [_signal_fields(p) for _, p in signals]
     hung_up = {_call_key(f) for f in fields if f.get("type") == "call_hangup"} - {None}
-    offered = {_call_key(f) for f in fields if f.get("type") == "call_offer"}
+    offered = {_call_key(f) for f in fields if f.get("type") in RINGING_SIGNAL_TYPES}
     over = (hung_up & offered) - {besides}
     return next((_call_key(f) for f in fields if _call_key(f) in over), None)
 

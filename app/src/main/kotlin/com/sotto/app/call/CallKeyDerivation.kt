@@ -133,6 +133,26 @@ internal class CallKeyDerivation(
     }
 }
 
+/** A call's own key for its signals, from one direction's [sessionKey]. [info] keeps kinds of calls apart. */
+internal fun callSignalKey(sessionKey: ByteArray, callId: String, info: String): ByteArray = shake256Kdf(
+    ikm = sessionKey,
+    salt = callId.toByteArray(Charsets.UTF_8),
+    info = info.toByteArray(Charsets.UTF_8),
+    length = 32,
+)
+
+/** The audio's key, the same on both sides: from both directions' keys, whichever is whose. */
+internal fun callMediaKey(keys: SessionKeys, callId: String, info: String): ByteArray {
+    val size = minOf(keys.sendKey.size, keys.receiveKey.size)
+    require(size > 0) { "Session keys are empty — cannot derive media key" }
+    val xored = ByteArray(size) { i -> (keys.sendKey[i].toInt() xor keys.receiveKey[i].toInt()).toByte() }
+    try {
+        return callSignalKey(xored, callId, info)
+    } finally {
+        xored.fill(0)
+    }
+}
+
 /**
  * Key derivation with KMAC256 (NIST SP 800-185).
  *

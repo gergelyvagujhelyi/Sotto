@@ -48,6 +48,8 @@ class GroupChatViewModel @Inject constructor(
     conversationRepository: com.sotto.app.domain.repository.ConversationRepository,
     @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
     private val webSocketClient: com.sotto.app.data.remote.WebSocketClient,
+    private val groupCalls: com.sotto.app.call.group.GroupCalls,
+    callManager: com.sotto.app.call.CallManager,
 ) : ViewModel() {
 
     val groupId: String = savedStateHandle["groupId"] ?: ""
@@ -62,6 +64,15 @@ class GroupChatViewModel @Inject constructor(
     /** Null until the database has answered. */
     val messages: StateFlow<List<Message>?> = groups.observeMessages(groupId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** The call that goes on here without the user. */
+    val ongoingCall: StateFlow<com.sotto.app.call.group.OngoingGroupCall?> =
+        combine(groupCalls.ongoing(groupId), callManager.callState) { call, mine ->
+            call.takeUnless { mine?.peerId == groupId && !mine.status.isOver }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** The screen runs this while it is resumed. */
+    suspend fun watchCall() = groupCalls.watch(groupId)
 
     val members: StateFlow<List<GroupMember>> = groups.observeMembers(groupId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())

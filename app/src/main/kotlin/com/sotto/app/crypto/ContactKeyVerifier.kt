@@ -55,6 +55,7 @@ class VerifiedKeys(
         keyFingerprint = fingerprintHex,
         publishesPrekeys = prekeys != null,
         prekeysCreated = prekeys?.createdMs ?: 0,
+        pqcEncapsulationKey = pqcEncapsulationKey,
     )
 
     companion object {
@@ -228,7 +229,7 @@ class ContactKeyVerifier @Inject constructor(
                 contact.copy(keyFingerprint = keys.fingerprintHex, pqcSigningKey = keys.pqcSigningKey)
             } else contact
             checkPrekeys(bundle, keys, contact.publishesPrekeys, contact.prekeysCreated)
-            return KeyCheck.Known(keys, rememberPrekeys(updated, keys), rotated = false)
+            return KeyCheck.Known(keys, rememberKeys(updated, keys), rotated = false)
         }
 
         if (!takeUpNew) return KeyCheck.Mismatch("Other keys")
@@ -260,7 +261,7 @@ class ContactKeyVerifier @Inject constructor(
                 contactDao.getByUserId(userId)
             } ?: return KeyCheck.Unavailable // removed or replaced meanwhile: the next check sees what is there
             checkPrekeys(bundle, keys, contact.publishesPrekeys, newest = 0)
-            return KeyCheck.Known(keys, rememberPrekeys(updated, keys), rotated = true)
+            return KeyCheck.Known(keys, rememberKeys(updated, keys), rotated = true)
         }
 
         return KeyCheck.Mismatch("Keys changed without an endorsement from the previous keys")
@@ -305,6 +306,23 @@ class ContactKeyVerifier @Inject constructor(
         }
         keys.prekeysRefused?.let { com.sotto.app.util.Diag.i("ContactKeyVerifier", "Prekeys refused: $it") }
         keys.prekeys = prekeys.takeIf { keys.prekeysRefused == null }
+    }
+
+    /**
+     * The contact's keys as stored on this phone, without asking the relay (and so without their
+     * prekeys); null if one isn't stored yet. They are the pinned ones, or they don't count.
+     */
+    suspend fun storedKeys(userId: String): VerifiedKeys? {
+        val contact = contactDao.getByUserId(userId) ?: return null
+        val encapsulationKey = contact.pqcEncapsulationKey ?: return null
+        return VerifiedKeys(userId, contact.publicIdentityKey, contact.publicSigningKey, encapsulationKey, contact.pqcSigningKey)
+            .takeIf { it.fingerprintHex == contact.keyFingerprint }
+    }
+
+    private suspend fun rememberKeys(contact: ContactEntity, keys: VerifiedKeys): ContactEntity {
+        if (contact.pqcEncapsulationKey?.contentEquals(keys.pqcEncapsulationKey) == true) return rememberPrekeys(contact, keys)
+        contactDao.rememberEncapsulationKey(contact.userId, keys.fingerprintHex, keys.pqcEncapsulationKey)
+        return rememberPrekeys(contact.copy(pqcEncapsulationKey = keys.pqcEncapsulationKey), keys)
     }
 
     private suspend fun rememberPrekeys(contact: ContactEntity, keys: VerifiedKeys): ContactEntity {

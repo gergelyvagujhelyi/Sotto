@@ -22,6 +22,10 @@ interface ContactDao {
     @Query("UPDATE contacts SET keyFingerprint = :fingerprint, pqcSigningKey = :pqcSigningKey WHERE userId = :userId")
     suspend fun backfillKeys(userId: String, fingerprint: String, pqcSigningKey: ByteArray)
 
+    /** The ML-KEM key that goes with the keys pinned as [fingerprint] (ContactKeyVerifier). */
+    @Query("UPDATE contacts SET pqcEncapsulationKey = :key WHERE userId = :userId AND keyFingerprint = :fingerprint")
+    suspend fun rememberEncapsulationKey(userId: String, fingerprint: String, key: ByteArray)
+
     /** This contact's prekeys made at [created] were seen, while they're pinned to [fingerprint] (ContactKeyVerifier). */
     @Query(
         "UPDATE contacts SET publishesPrekeys = 1, prekeysCreated = MAX(prekeysCreated, :created) " +

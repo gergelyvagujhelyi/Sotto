@@ -537,7 +537,8 @@ class KtorApiService @Inject constructor(
         // call's push has gone, which can take seconds, and a second copy would push again and
         // count twice against the relay's limit on calls. A copy held back on the stalled line and
         // arriving after the hangup would also pass for a new offer the phone never answers.
-        if (request.signalType == "call_offer") return postCallSignal(client, request)
+        // Nor a group call's ring, for the same reasons.
+        if (request.signalType == "call_offer" || request.signalType == "group_ring") return postCallSignal(client, request)
         return alsoOnFreshLine(signalHedgeAfterMs) { postCallSignal(it, request) }
     }
 

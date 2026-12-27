@@ -35,11 +35,12 @@ import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.resolve
 import com.sotto.app.ui.theme.SottoTheme
 
-/** A group chat (ADR-32): [ChatContent] with the group's header, senders and notices; no calls. */
+/** A group chat (ADR-32): [ChatContent] with the group's header, senders, notices and calls. */
 @Composable
 fun GroupChatScreen(
     onBack: () -> Unit,
     onOpenDetails: (groupId: String) -> Unit,
+    onCall: (groupId: String, title: String) -> Unit = { _, _ -> },
     viewModel: GroupChatViewModel = hiltViewModel(),
 ) {
     val group by viewModel.group.collectAsState()
@@ -112,6 +113,11 @@ fun GroupChatScreen(
         }
     }
 
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.watchCall() }
+    }
+    val ongoingCall by viewModel.ongoingCall.collectAsState()
+
     val status = group?.status
     val ui = GroupChatUi(
         groupId = viewModel.groupId,
@@ -132,6 +138,10 @@ fun GroupChatScreen(
         },
         onOpenDetails = { onOpenDetails(viewModel.groupId) },
         onMessageInfo = viewModel::showInfo,
+        ongoingCall = ongoingCall,
+        onCall = if (status == GroupStatus.ACTIVE && (group?.memberCount ?: 0) > 1) {
+            { onCall(viewModel.groupId, group?.title.orEmpty()) }
+        } else null,
     )
 
     ChatContent(

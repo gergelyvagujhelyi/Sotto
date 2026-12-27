@@ -65,6 +65,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import com.sotto.app.call.group.groupCallState
+import com.sotto.app.call.group.groupEndStatus
 import org.webrtc.IceCandidate
 import org.webrtc.PeerConnection
 import java.security.SecureRandom
@@ -100,6 +102,8 @@ class CallManager @Inject constructor(
     private val messages: javax.inject.Provider<com.sotto.app.domain.repository.MessageRepository>,
     /** The signals that end a call, kept on disk until the relay has them. */
     private val owedEndSignals: OwedEndSignals,
+    private val groupCalls: com.sotto.app.call.group.GroupCalls,
+    private val groupDao: com.sotto.app.data.local.dao.GroupDao,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -108,6 +112,7 @@ class CallManager @Inject constructor(
     private val verifyMutex = Mutex()
 
     init {
+        groupCalls.attach(GroupHost())
         scope.launch {
             webSocketClient.incomingCallSignals.collect { signal ->
                 handleIncomingSignal(signal)
@@ -527,6 +532,7 @@ class CallManager @Inject constructor(
 
     fun handleIncomingSignal(signal: CallSignalDto) {
         logDebug("Incoming signal: ${signal.signalType}")
+        if (signal.signalType in com.sotto.app.call.group.GroupCalls.TYPES) return groupCalls.onSignal(signal)
         // Anything about our call from the phone we call: it had the offer. Marked as it comes, on
         // the main thread, before its checks: a call ended while its ringing is still being checked
         // did ring there. It only keeps the missed-call notice (#126) from going, so a signal that
@@ -964,6 +970,7 @@ class CallManager @Inject constructor(
     fun acceptCall() {
         val state = _callState.value ?: return
         if (state.direction != CallDirection.INCOMING || state.status != CallStatus.RINGING) return
+        if (state.group != null) return groupCalls.accept()
         val callLink = link?.takeIf { it.callId == state.callId } ?: return
 
         _callState.value = state.copy(status = CallStatus.CONNECTING, isNewContact = false, answered = true)
@@ -1058,6 +1065,7 @@ class CallManager @Inject constructor(
 
     fun rejectCall() {
         val state = _callState.value ?: return
+        if (state.group != null) return leaveGroupCall(state)
         // Kept on disk before the call is taken down: the app may end right after.
         sendEndSignal(state.peerId, "call_reject", state.callId)
         endCall(CallStatus.REJECTED)
@@ -1066,6 +1074,7 @@ class CallManager @Inject constructor(
     fun hangup() {
         val state = _callState.value ?: return
         if (state.status in TERMINAL_STATUSES) return
+        if (state.group != null) return leaveGroupCall(state)
         // Kept on disk before the call is taken down: the app may end right after (2026-12-12).
         sendEndSignal(state.peerId, "call_hangup", state.callId)
         endCall(CallStatus.ENDED)
@@ -1074,7 +1083,7 @@ class CallManager @Inject constructor(
     fun toggleMute() {
         val state = _callState.value ?: return
         val newMuted = !state.isMuted
-        webRtcEngine?.setMicEnabled(!newMuted)
+        if (state.group != null) groupCalls.setMuted(newMuted) else webRtcEngine?.setMicEnabled(!newMuted)
         _callState.update { it?.copy(isMuted = newMuted) }
     }
 
@@ -1313,7 +1322,7 @@ class CallManager @Inject constructor(
             logWarn("Could not read Louder for this contact: ${e.message}")
             false
         }
-        check(link?.callId == callId) { "Call ended during audio setup" }
+        check(link?.callId == callId || groupCallLive(callId)) { "Call ended during audio setup" }
         CallAudioProcessing.leveler.startCall(levelling = settings.levelVoices, louder = louder)
         CallAudioProcessing.speakerLowPass.enabled = settings.narrowLoudspeaker
         _callState.update { if (it?.callId == callId) it.copy(louder = louder) else it }
@@ -1585,9 +1594,10 @@ class CallManager @Inject constructor(
             } else {
                 callSounds.play(tone)
                 val heldBy = focusCallId
+                val stay = groupStays
                 scope.launch {
                     kotlinx.coroutines.delay(CallToneSynth.durationMs(tone) + END_TONE_GRACE_MS)
-                    synchronized(audioLock) { if (focusCallId == heldBy) abandonAudioFocus() }
+                    synchronized(audioLock) { if (focusCallId == heldBy && !cameBack(heldBy, stay)) abandonAudioFocus() }
                 }
             }
         }
@@ -1616,9 +1626,10 @@ class CallManager @Inject constructor(
         // reason takes reading (the call screen waits as long before it closes).
         // Compare callId (not status) so a rapid back-to-back call isn't cleared.
         val endedCallId = endingState?.callId
+        val stay = groupStays
         scope.launch {
             kotlinx.coroutines.delay(if (status in READ_STATUSES) 4000 else 2000)
-            if (_callState.value?.callId == endedCallId) {
+            if (_callState.value?.callId == endedCallId && !cameBack(endedCallId, stay)) {
                 _callState.value = null
                 // Reset guard so the next call can use endCall(). Not when a new call
                 // already took over: it reset the guard itself, and may have ended since.
@@ -1632,6 +1643,7 @@ class CallManager @Inject constructor(
      * in the chat history alongside text messages.
      */
     private suspend fun recordCallEvent(callState: CallState, endStatus: CallStatus, at: Long? = null) {
+        if (callState.group != null) return recordGroupCall(callState, callState.group, endStatus)
         try {
             val localUserId = keyManager.getUserId() ?: return
             val peerId = callState.peerId
@@ -1744,6 +1756,206 @@ class CallManager @Inject constructor(
             )
             // (The relay gives 0 for a message it has no time for.)
             recordCallEvent(missed, CallStatus.ENDED, at = missedCallTime(callId, sentAt.takeIf { it > 0 } ?: System.currentTimeMillis()))
+        }
+    }
+
+    // ── Group calls (docs/group-calls.md): their work is GroupCalls', their state and sound are here ──
+
+    /** Who is speaking in the group call, while the call screen looks. */
+    val speaking: kotlinx.coroutines.flow.Flow<Set<String>> get() = groupCalls.speaking()
+
+    /** Calls everyone in the group, or comes into the call that goes on there. */
+    fun startGroupCall(groupId: String, title: String) {
+        if (_callState.value?.status?.isOver == false) {
+            _callError.value = UiText.res(R.string.call_already_in_call)
+            return
+        }
+        val ongoing = groupCalls.ongoingId(groupId)
+        val callId = ongoing ?: groupCalls.newId()
+        showGroupCall(callId, groupId, title, CallDirection.OUTGOING, com.sotto.app.domain.model.GroupCallInfo("", ""))
+        scope.launch {
+            if (!hasInternet()) return@launch endCall(CallStatus.NO_NETWORK, callId)
+            requestAudioFocusIfActive(callId)
+            loopToneIfActive(callId, CallTone.CALLING)
+            val started = try {
+                groupCalls.startOrJoin(groupId, callId, join = ongoing != null)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                logError("Could not start the group call", e)
+                com.sotto.app.call.group.GroupCalls.Start.REFUSED
+            }
+            when (started) {
+                com.sotto.app.call.group.GroupCalls.Start.BEGUN -> Unit
+                com.sotto.app.call.group.GroupCalls.Start.REFUSED -> endCall(CallStatus.FAILED, callId)
+                com.sotto.app.call.group.GroupCalls.Start.OVER -> endCall(CallStatus.ENDED, callId, record = false)
+            }
+        }
+    }
+
+    /** Counts the times the user came into a group call: coming back into one keeps its id. */
+    @Volatile
+    private var groupStays = 0
+
+    /** [callId] was ended at [stay], and the user is in it again: what is left of that ending mustn't touch it. */
+    private fun cameBack(callId: String?, stay: Int): Boolean = groupStays != stay && _callState.value?.callId == callId
+
+    private fun showGroupCall(
+        callId: String,
+        groupId: String,
+        title: String,
+        direction: CallDirection,
+        info: com.sotto.app.domain.model.GroupCallInfo,
+        fromTrusted: Boolean = false,
+    ) {
+        endCallGuard.set(false)
+        link = null
+        groupStays++
+        // Back at once: the call's sound is still held, and its outputs aren't told again.
+        val before = _callState.value?.takeIf { it.callId == callId }
+        _callState.value = CallState(
+            callId = callId,
+            peerId = groupId,
+            peerDisplayName = title,
+            direction = direction,
+            status = if (direction == CallDirection.INCOMING) CallStatus.RINGING else CallStatus.CONNECTING,
+            fromTrusted = fromTrusted,
+            group = info,
+            audioRoutes = before?.audioRoutes.orEmpty(),
+            audioRoute = before?.audioRoute,
+        )
+        scope.launch { watchNetworkForGroup(callId) }
+    }
+
+    private fun groupCallLive(callId: String): Boolean =
+        _callState.value?.let { it.group != null && it.callId == callId && !it.status.isOver } == true
+
+    private fun leaveGroupCall(state: CallState) {
+        // Cancelled before it had started: nothing knows of it yet.
+        if (!groupCalls.leave(state.callId)) endCall(CallStatus.ENDED, state.callId, record = false)
+    }
+
+    /** After a move to another network each connection looks for a new way, and the relay's socket is made again. */
+    private suspend fun watchNetworkForGroup(callId: String) {
+        val tracker = NetworkChangeTracker()
+        networkMonitor.defaultNetwork.takeWhile { groupCallLive(callId) }.collect { network ->
+            val event = tracker.update(network)
+            if (event != NetworkEvent.SWITCHED && event != NetworkEvent.RESTORED) return@collect
+            logInfo("Network changed during the group call")
+            webSocketClient.ensureConnected(urgent = true)
+            groupCalls.onNetworkChanged()
+        }
+    }
+
+    private inner class GroupHost : com.sotto.app.call.group.GroupCallHost {
+        override fun busy(except: String?): Boolean = _callState.value?.let { !it.status.isOver && it.callId != except } == true
+
+        override fun waitsFor(callId: String): Boolean = groupCallLive(callId)
+
+        override fun starts(groupId: String): Boolean =
+            _callState.value?.let { it.group != null && it.peerId == groupId && !it.status.isOver } == true
+
+        override fun muted(callId: String): Boolean = _callState.value?.let { it.callId == callId && it.isMuted } == true
+
+        override fun began(call: com.sotto.app.call.group.RunningGroupCall) {
+            val callId = call.session.callId
+            val info = com.sotto.app.domain.model.GroupCallInfo(call.ringer, call.names()[call.ringer] ?: "")
+            if (groupCallLive(callId)) {
+                _callState.update { if (it?.callId == callId) it.copy(group = info) else it }
+                return
+            }
+            showGroupCall(callId, call.groupId, call.title, call.direction, info, call.fromTrusted)
+            if (call.muted) _callState.update { if (it?.callId == callId) it.copy(isMuted = true) else it }
+            if (call.direction == CallDirection.OUTGOING) {
+                requestAudioFocusIfActive(callId)
+                loopToneIfActive(callId, CallTone.CALLING)
+            }
+        }
+
+        override fun changed(call: com.sotto.app.call.group.RunningGroupCall, view: com.sotto.app.call.group.GroupCallView) {
+            val callId = call.session.callId
+            val before = _callState.value?.takeIf { it.callId == callId && !it.status.isOver } ?: return
+            val ending = view.ending
+            if (ending != null) {
+                _callState.value = before.copy(group = before.group?.copy(people = emptyList(), full = ending == com.sotto.app.call.group.GroupCallEnding.FULL))
+                endCall(groupEndStatus(ending, before.direction), callId, record = ending != com.sotto.app.call.group.GroupCallEnding.GAVE_WAY)
+                return
+            }
+            val names = call.names()
+            val now = groupCallState(before, view) { names[it] ?: it.take(8) }
+            _callState.value = now
+            if (view.phase != com.sotto.app.call.group.GroupCallPhase.RINGING) requestAudioFocusIfActive(callId)
+            when {
+                now.status == before.status -> Unit
+                now.status == CallStatus.CONNECTED -> {
+                    callSounds.stopLoop()
+                    callSounds.play(CallTone.CONNECTED)
+                }
+                now.status == CallStatus.RINGING && now.direction == CallDirection.OUTGOING -> loopToneIfActive(callId, CallTone.RINGBACK)
+                else -> callSounds.stopLoop()
+            }
+            if (now.reconnecting && !before.reconnecting) callSounds.prepare()
+            if (before.reconnecting && !now.reconnecting && now.group?.people?.isNotEmpty() == true) callSounds.playReconnected()
+        }
+
+        override suspend fun openAudio(callId: String, groupId: String): CallAudio {
+            val (network, vpn) = networkOnceKnown()
+            val voiceProcessing = startCallAudio(callId, groupId)
+            requestAudioFocusIfActive(callId)
+            check(groupCallLive(callId)) { "Call ended during audio setup" }
+            // As in a call between two: no path beside a VPN on Wi-Fi.
+            return CallAudio(context, voiceProcessing, ignoreMobileData = vpn && network != PushNetwork.MOBILE)
+        }
+
+        override fun wentDirect(address: String?) {
+            if (address != null && isLocalNetworkAddress(address)) keepTdlsOff(address)
+        }
+
+        override fun missed(groupId: String, title: String, callId: String, ringer: String) {
+            val missed = CallState(
+                callId = callId, peerId = groupId, peerDisplayName = title, direction = CallDirection.INCOMING, status = CallStatus.ENDED,
+                group = com.sotto.app.domain.model.GroupCallInfo(ringer, ""),
+            )
+            scope.launch { recordCallEvent(missed, CallStatus.ENDED) }
+        }
+    }
+
+    /** One line in the group's chat per call: coming back into it adds to its time. */
+    private suspend fun recordGroupCall(call: CallState, group: com.sotto.app.domain.model.GroupCallInfo, endStatus: CallStatus) {
+        try {
+            missedCallLock.withLock {
+                val me = keyManager.getUserId() ?: return
+                val now = System.currentTimeMillis()
+                val id = "call-${call.callId}"
+                val wasConnected = call.connectedAt != null
+                val earlier = messageDao.getById(id)
+                if (earlier != null && !wasConnected) return
+                val seconds = (earlier?.plaintext?.toLongOrNull() ?: 0L) + (call.connectedAt?.let { ((now - it) / 1000).coerceAtLeast(0) } ?: 0L)
+                val isOutgoing = earlier?.isOutgoing ?: (call.direction == CallDirection.OUTGOING)
+                val state = callEventState(isOutgoing, wasConnected, endStatus, answered = call.answered)
+                messageDao.insert(
+                    MessageEntity(
+                        id = id,
+                        conversationId = call.peerId,
+                        senderId = if (isOutgoing) me else group.ringerId,
+                        recipientId = "",
+                        encryptedBody = ByteArray(0),
+                        nonce = ByteArray(0),
+                        plaintext = seconds.toString(),
+                        state = state.name,
+                        timestamp = now,
+                        expiresAt = null,
+                        isOutgoing = isOutgoing,
+                        groupId = call.peerId,
+                    ),
+                )
+                groupDao.updatePreview(call.peerId, callEventPreview(state, endStatus, wasConnected).resolve(context), now, unreadDelta = 0)
+                if (notifiesMissedCall(state, endStatus)) {
+                    notificationManager.showMissedCallNotification(callerId = call.peerId, callerName = call.peerDisplayName, isGroup = true)
+                }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            logError("Failed to record the group call", e)
         }
     }
 
@@ -3132,12 +3344,7 @@ class CallManager @Inject constructor(
      * comes from long-term keys, and the relay sees the callId (docs/fresh-call-keys.md).
      */
     private fun deriveCallKey(sessionKey: ByteArray, callId: String): ByteArray {
-        return shake256Kdf(
-            ikm = sessionKey,
-            salt = callId.toByteArray(Charsets.UTF_8),
-            info = "ChatControll-call-signal".toByteArray(Charsets.UTF_8),
-            length = 32,
-        )
+        return callSignalKey(sessionKey, callId, "ChatControll-call-signal")
     }
 
     /**
@@ -3146,19 +3353,7 @@ class CallManager @Inject constructor(
      * receiveKey), so both sides compute the same value.
      */
     private fun deriveMediaKey(sessionKeys: SessionKeys, callId: String): ByteArray {
-        val size = minOf(sessionKeys.sendKey.size, sessionKeys.receiveKey.size)
-        require(size > 0) { "Session keys are empty — cannot derive media key" }
-        val xored = ByteArray(size) { i ->
-            (sessionKeys.sendKey[i].toInt() xor sessionKeys.receiveKey[i].toInt()).toByte()
-        }
-        val key = shake256Kdf(
-            ikm = xored,
-            salt = callId.toByteArray(Charsets.UTF_8),
-            info = "ChatControll-call-media".toByteArray(Charsets.UTF_8),
-            length = 32,
-        )
-        xored.fill(0)
-        return key
+        return callMediaKey(sessionKeys, callId, "ChatControll-call-media")
     }
 
     /**

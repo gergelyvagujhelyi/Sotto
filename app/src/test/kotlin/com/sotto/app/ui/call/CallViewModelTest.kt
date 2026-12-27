@@ -64,6 +64,19 @@ class CallViewModelTest {
     }
 
     @Test
+    fun `also from the end of a call that came in, but never while one still rings`() {
+        callState.value = call(CallStatus.ENDED, CallDirection.INCOMING)
+        screen(dial = true).onMicPermissionGranted()
+        verify(exactly = 1) { callManager.initiateCall("peer", "Astrid") }
+
+        callState.value = call(CallStatus.RINGING, CallDirection.INCOMING)
+        val vm = screen(dial = true)
+        callState.value = null
+        vm.onMicPermissionGranted()
+        verify(exactly = 1) { callManager.initiateCall(any(), any()) }
+    }
+
+    @Test
     fun `the call button tapped during another call never dials once that call ends`() {
         callState.value = call(CallStatus.CONNECTED)
         val vm = screen(dial = true)

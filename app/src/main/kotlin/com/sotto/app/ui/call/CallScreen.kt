@@ -212,7 +212,7 @@ fun CallScreen(
     // The Accept button handles permission when they choose to answer.
     LaunchedEffect(Unit) {
         val state = viewModel.callState.value
-        if (state?.direction == CallDirection.INCOMING) return@LaunchedEffect
+        if (state?.direction == CallDirection.INCOMING && !state.status.isOver) return@LaunchedEffect
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED
@@ -249,6 +249,7 @@ fun CallScreen(
 
     CallContent(
         callState = callState ?: lastCall,
+        speaking = if (callState?.group != null) viewModel.speaking.collectAsState(emptySet()).value else emptySet(),
         snackbarHostState = snackbarHostState,
         onAccept = {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
@@ -301,6 +302,8 @@ fun CallContent(
     /** Its front reads covered: say so. */
     covered: Boolean = false,
     onUnblock: () -> Unit = {},
+    /** Who is speaking in a group call. */
+    speaking: Set<String> = emptySet(),
 ) = ForcedDarkTheme {
     val name = callState?.peerDisplayName ?: stringResource(R.string.call_unknown_caller)
     val colors = MaterialTheme.colorScheme
@@ -369,12 +372,12 @@ fun CallContent(
                                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            CallInfo(callState, name, onVerify, Modifier.weight(1f).fillMaxHeight())
+                            CallInfo(callState, name, onVerify, Modifier.weight(1f).fillMaxHeight(), speaking)
                             Spacer(Modifier.width(24.dp))
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { controls() }
                         }
                     } else {
-                        CallInfo(callState, name, onVerify, Modifier.weight(1f).fillMaxWidth())
+                        CallInfo(callState, name, onVerify, Modifier.weight(1f).fillMaxWidth(), speaking)
                         controls()
                         Spacer(Modifier.height(16.dp))
                     }
@@ -390,8 +393,14 @@ private val SIDE_BY_SIDE_MIN_WIDTH = 540.dp
 
 /** The avatar with the caller's details under it; the avatar shrinks to fit, and the rest scrolls. */
 @Composable
-private fun CallInfo(callState: CallState?, name: String, onVerify: () -> Unit, modifier: Modifier) {
+private fun CallInfo(callState: CallState?, name: String, onVerify: () -> Unit, modifier: Modifier, speaking: Set<String> = emptySet()) {
     val status = callState?.status
+    val group = callState?.group
+    // Once the user is in it, or calling: the people. While it only rings: the group, as for one caller.
+    if (group != null && !status!!.isOver && !(status == CallStatus.RINGING && callState.direction == CallDirection.INCOMING)) {
+        GroupCallPeople(callState, group, speaking, status = { GroupCallStatus(callState) }, modifier)
+        return
+    }
     // Stacked, the controls below are measured before this weighted area, so they always get
     // their full height; side by side, each has half the width. The caller's details shrink
     // into what is left and scroll when even that is too little (split screen, large fonts).
@@ -440,6 +449,23 @@ private fun CallInfo(callState: CallState?, name: String, onVerify: () -> Unit, 
     }
 }
 
+/** The group call's time, or how far it is; and that everyone's connection is lost. */
+@Composable
+private fun GroupCallStatus(call: CallState) {
+    val connectedAt = call.connectedAt
+    if (connectedAt != null) CallDurationTimer(connectedAt) else {
+        Text(
+            stringResource(if (call.status == CallStatus.RINGING) R.string.call_ringing else R.string.call_connecting),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (call.reconnecting) {
+        Spacer(Modifier.height(14.dp))
+        ReconnectingIndicator()
+    }
+}
+
 /** The caller's name, the call's time or status, and its path or trouble, under the avatar. */
 @Composable
 private fun CallDetails(callState: CallState?, name: String, compact: Boolean, onVerify: () -> Unit = {}) {
@@ -463,7 +489,7 @@ private fun CallDetails(callState: CallState?, name: String, compact: Boolean, o
             CallDurationTimer(connectedAt = callState?.connectedAt ?: fallback)
         } else {
             Text(
-                text = statusText(
+                text = callState?.group?.let { groupStatusText(callState, it) } ?: statusText(
                     status, callState?.direction, callState?.peerDisplayName,
                     wasConnected = callState?.connectedAt != null,
                 ),
@@ -502,7 +528,7 @@ private fun CallDetails(callState: CallState?, name: String, compact: Boolean, o
         }
 
         // Verify by phone (ADR-31): a labelled pill, so it says what it's for.
-        if (status == CallStatus.CONNECTED && callState?.isNewContact == false) {
+        if (status == CallStatus.CONNECTED && callState?.isNewContact == false && callState.group == null) {
             Spacer(Modifier.height(14.dp))
             Row(
                 modifier = Modifier
@@ -623,10 +649,10 @@ private fun CallControls(
                 Spacer(Modifier.height(20.dp))
                 RoundCallButton(
                     Icons.Rounded.CallEnd,
-                    stringResource(R.string.call_end_call),
+                    stringResource(if (state.group != null) R.string.call_group_leave else R.string.call_end_call),
                     CallRed,
                     onHangup,
-                    label = stringResource(R.string.call_end),
+                    label = stringResource(if (state.group != null) R.string.call_group_leave else R.string.call_end),
                     size = 64.dp,
                 )
             }
@@ -967,6 +993,15 @@ private fun ReconnectingIndicator(
             )
         }
     }
+}
+
+/** What a group call says in other words than a call between two; null: the same. */
+@Composable
+private fun groupStatusText(call: CallState, group: com.sotto.app.domain.model.GroupCallInfo): String? = when {
+    group.full -> stringResource(R.string.call_group_full)
+    call.status == CallStatus.RINGING && call.direction == CallDirection.INCOMING -> stringResource(R.string.call_group_ringing, group.ringerName)
+    call.status == CallStatus.UNAVAILABLE -> stringResource(R.string.call_history_no_answer)
+    else -> null
 }
 
 @Composable

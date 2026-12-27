@@ -609,6 +609,8 @@ class ChatNotificationManager @Inject constructor(
         callerId: String,
         callerName: String,
         conversationId: String? = null,
+        /** A group's call: [callerId] is the group's id and [callerName] its title. */
+        isGroup: Boolean = false,
     ) {
         if (!hasNotificationPermission()) return
 
@@ -635,7 +637,9 @@ class ChatNotificationManager @Inject constructor(
 
         val deepLinkIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (conversationId != null) {
+            if (isGroup) {
+                putExtra(EXTRA_GROUP_ID, callerId)
+            } else if (conversationId != null) {
                 putExtra(EXTRA_CONVERSATION_ID, conversationId)
                 putExtra(EXTRA_CONTACT_ID, callerId)
             }

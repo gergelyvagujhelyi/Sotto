@@ -105,7 +105,7 @@ class AndroidGroupEnvironment @Inject constructor(
         )
     }
 
-    override fun cancelNotification(groupId: String) = notificationManager.get().cancelNotification(groupId)
+    override fun cancelNotification(groupId: String) = notificationManager.get().cancelNotification(groupId, contactId = groupId)
 
     override suspend fun refreshAfterUnsend(group: GroupEntity, names: Map<String, String>) =
         notificationManager.get().refreshGroupAfterUnsend(group.id, group.title, names)

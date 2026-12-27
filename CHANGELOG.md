@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Calls in groups** — Tap the phone in a group chat to call everyone in it. Up to four people can talk at once, and the first three to answer get in. You see who is speaking, still ringing, reconnecting or muted. You can leave without ending the call for the others. While a call goes on, the group chat shows who is in it, with Join, so you can come in late or come back. Every voice is end-to-end encrypted between each two phones, as in other calls. Everyone needs this version: older ones don't ring.
+
 ## 0.9.6 — 2026-12-27
 
 - **Calls can fill the screen of a locked phone** — Turn on Settings > Calls > Full-screen incoming calls, and a contact's call turns the screen on, shows who's calling and can be answered without unlocking. It's off unless you turn it on. Android 14 and later may ask you to allow it first. While you use the phone, a call stays a notification, and so does one from someone you haven't added or accepted. Do Not Disturb can hold it back. In a pocket, with the top of the phone covered, the buttons do nothing until you take it out.

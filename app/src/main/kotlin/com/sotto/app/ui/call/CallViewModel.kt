@@ -17,6 +17,8 @@ class CallViewModel @Inject constructor(
 ) : ViewModel() {
 
     val callState: StateFlow<CallState?> = callManager.callState
+    /** Who is speaking in a group call. */
+    val speaking: kotlinx.coroutines.flow.Flow<Set<String>> = callManager.speaking
     val callError: StateFlow<UiText?> = callManager.callError
 
     private val pendingContactId: String = savedStateHandle["contactId"] ?: ""
@@ -32,6 +34,9 @@ class CallViewModel @Inject constructor(
      */
     private val dial: Boolean = savedStateHandle.get<Boolean>("dial") == true
 
+    /** [pendingContactId] is a group: everyone in it is called. */
+    private val group: Boolean = savedStateHandle.get<Boolean>("group") == true
+
     /**
      * Whether this screen already did its start-up (dialing, or showing an incoming
      * call). Kept in SavedStateHandle: after process death Navigation restores the
@@ -43,8 +48,9 @@ class CallViewModel @Inject constructor(
         set(value) { savedStateHandle[KEY_STARTED] = value }
 
     init {
-        // Opened for an incoming call: this screen must never dial.
-        if (callManager.callState.value?.direction == com.sotto.app.domain.model.CallDirection.INCOMING) {
+        // Opened for an incoming call: this screen must never dial. (One that is over may still show
+        // for a moment: the user calls, or comes back into a group's call they just left.)
+        if (callManager.callState.value?.let { it.direction == com.sotto.app.domain.model.CallDirection.INCOMING && !it.status.isOver } == true) {
             outgoingStarted = true
         }
     }
@@ -60,7 +66,9 @@ class CallViewModel @Inject constructor(
         outgoingStarted = true
         val current = callManager.callState.value
         // A finished call may still show its end screen: the call button calls again anyway.
-        if (current == null || current.status.isOver) callManager.initiateCall(pendingContactId, pendingDisplayName)
+        if (current != null && !current.status.isOver) return
+        if (group) callManager.startGroupCall(pendingContactId, pendingDisplayName)
+        else callManager.initiateCall(pendingContactId, pendingDisplayName)
     }
 
     private companion object {
