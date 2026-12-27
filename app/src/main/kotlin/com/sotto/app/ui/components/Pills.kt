@@ -101,13 +101,13 @@ fun SystemEventPill(
 
 /** "Today", "Yesterday", "Mon, 3 Nov" between days of a conversation. */
 @Composable
-fun DaySeparator(label: String, modifier: Modifier = Modifier) {
+fun DaySeparator(label: String, modifier: Modifier = Modifier, labelModifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
+            modifier = labelModifier
                 .cardSurface(SottoTheme.colors, CircleShape)
                 .padding(horizontal = 12.dp, vertical = 5.dp),
         )

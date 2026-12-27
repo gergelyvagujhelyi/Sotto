@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **The date stays in view while you scroll** — Scrolling back through a chat, you saw a date only where a new day began. Now the day of the messages at the top of the screen shows there while you scroll, and goes away shortly after you stop.
+
 ## 0.9.4 — 2026-12-26
 
 - **Full sound on the loudspeaker again** — Since 0.7.59, a phone on the loudspeaker played the other person's voice only up to 7 kHz, against a high-pitched echo. That echo turned out to be a hardware fault in one phone, so the voice plays in full again, as it does to the ear. If the other person hears a high, hissing echo of themselves while you're on speaker, turn on Settings > Calls > Narrower sound on speaker on your phone; it applies from the next call.
