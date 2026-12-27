@@ -84,6 +84,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -100,6 +101,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -886,9 +888,20 @@ fun ChatContent(
 
     // Scroll to the newest message whenever a new one arrives.
     val newestKey = rows?.lastOrNull { it is ChatRow.Entry }?.key
+    // How many of these scrolls run: when messages come close together, the one cut short may end
+    // only after the next has begun.
+    var followingNewest by remember { mutableIntStateOf(0) }
     LaunchedEffect(newestKey) {
-        if (newestKey != null) listState.animateScrollToItem(0)
+        if (newestKey == null) return@LaunchedEffect
+        followingNewest++
+        try {
+            listState.animateScrollToItem(0)
+        } finally {
+            followingNewest--
+        }
     }
+    // The date of what is on screen, while scrolling.
+    val floatingDay = rememberFloatingDay(listState, newestFirst, followingNewest = { followingNewest > 0 })
 
     ProvideChatMedia(chatMedia) {
     ScreenBackground(Modifier.fillMaxSize()) {
@@ -963,10 +976,17 @@ fun ChatContent(
                                         }
                                     },
                                     highlighted = (row as? ChatRow.Entry)?.holds(highlighted) == true,
-                                    modifier = Modifier.animateItem(),
+                                    modifier = Modifier.animateItem().then(
+                                        if (row is ChatRow.DayHeader) {
+                                            Modifier.graphicsLayer { alpha = floatingDay.labelAlpha(row.key) }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
                                 )
                             }
                         }
+                        FloatingDay(floatingDay)
                         AppSnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter))
                     }
 
@@ -1583,7 +1603,7 @@ private fun ChatRowItem(
 ) {
     when (row) {
         ChatRow.EncryptionNotice -> EncryptionNotice(modifier.padding(top = 4.dp, bottom = 6.dp))
-        is ChatRow.DayHeader -> DaySeparator(row.label, modifier.padding(top = 14.dp, bottom = 6.dp))
+        is ChatRow.DayHeader -> DaySeparator(row.label, modifier.padding(top = DAY_HEADER_TOP, bottom = 6.dp))
         is ChatRow.Entry -> {
             val message = row.message
             val time = remember(row.time) { row.time.clockTime() }
