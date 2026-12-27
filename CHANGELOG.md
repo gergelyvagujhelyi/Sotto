@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.9.6 — 2026-12-27
+
 - **Calls can fill the screen of a locked phone** — Turn on Settings > Calls > Full-screen incoming calls, and a contact's call turns the screen on, shows who's calling and can be answered without unlocking. It's off unless you turn it on. Android 14 and later may ask you to allow it first. While you use the phone, a call stays a notification, and so does one from someone you haven't added or accepted. Do Not Disturb can hold it back. In a pocket, with the top of the phone covered, the buttons do nothing until you take it out.
 - **Accept also takes a press that moves** — Answering needed a clean press: if the finger moved off the button, nothing happened. Now you can press Accept and slide in any direction; letting go answers. To change your mind after a longer slide, bring the finger back to where it started, or let go on Decline.
 
