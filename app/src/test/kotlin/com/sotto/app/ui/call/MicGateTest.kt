@@ -1,5 +1,6 @@
 package com.sotto.app.ui.call
 
+import androidx.compose.runtime.saveable.SaverScope
 import com.sotto.app.ui.call.MicGate.Next
 import com.sotto.app.ui.call.MicGate.Step
 import org.junit.Assert.assertEquals
@@ -75,7 +76,19 @@ class MicGateTest {
     @Test
     fun `brought back only for the same call`() {
         val saved = listOf("call-1", Step.REFUSED.name)
-        assertEquals(Step.REFUSED, MicGate.saver("call-1").restore(saved)!!.step)
-        assertEquals(Step.IDLE, MicGate.saver("call-2").restore(saved)!!.step)
+        assertEquals(Step.REFUSED, MicGate.saver("call-1") { false }.restore(saved)!!.step)
+        assertEquals(Step.IDLE, MicGate.saver("call-2") { false }.restore(saved)!!.step)
+    }
+
+    @Test
+    fun `to place a call, it's kept while the phone is turned, not when the user leaves the screen`() {
+        fun broughtBack(turning: Boolean): Step {
+            val saver = MicGate.saver(null) { turning }
+            val saved = with(saver) { SaverScope { true }.save(gate) }
+            return saver.restore(saved!!)!!.step
+        }
+        ask()
+        assertEquals(Step.ASKING, broughtBack(turning = true))
+        assertEquals(Step.IDLE, broughtBack(turning = false))
     }
 }

@@ -119,7 +119,7 @@ fun GroupChatScreen(
     }
     val ongoingCall by viewModel.ongoingCall.collectAsState()
 
-    // Kept from the tap: Android may end the app while it asks, and the group is loaded anew then.
+    // Kept from the tap: the phone may be turned while Android asks, and the group is loaded anew then.
     var callTitle by rememberSaveable { mutableStateOf("") }
     // Asked for here, as in a chat between two, not on the call screen.
     val mic = com.sotto.app.ui.call.rememberMicAsk { onCall(viewModel.groupId, callTitle) }

@@ -19,7 +19,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -82,10 +81,14 @@ internal class MicGate(step: Step = Step.IDLE) {
     enum class Next { GO, UNLOCK, WAIT }
 
     companion object {
-        /** For [callId] only: brought back when that call is gone, there is nothing to ask for. */
-        fun saver(callId: String) = listSaver<MicGate, String>(
-            save = { listOf(callId, it.step.name) },
-            restore = { (id, step) -> if (id == callId) MicGate(Step.valueOf(step)) else MicGate() },
+        /**
+         * For [callId] only: brought back when that call is gone, there is nothing to ask for. Null, to
+         * place a call: kept only while the phone is [turning]. An answer that comes once the user is
+         * back on a screen they had left, after another call say, must not call anyone.
+         */
+        fun saver(callId: String?, turning: () -> Boolean) = listSaver<MicGate, String>(
+            save = { listOf(callId.orEmpty(), (if (callId != null || turning()) it.step else Step.IDLE).name) },
+            restore = { (id, step) -> if (id == callId.orEmpty()) MicGate(Step.valueOf(step)) else MicGate() },
         )
     }
 }
@@ -98,15 +101,14 @@ internal class MicAsk(private val gate: MicGate, val ask: () -> Unit) {
 /**
  * Asks for the microphone before a call is placed or answered, and shows its own dialog when Android
  * refuses. [onAllowed] runs once it's allowed. [callId]: the call it is asked for; with another call it's given up.
- * Null: to place a call. That is forgotten when the screen goes: an answer that comes once the user is back
- * on it, after another call say, must not call anyone.
+ * Null: to place a call.
  */
 @Composable
 internal fun rememberMicAsk(callId: String? = null, onAllowed: () -> Unit): MicAsk {
     val context = LocalContext.current
     val activity = LocalActivity.current
     val go by rememberUpdatedState(onAllowed)
-    val gate = if (callId == null) remember { MicGate() } else rememberSaveable(callId, saver = MicGate.saver(callId)) { MicGate() }
+    val gate = rememberSaveable(callId, saver = MicGate.saver(callId) { activity?.isChangingConfigurations == true }) { MicGate() }
     fun allowed() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
