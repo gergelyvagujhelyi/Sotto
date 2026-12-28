@@ -78,6 +78,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -176,17 +177,24 @@ fun CallScreen(
 
     // The microphone, for outgoing auto-start and incoming Accept: what to do once it's
     // allowed is decided then, by the call as it is.
+    var acceptedId by rememberSaveable { mutableStateOf<String?>(null) }
     val mic = rememberMicAsk(callState?.takeIf { it.direction == CallDirection.INCOMING && !it.status.isOver }?.callId) {
         val state = viewModel.callState.value
-        if (state?.direction == CallDirection.INCOMING && state.status == CallStatus.RINGING) viewModel.acceptCall()
-        else viewModel.onMicPermissionGranted()
+        if (state?.direction == CallDirection.INCOMING && state.status == CallStatus.RINGING) {
+            // Another call may ring by the time Android has its answer: that one wasn't accepted.
+            if (state.callId == acceptedId) viewModel.acceptCall()
+        } else viewModel.onMicPermissionGranted()
+    }
+    val accept = {
+        acceptedId = viewModel.callState.value?.callId
+        mic.ask()
     }
 
     // Accepted from the incoming-call notification: answer like the Accept button.
     val autoAcceptRequest by viewModel.autoAcceptRequest.collectAsState()
     LaunchedEffect(autoAcceptRequest, callState?.callId) {
         if (autoAcceptRequest == null || !viewModel.consumeAutoAccept()) return@LaunchedEffect
-        mic.ask()
+        accept()
     }
 
     // For outgoing calls: request permission immediately so the call can start.
@@ -229,7 +237,7 @@ fun CallScreen(
         callState = callState ?: lastCall,
         speaking = if (callState?.group != null) viewModel.speaking.collectAsStateWithLifecycle(emptySet()).value else emptySet(),
         snackbarHostState = snackbarHostState,
-        onAccept = mic.ask,
+        onAccept = accept,
         onDecline = viewModel::rejectCall,
         blocked = pocket.blocks,
         covered = pocket.covered,
