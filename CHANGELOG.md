@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **A call says when it can't have the microphone** — With the microphone not allowed for Sotto, Accept did nothing, and calling a group showed "Unknown" and went straight back to the chat. Android asks only so many times, and after that it refuses by itself, so nothing on the screen said why. Now a dialog says that Sotto needs the microphone, with a button that asks again or opens Sotto's page in Android's settings. Once it's allowed there, tap the call button or Accept again: the call never goes on by itself. A group call asks before its screen opens, as a call between two already did. On a locked phone, Accept has the phone unlocked first when it needs to ask.
+
 ## 0.10.0 — 2026-12-28
 
 - **Calls in groups** — Tap the phone in a group chat to call everyone in it. Up to four people can talk at once, and the first three to answer get in. You see who is speaking, still ringing, reconnecting or muted. You can leave without ending the call for the others. While a call goes on, the group chat shows who is in it, with Join, so you can come in late or come back. Every voice is end-to-end encrypted between each two phones, as in other calls. Everyone needs this version: older ones don't ring.

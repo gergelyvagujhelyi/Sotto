@@ -35,6 +35,9 @@ class CallViewModel @Inject constructor(
     private val dial: Boolean = savedStateHandle.get<Boolean>("dial") == true
     val dials: Boolean get() = dial
 
+    /** This screen still has its call to place. */
+    val toPlace: Boolean get() = dial && !outgoingStarted
+
     /** [pendingContactId] is a group: everyone in it is called. */
     private val group: Boolean = savedStateHandle.get<Boolean>("group") == true
 

@@ -180,4 +180,9 @@
         <item quantity="one">Ringing %1$d more…</item>
         <item quantity="other">Ringing %1$d more…</item>
     </plurals>
+    <!-- The microphone isn't allowed -->
+    <string name="call_mic_title">Allow the microphone</string>
+    <string name="call_mic_body">Sotto needs the microphone for calls: without it the others can\'t hear you.</string>
+    <string name="call_mic_body_settings">Sotto needs the microphone for calls, and Android doesn\'t allow it now. Open settings, then allow it under Permissions > Microphone.</string>
+    <string name="call_mic_allow">Allow microphone</string>
 </resources>

@@ -69,7 +69,8 @@ class CallActivity : ComponentActivity() {
                 }
             }
         }
-        if (!handle(intent)) return
+        // Rebuilt (turned, say), it has the same intent: Answer was tapped once, and counts once.
+        if (!handle(intent, tapped = savedInstanceState == null)) return
         // A locked phone's screen goes off within seconds: not while the call still rings.
         lifecycleScope.launch {
             callManager.callState
@@ -100,7 +101,7 @@ class CallActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handle(intent)
+        handle(intent, tapped = true)
     }
 
     override fun onResume() {
@@ -111,7 +112,7 @@ class CallActivity : ComponentActivity() {
     }
 
     /** False (and finishing) when the notification belonged to a call that's already over. */
-    private fun handle(intent: Intent?): Boolean {
+    private fun handle(intent: Intent?, tapped: Boolean): Boolean {
         val callId = intent?.getStringExtra(CallNotifier.EXTRA_CALL_ID)
         val call = callManager.callState.value
         if (call == null || (callId != null && call.callId != callId)) {
@@ -119,7 +120,7 @@ class CallActivity : ComponentActivity() {
             return false
         }
         openedByCall = intent?.action == CallNotifier.ACTION_FILL_SCREEN
-        if (intent?.action == CallNotifier.ACTION_ACCEPT_CALL) callManager.requestAutoAccept(call.callId)
+        if (tapped && intent?.action == CallNotifier.ACTION_ACCEPT_CALL) callManager.requestAutoAccept(call.callId)
         return true
     }
 }

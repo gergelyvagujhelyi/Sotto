@@ -17,6 +17,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -118,6 +119,11 @@ fun GroupChatScreen(
     }
     val ongoingCall by viewModel.ongoingCall.collectAsState()
 
+    // Kept from the tap: the phone may be turned while Android asks, and the group is loaded anew then.
+    var callTitle by rememberSaveable { mutableStateOf("") }
+    // Asked for here, as in a chat between two, not on the call screen.
+    val mic = com.sotto.app.ui.call.rememberMicAsk { onCall(viewModel.groupId, callTitle) }
+
     val status = group?.status
     val ui = GroupChatUi(
         groupId = viewModel.groupId,
@@ -140,7 +146,12 @@ fun GroupChatScreen(
         onMessageInfo = viewModel::showInfo,
         ongoingCall = ongoingCall,
         onCall = if (status == GroupStatus.ACTIVE && (group?.memberCount ?: 0) > 1) {
-            { onCall(viewModel.groupId, group?.title.orEmpty()) }
+            {
+                if (lifecycleOwner.lifecycle.currentState == Lifecycle.State.RESUMED) {
+                    callTitle = group?.title.orEmpty()
+                    mic.ask()
+                }
+            }
         } else null,
     )
 
