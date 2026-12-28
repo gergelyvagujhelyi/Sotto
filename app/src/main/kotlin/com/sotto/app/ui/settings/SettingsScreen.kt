@@ -327,19 +327,12 @@ fun SettingsScreen(
     fun isBatteryOptimised() = com.sotto.app.ui.components.BackgroundActivity.isRestricted(context)
     var batteryOptimised by remember { mutableStateOf(isBatteryOptimised()) }
     var fullScreenCallsAllowed by remember { mutableStateOf(FullScreenCalls.allowed(context)) }
-    // Turned on, but Android has to allow it first; saved, as the app may be recreated meanwhile.
-    var fullScreenCallsWanted by rememberSaveable { mutableStateOf(false) }
     // Re-checked when coming back from Android's dialog or its settings.
     LifecycleResumeEffect(Unit) {
         batteryOptimised = isBatteryOptimised()
         fullScreenCallsAllowed = FullScreenCalls.allowed(context)
-        if (!fullScreenCallsAllowed) {
-            // Not only shown as off: allowed again later, it mustn't come back on by itself.
-            viewModel.updateFullScreenCalls(false)
-        } else if (fullScreenCallsWanted) {
-            viewModel.updateFullScreenCalls(true)
-        }
-        fullScreenCallsWanted = false
+        // Not only shown as off: allowed again later, it mustn't come back on by itself.
+        if (!fullScreenCallsAllowed) viewModel.updateFullScreenCalls(false)
         // A sound may have been changed in Android's settings meanwhile.
         viewModel.refreshSounds()
         onPauseOrDispose { }
@@ -462,12 +455,11 @@ fun SettingsScreen(
         onWebRtcVoiceProcessingChange = viewModel::updateWebRtcVoiceProcessing,
         onNarrowLoudspeakerChange = viewModel::updateNarrowLoudspeaker,
         onFullScreenCallsChange = { on ->
-            if (on && !fullScreenCallsAllowed) {
-                fullScreenCallsWanted = true
-                FullScreenCalls.openSettings(context)
-            } else {
-                viewModel.updateFullScreenCalls(on)
-            }
+            // Kept also if the user allows it on Android's page and doesn't come back here; undone if
+            // they come back without (see above). Until it's allowed the switch shows off.
+            viewModel.updateFullScreenCalls(on)
+            fullScreenCallsAllowed = FullScreenCalls.allowed(context)
+            if (on && !fullScreenCallsAllowed) FullScreenCalls.openSettings(context)
         },
         fullScreenCallsAllowed = fullScreenCallsAllowed,
         onBackgroundConnectionChange = { on ->
