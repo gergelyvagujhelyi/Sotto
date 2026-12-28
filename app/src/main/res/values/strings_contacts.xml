@@ -57,7 +57,7 @@
     <string name="contacts_name_verified">%1$s is verified</string>
     <string name="contacts_your_turn">Your turn: let %1$s scan your code, so their phone verifies you too.</string>
     <string name="contacts_let_them_scan">Let them scan your code</string>
-    <string name="contacts_live_code_hint">It changes every second: scanned here, in person, it adds and verifies you. A picture of it only adds you.</string>
+    <string name="contacts_live_code_hint">It changes every second: scanned here, in person, it adds and verifies you. A picture of it only adds you. Someone setting up Sotto can also join your relay with it.</string>
     <string name="contacts_done_open_chat">Done, open the chat</string>
 
     <!-- QR scanner -->
@@ -81,7 +81,7 @@
     <string name="contacts_verify_nfc_hint">On %1$s\'s phone, open your chat and Verify in person too. Then hold the backs of the phones together: one tap checks both phones.</string>
     <string name="contacts_turn_on_nfc">Turn on NFC</string>
     <string name="contacts_or_scan_codes">Or scan each other\'s codes</string>
-    <string name="contacts_verify_qr_hint">%1$s scans this code with Verify in person on their phone. Then you scan theirs. It changes every second, so a picture of it won\'t do.</string>
+    <string name="contacts_verify_qr_hint">%1$s scans this code with Verify in person on their phone. Then you scan theirs. It changes every second, so a picture of it won\'t do. Someone setting up Sotto can also join your relay with it.</string>
     <string name="contacts_scan_name_code">Scan %1$s\'s code</string>
     <string name="contacts_cant_meet">Can\'t meet?</string>
     <string name="contacts_call_hint">Call %1$s and read seven emoji to each other. It\'s weaker than meeting: the chat will say \"Verified by phone only\".</string>

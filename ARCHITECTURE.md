@@ -235,6 +235,8 @@ Three rules keep that safe. The remembered key is used only after the file's fir
 
 **Why**: The code and the APKs are public, so anyone could install the app and use the author's relay: its message queue, its TURN server and its free gigabyte of egress (ADR-19). Invites keep a relay to the people its members bring in, without asking anyone for personal details (ADR-5). Shipping no relay address keeps the public app from pointing anyone at the author's server, and lets anyone use it with a relay of their own. Retrying a sign-up with the same keys returns the same account, so a lost reply can't use up an invite.
 
+**A member's own QR code** works at setup too: to both people it looks like the right one to scan. It holds no relay address and no invite, so the relay the app is built for trades it for one. The member's phone signs the code anew every second, which shows that they are there and showing it. Phones that show the code need nothing new. A code that carried an invite would have needed a new invite each time the screen opens, and an update on every phone. The invite counts like any other of the member's but lasts an hour, so one left behind by a setup that was given up doesn't block them for a week. The relay keeps it for its first day even so, for the daily count.
+
 **Tradeoff**: Joining takes an invite from a member. A new relay's first account goes to whoever reaches it first, so its operator should join right after starting it. The relay learns who invited whom (kept until 30 days after use). Push works only through the author's relay, which holds the app's Firebase key, so on any other relay the app keeps a background connection open, at some cost in battery.
 
 ---

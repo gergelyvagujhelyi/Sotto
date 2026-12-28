@@ -7,14 +7,20 @@ import com.sotto.app.R
 import com.sotto.app.connection.PendingInvite
 import com.sotto.app.connection.RelayConfig
 import com.sotto.app.connection.normalizeRelayUrl
+import com.sotto.app.crypto.InPersonCode
+import com.sotto.app.crypto.InPersonResult
+import com.sotto.app.crypto.InPersonVerifier
+import com.sotto.app.crypto.KeyFingerprint
 import com.sotto.app.data.remote.ApiHttpException
 import com.sotto.app.data.remote.ApiService
 import com.sotto.app.data.remote.WebSocketClient
+import com.sotto.app.data.remote.dto.MemberCodeRequest
 import com.sotto.app.domain.model.DisplayNames
 import com.sotto.app.domain.model.Identity
 import com.sotto.app.domain.model.InviteLink
 import com.sotto.app.domain.model.displayInviteCode
 import com.sotto.app.domain.model.inviteErrorMessage
+import com.sotto.app.domain.model.memberCodeErrorMessage
 import com.sotto.app.domain.model.normalizeInviteCode
 import com.sotto.app.domain.repository.ConversationRepository
 import com.sotto.app.domain.repository.IdentityRepository
@@ -23,6 +29,7 @@ import com.sotto.app.domain.repository.SettingsRepository
 import com.sotto.app.domain.usecase.AddContactUseCase
 import com.sotto.app.domain.usecase.CreateIdentityUseCase
 import com.sotto.app.domain.usecase.SendMyNameUseCase
+import com.sotto.app.ui.contacts.YourTurn
 import com.sotto.app.ui.text.UiText
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -49,6 +56,7 @@ class OnboardingViewModel @Inject constructor(
     private val sendMyName: SendMyNameUseCase,
     private val settingsRepository: SettingsRepository,
     private val prekeyManager: com.sotto.app.crypto.PrekeyManager,
+    private val inPersonVerifier: InPersonVerifier,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow<OnboardingState>(OnboardingState.Welcome)
@@ -62,6 +70,9 @@ class OnboardingViewModel @Inject constructor(
 
     /** Whose invite it was: added as a contact once the account exists. */
     private var inviterShareCode: String? = null
+
+    /** Their live code, when that is what was scanned: checked against the contact, which it verifies. */
+    private var inviterCode: ScannedMemberCode? = null
 
     /** The steps after the relay are done: fixing the relay or invite goes straight to sign-up. */
     private var detailsChosen = false
@@ -109,11 +120,62 @@ class OnboardingViewModel @Inject constructor(
         checkRelay(relay, code = "", inviter = null, input = text)
     }
 
+    /**
+     * What the QR scanner read: an invite, or a member's own live code, the one they show to be
+     * added. Only the camera's word counts for that one, as it verifies them in person: the same
+     * code as text could have come from anywhere.
+     */
+    fun submitScanned(text: String) {
+        val code = InPersonCode.parse(text)
+        if (code != null) useMemberCode(code) else submitRelayInput(text)
+    }
+
     private fun useInvite(invite: InviteLink) {
         checkRelay(invite.relay, displayInviteCode(invite.code), invite.inviterShareCode, input = "")
     }
 
-    private fun checkRelay(relay: String, code: String, inviter: String?, input: String) {
+    /**
+     * The code a member shows under New chat or in Settings: it says who they are, and that their
+     * phone showed it just now, so the relay makes an invite of theirs from it. The code doesn't
+     * name a relay, so this is for the relay the app is built for.
+     */
+    private fun useMemberCode(code: InPersonCode) {
+        val relay = relayConfig.ownerRelay
+        if (relay == null || !code.isLive) {
+            relayCheck?.cancel()
+            _state.value = OnboardingState.RelayChoice(error = memberCodeErrorMessage(null))
+            return
+        }
+        checkRelay(
+            relay,
+            code = "",
+            inviter = KeyFingerprint.shareCode(code.fingerprint),
+            input = "",
+            memberCode = ScannedMemberCode(code, System.currentTimeMillis()),
+        )
+    }
+
+    /** An invite from the member whose code was scanned. Throws [ApiHttpException] with the relay's reason. */
+    private suspend fun inviteFrom(relay: String, code: InPersonCode): String {
+        val base64 = java.util.Base64.getEncoder()
+        return apiService.inviteFromMemberCode(
+            relay,
+            MemberCodeRequest(
+                userId = code.userId,
+                fingerprint = base64.encodeToString(code.fingerprint),
+                issuedAt = code.issuedAt ?: 0L,
+                signature = base64.encodeToString(code.signature ?: ByteArray(0)),
+            ),
+        ).code
+    }
+
+    private fun checkRelay(
+        relay: String,
+        code: String,
+        inviter: String?,
+        input: String,
+        memberCode: ScannedMemberCode? = null,
+    ) {
         relayCheck?.cancel()
         _state.value = OnboardingState.RelayChoice(input = input, checking = true)
         relayCheck = viewModelScope.launch {
@@ -130,7 +192,27 @@ class OnboardingViewModel @Inject constructor(
                 null
             }
             val host = relay.substringAfter("://")
+            var invite = code
+            if (memberCode != null && health != null && health.isSottoRelay && health.inviteRequired) {
+                try {
+                    invite = inviteFrom(relay, memberCode.code)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ApiHttpException) {
+                    if (e.status >= 500) {
+                        unreachable = true // restarting, say: nothing wrong with the code
+                    } else {
+                        _state.value = OnboardingState.RelayChoice(error = memberCodeErrorMessage(e.message))
+                        return@launch
+                    }
+                } catch (e: Exception) {
+                    unreachable = true
+                }
+            }
             _state.value = when {
+                // The code is spent or too old by the next try, and the address alone gets nobody in.
+                memberCode != null && (unreachable || health == null || !health.isSottoRelay) ->
+                    OnboardingState.RelayChoice(error = UiText.res(R.string.onboarding_member_code_unreachable, host))
                 unreachable -> OnboardingState.RelayChoice(
                     input = input.ifEmpty { relay },
                     error = UiText.res(R.string.onboarding_relay_unreachable, host),
@@ -140,15 +222,16 @@ class OnboardingViewModel @Inject constructor(
                     error = UiText.res(R.string.onboarding_not_a_relay, host),
                 )
                 // Only an invite link gets someone in here: it carries the code with the relay.
-                health.inviteRequired && normalizeInviteCode(code) == null -> OnboardingState.RelayChoice(
+                health.inviteRequired && normalizeInviteCode(invite) == null -> OnboardingState.RelayChoice(
                     input = input.ifEmpty { relay },
                     error = UiText.res(R.string.onboarding_host_invite_only, host),
                 )
                 else -> OnboardingState.RelayChoice(
                     relay = relay,
                     inviteRequired = health.inviteRequired,
-                    code = code,
+                    code = invite,
                     inviterShareCode = inviter,
+                    inviterCode = memberCode,
                 )
             }
         }
@@ -168,6 +251,7 @@ class OnboardingViewModel @Inject constructor(
         relayConfig.set(relay)
         inviteCode = code.orEmpty()
         inviterShareCode = current.inviterShareCode
+        inviterCode = current.inviterCode
         if (detailsChosen) signUp() else _state.value = OnboardingState.NameEntry
     }
 
@@ -176,6 +260,7 @@ class OnboardingViewModel @Inject constructor(
         relayConfig.clear()
         inviteCode = ""
         inviterShareCode = null
+        inviterCode = null
         _state.value = freshRelayChoice()
     }
 
@@ -233,15 +318,24 @@ class OnboardingViewModel @Inject constructor(
                 }
                 // Joined with someone's invite: they become a contact, as if their share
                 // code had been added (it's checked against their keys the same way).
+                var yourTurn: YourTurn? = null
                 inviterShareCode?.let { code ->
                     runCatching {
                         val contact = addContact(code).getOrThrow()
-                        conversationRepository.getOrCreateConversation(contact.userId)
+                        val checked = checkScannedCode(contact.userId)
+                        if (checked in NOT_THE_SCANNED_MEMBER) {
+                            conversationRepository.removeContact(contact.userId)
+                            error("the relay's account or keys aren't the scanned code's")
+                        }
+                        val conversationId = conversationRepository.getOrCreateConversation(contact.userId)
+                        if (checked == InPersonResult.Verified) {
+                            yourTurn = YourTurn(contact.displayName, conversationId, contact.userId)
+                        }
                         sendMyName(contact.userId)
                     }.onFailure { android.util.Log.w("Onboarding", "Couldn't add the inviter as a contact: ${it.message}") }
                 }
                 prekeys.join()
-                _state.value = OnboardingState.Complete(identity)
+                _state.value = OnboardingState.Complete(identity, yourTurn)
             } catch (e: ApiHttpException) {
                 val message = inviteErrorMessage(e.message)
                 _state.value = if (message != null) {
@@ -250,6 +344,7 @@ class OnboardingViewModel @Inject constructor(
                     relayConfig.clear()
                     inviteCode = ""
                     inviterShareCode = null
+                    inviterCode = null
                     OnboardingState.RelayChoice(error = message)
                 } else {
                     OnboardingState.Error(UiText.res(R.string.onboarding_create_failed))
@@ -260,11 +355,31 @@ class OnboardingViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Checks [contactId] against the member whose live code was scanned, which marks them verified
+     * in person, as scanning it from New chat does. Null without such a code: an invite's share
+     * code was checked when they were added. The code was read a few steps ago, so its age counts
+     * from the scan.
+     */
+    private suspend fun checkScannedCode(contactId: String): InPersonResult? = inviterCode?.let {
+        inPersonVerifier.verify(contactId, it.code, requireLive = true, nowMs = it.atMs)
+    }
+
     private companion object {
         /** Setup waits this long for the first prekeys at most, beside its other work. */
         const val PREKEYS_TIMEOUT_MS = 5_000L
+
+        /**
+         * Not who was scanned, so not kept. With the other results they are, though not proven in
+         * person: this phone's clock is off, say.
+         */
+        val NOT_THE_SCANNED_MEMBER =
+            setOf(InPersonResult.OtherAccount, InPersonResult.KeysDiffer, InPersonResult.NotAContact)
     }
 }
+
+/** A member's live QR code, and when this phone read it (its own clock). */
+data class ScannedMemberCode(val code: InPersonCode, val atMs: Long)
 
 sealed interface OnboardingState {
     data object Welcome : OnboardingState
@@ -281,12 +396,14 @@ sealed interface OnboardingState {
         val inviteRequired: Boolean = false,
         val code: String = "",
         val inviterShareCode: String? = null,
+        val inviterCode: ScannedMemberCode? = null,
         val error: UiText? = null,
     ) : OnboardingState
 
     data object NameEntry : OnboardingState
     data object NotificationPermission : OnboardingState
     data object CreatingIdentity : OnboardingState
-    data class Complete(val identity: Identity) : OnboardingState
+    /** [yourTurn]: the member whose code was scanned, now verified, who should scan this phone's. */
+    data class Complete(val identity: Identity, val yourTurn: YourTurn? = null) : OnboardingState
     data class Error(val message: UiText) : OnboardingState
 }

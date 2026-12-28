@@ -84,13 +84,15 @@ import com.sotto.app.ui.components.codeKeyboardOptions
 import com.sotto.app.ui.components.isSettled
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.asString
+import com.sotto.app.ui.contacts.YourTurn
 import com.sotto.app.ui.theme.SottoTheme
 
 @Composable
 fun OnboardingScreen(
-    onComplete: () -> Unit,
+    /** With whoever should scan this phone's code next, when setup verified them from theirs. */
+    onComplete: (YourTurn?) -> Unit,
     onScanInvite: () -> Unit = {},
-    /** An invite link the scanner read, until [onScannedInviteHandled]. */
+    /** An invite link or a member's live code the scanner read, until [onScannedInviteHandled]. */
     scannedInvite: String? = null,
     onScannedInviteHandled: () -> Unit = {},
     viewModel: OnboardingViewModel = hiltViewModel(),
@@ -98,9 +100,9 @@ fun OnboardingScreen(
     val state by viewModel.state.collectAsState()
 
     LaunchedEffect(scannedInvite) {
-        val link = scannedInvite ?: return@LaunchedEffect
+        val scanned = scannedInvite ?: return@LaunchedEffect
         onScannedInviteHandled()
-        viewModel.submitRelayInput(link)
+        viewModel.submitScanned(scanned)
     }
 
     // Registered only while the notification step is showing, so a permission
@@ -115,10 +117,10 @@ fun OnboardingScreen(
         null
     }
 
-    if (state is OnboardingState.Complete) {
+    (state as? OnboardingState.Complete)?.let { done ->
         // In an effect: calling it during composition navigated again on every
         // recomposition before the screen was gone.
-        LaunchedEffect(Unit) { onComplete() }
+        LaunchedEffect(Unit) { onComplete(done.yourTurn) }
     }
 
     OnboardingContent(
@@ -263,7 +265,7 @@ private fun RelayChoiceStep(
             )
         }
     } else {
-        // Joining shows what the relay can and can't see, before anything is sent to it.
+        // Joining shows what the relay can and can't see, before the account is made there.
         val host = relay.substringAfter("://")
         OnboardingPage(
             step = 2,

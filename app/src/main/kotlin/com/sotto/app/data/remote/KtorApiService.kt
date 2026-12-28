@@ -13,6 +13,7 @@ import com.sotto.app.data.remote.dto.InviteDto
 import com.sotto.app.data.remote.dto.KeyBundleDto
 import com.sotto.app.data.remote.dto.KeyRotationRequest
 import com.sotto.app.data.remote.dto.KeyRotationResponse
+import com.sotto.app.data.remote.dto.MemberCodeRequest
 import com.sotto.app.data.remote.dto.PendingMessageDto
 import com.sotto.app.data.remote.dto.PushTokenRequest
 import com.sotto.app.data.remote.dto.RelayHealthDto
@@ -347,6 +348,14 @@ class KtorApiService @Inject constructor(
         }
         if (!response.status.isSuccess()) {
             throw ApiHttpException(response.status.value, errorDetail(response) ?: "Create invite failed: ${response.status}")
+        }
+        return response.body()
+    }
+
+    override suspend fun inviteFromMemberCode(baseUrl: String, request: MemberCodeRequest): InviteDto {
+        val response: HttpResponse = client.post("$baseUrl/v1/invites/from-member-code") { setBody(request) }
+        if (!response.status.isSuccess()) {
+            throw ApiHttpException(response.status.value, errorDetail(response) ?: "Invite from code failed: ${response.status}")
         }
         return response.body()
     }

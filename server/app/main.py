@@ -32,6 +32,7 @@ from app.models.schemas import AppReleaseCall, HealthResponse
 from app import config
 from app.routers import attachments, calling, identity, invites, messages, push, receipts, web, websocket
 from app.services import app_release as app_release_service
+from app.services import invites as invites_service
 from app.services.invites import relay_founded
 from app.services.object_store import configured_store
 from app.services.metrics import MetricsMiddleware, metrics_endpoint
@@ -135,7 +136,7 @@ async def _detect_gcp_external_ip() -> str:
 async def _purge_expired_messages() -> None:
     """Periodically delete pending messages older than PENDING_MESSAGE_TTL_DAYS."""
     from datetime import datetime, timedelta, timezone
-    from app.models.db import DeliveryReceipt, Invite, PendingMessage, ReadReceipt
+    from app.models.db import DeliveryReceipt, PendingMessage, ReadReceipt
     logger = logging.getLogger(__name__)
     while True:
         await asyncio.sleep(3600)  # run once per hour
@@ -147,10 +148,7 @@ async def _purge_expired_messages() -> None:
                 )
                 await db.execute(delete(ReadReceipt).where(ReadReceipt.created_at < cutoff))
                 await db.execute(delete(DeliveryReceipt).where(DeliveryReceipt.created_at < cutoff))
-                # Invites: unused ones once they expire, used ones after 30 days.
-                now = datetime.now(timezone.utc).replace(tzinfo=None)
-                await db.execute(delete(Invite).where(Invite.used_at.is_(None), Invite.expires_at < now))
-                await db.execute(delete(Invite).where(Invite.used_at < now - timedelta(days=30)))
+                await invites_service.purge(db)
                 await db.commit()
                 # Attachments: expired, never finished, or whose sender or every recipient is gone.
                 try:
