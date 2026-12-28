@@ -1,10 +1,6 @@
 package com.sotto.app.ui.call
 
-import android.Manifest
 import android.app.KeyguardManager
-import android.content.pm.PackageManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -106,7 +102,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sotto.app.R
@@ -179,33 +174,19 @@ fun CallScreen(
         }
     }
 
-    // Permission launcher — shared by outgoing auto-start and incoming Accept button.
-    // The callback checks current state to decide what to do after grant.
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            val state = viewModel.callState.value
-            if (state?.direction == CallDirection.INCOMING && state.status == CallStatus.RINGING) {
-                // User pressed Accept → permission dialog → granted → accept the call
-                viewModel.acceptCall()
-            } else {
-                viewModel.onMicPermissionGranted()
-            }
-        }
+    // The microphone, for outgoing auto-start and incoming Accept: what to do once it's
+    // allowed is decided then, by the call as it is.
+    val mic = rememberMicAsk(callState?.takeIf { it.direction == CallDirection.INCOMING && !it.status.isOver }?.callId) {
+        val state = viewModel.callState.value
+        if (state?.direction == CallDirection.INCOMING && state.status == CallStatus.RINGING) viewModel.acceptCall()
+        else viewModel.onMicPermissionGranted()
     }
 
     // Accepted from the incoming-call notification: answer like the Accept button.
     val autoAcceptRequest by viewModel.autoAcceptRequest.collectAsState()
     LaunchedEffect(autoAcceptRequest, callState?.callId) {
         if (autoAcceptRequest == null || !viewModel.consumeAutoAccept()) return@LaunchedEffect
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
-            == PackageManager.PERMISSION_GRANTED
-        ) {
-            viewModel.acceptCall()
-        } else {
-            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
+        mic.ask()
     }
 
     // For outgoing calls: request permission immediately so the call can start.
@@ -214,20 +195,16 @@ fun CallScreen(
     LaunchedEffect(Unit) {
         val state = viewModel.callState.value
         if (state?.direction == CallDirection.INCOMING && !(state.status.isOver && viewModel.dials)) return@LaunchedEffect
-
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
-            == PackageManager.PERMISSION_GRANTED
-        ) {
-            viewModel.onMicPermissionGranted()
-        } else {
-            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
+        // Opened to show a call that is gone: nothing to ask for.
+        if (viewModel.dials && !mic.waiting) mic.ask()
     }
 
     // Auto-navigate back when call ends
-    LaunchedEffect(callState) {
+    LaunchedEffect(callState, mic.waiting) {
         val state = callState
         if (state == null) {
+            // Not dialled yet: the microphone has to be allowed first.
+            if (mic.waiting) return@LaunchedEffect
             // Give a moment for state to be set (e.g. incoming call navigation)
             delay(500)
             if (viewModel.callState.value == null) {
@@ -252,15 +229,7 @@ fun CallScreen(
         callState = callState ?: lastCall,
         speaking = if (callState?.group != null) viewModel.speaking.collectAsStateWithLifecycle(emptySet()).value else emptySet(),
         snackbarHostState = snackbarHostState,
-        onAccept = {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
-                == PackageManager.PERMISSION_GRANTED
-            ) {
-                viewModel.acceptCall()
-            } else {
-                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
-        },
+        onAccept = mic.ask,
         onDecline = viewModel::rejectCall,
         blocked = pocket.blocks,
         covered = pocket.covered,

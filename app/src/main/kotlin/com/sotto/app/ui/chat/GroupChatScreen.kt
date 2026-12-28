@@ -118,6 +118,9 @@ fun GroupChatScreen(
     }
     val ongoingCall by viewModel.ongoingCall.collectAsState()
 
+    // Asked for here, as in a chat between two, not on the call screen.
+    val mic = com.sotto.app.ui.call.rememberMicAsk { onCall(viewModel.groupId, group?.title.orEmpty()) }
+
     val status = group?.status
     val ui = GroupChatUi(
         groupId = viewModel.groupId,
@@ -140,7 +143,7 @@ fun GroupChatScreen(
         onMessageInfo = viewModel::showInfo,
         ongoingCall = ongoingCall,
         onCall = if (status == GroupStatus.ACTIVE && (group?.memberCount ?: 0) > 1) {
-            { onCall(viewModel.groupId, group?.title.orEmpty()) }
+            { if (lifecycleOwner.lifecycle.currentState == Lifecycle.State.RESUMED) mic.ask() }
         } else null,
     )
 

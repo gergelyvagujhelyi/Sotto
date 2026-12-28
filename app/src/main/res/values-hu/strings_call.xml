@@ -180,4 +180,9 @@
         <item quantity="one">Még %1$d embernél kicseng…</item>
         <item quantity="other">Még %1$d embernél kicseng…</item>
     </plurals>
+    <!-- The microphone isn't allowed -->
+    <string name="call_mic_title">Engedélyezd a mikrofont</string>
+    <string name="call_mic_body">A Sottónak a hívásokhoz kell a mikrofon: nélküle a többiek nem hallanak.</string>
+    <string name="call_mic_body_settings">A Sottónak a hívásokhoz kell a mikrofon, de az Android most nem engedi. Nyisd meg a beállításokat, és engedélyezd itt: Engedélyek > Mikrofon.</string>
+    <string name="call_mic_allow">Mikrofon engedélyezése</string>
 </resources>

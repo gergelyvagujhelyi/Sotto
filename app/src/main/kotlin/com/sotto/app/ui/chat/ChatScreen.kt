@@ -280,15 +280,11 @@ fun ChatScreen(
 
     // Request mic permission before navigating to CallScreen for outgoing calls
     // A call from the warning's "Verify by phone": arm the check only once the call is placed.
-    var verifyAfterPermission by remember { mutableStateOf(false) }
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            if (verifyAfterPermission) com.sotto.app.call.VerifyOnConnect.arm(viewModel.contactId)
-            onCallClick(viewModel.contactId, conversation?.contactDisplayName ?: res.getString(R.string.chat_unknown_contact))
-        }
+    var verifyAfterPermission by rememberSaveable { mutableStateOf(false) }
+    val mic = com.sotto.app.ui.call.rememberMicAsk {
+        if (verifyAfterPermission) com.sotto.app.call.VerifyOnConnect.arm(viewModel.contactId)
         verifyAfterPermission = false
+        onCallClick(viewModel.contactId, conversation?.contactDisplayName ?: res.getString(R.string.chat_unknown_contact))
     }
 
     // Only a resumed (visible) chat suppresses notifications / unread for its messages.
@@ -335,15 +331,8 @@ fun ChatScreen(
     // Starts a call to this contact, asking for the microphone first when needed.
     // [verify]: open the code check by itself once the call connects (VerifyOnConnect).
     val startCall: (verify: Boolean) -> Unit = { verify ->
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
-            == PackageManager.PERMISSION_GRANTED
-        ) {
-            if (verify) com.sotto.app.call.VerifyOnConnect.arm(viewModel.contactId)
-            onCallClick(viewModel.contactId, conversation?.contactDisplayName ?: res.getString(R.string.chat_unknown_contact))
-        } else {
-            verifyAfterPermission = verify
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
+        verifyAfterPermission = verify
+        mic.ask()
     }
 
     heldSend?.let { held ->
