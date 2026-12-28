@@ -460,7 +460,7 @@ private fun NotificationsOffCard(onTurnOn: () -> Unit, onDismiss: () -> Unit, mo
         icon = Icons.Rounded.NotificationsOff,
         title = stringResource(R.string.conversations_notifications_title),
         body = stringResource(R.string.conversations_notifications_body),
-        allow = stringResource(R.string.contacts_open_settings),
+        allow = stringResource(R.string.conversations_notifications_turn_on),
         onAllow = onTurnOn,
         onDismiss = onDismiss,
         modifier = modifier,
