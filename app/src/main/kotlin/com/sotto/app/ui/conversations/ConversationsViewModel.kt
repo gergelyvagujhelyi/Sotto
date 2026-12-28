@@ -36,9 +36,9 @@ class ConversationsViewModel @Inject constructor(
 
     fun dismissBackgroundOffer() = backgroundOffers.dismiss()
 
-    fun dismissNotificationsOff() = backgroundOffers.dismissNotifications(true)
+    fun dismissNotificationsOff() = backgroundOffers.dismissNotifications()
 
-    fun notificationsAllowed() = backgroundOffers.dismissNotifications(false)
+    fun notificationsAllowed() = backgroundOffers.notificationsAllowed()
 
     /** Someone else may have the user's keys: a card says so and leads to Settings. */
     val keysMisused: StateFlow<Boolean> =

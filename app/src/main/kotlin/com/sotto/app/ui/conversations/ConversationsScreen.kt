@@ -101,9 +101,12 @@ fun ConversationsScreen(
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
         restricted = BackgroundActivity.isRestricted(context)
         notificationsOff = !Notifications.allowed(context)
-        if (!notificationsOff) viewModel.notificationsAllowed()
         now = System.currentTimeMillis()
         onPauseOrDispose { }
+    }
+    // Also when the "Not now" is read only after the screen showed.
+    LaunchedEffect(notificationsOff, offerState.notificationsDismissed) {
+        if (!notificationsOff) viewModel.notificationsAllowed()
     }
 
     ConversationsContent(
@@ -122,10 +125,10 @@ fun ConversationsScreen(
         onInvitationClick = onInvitationClick,
         onAcceptInvitation = viewModel::acceptInvitation,
         onRejectInvitation = viewModel::rejectInvitation,
-        backgroundOffer = com.sotto.app.connection.backgroundOffer(restricted, offerState, now),
+        backgroundOffer = if (offerState.known) com.sotto.app.connection.backgroundOffer(restricted, offerState, now) else null,
         onAllowBackground = { BackgroundActivity.requestUnrestricted(context) },
         onDismissBackgroundOffer = viewModel::dismissBackgroundOffer,
-        notificationsOff = notificationsOff && !offerState.notificationsDismissed,
+        notificationsOff = notificationsOff && offerState.known && !offerState.notificationsDismissed,
         onTurnOnNotifications = { Notifications.openSettings(context) },
         onDismissNotificationsOff = viewModel::dismissNotificationsOff,
         keysMisused = keysMisused,
@@ -182,10 +185,10 @@ fun ConversationsContent(
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val listState = rememberLazyListState()
-    // The list keeps its first row in place when one comes in above it: the warning would be out of sight.
+    // The list keeps its first row in place when one comes in above it: the warning, or the card about notifications, would be out of sight.
     // Only from the very top (or right below the warning): a list scrolled further stays where it is.
-    LaunchedEffect(keysMisused) {
-        if (keysMisused && listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) listState.scrollToItem(0)
+    LaunchedEffect(keysMisused, notificationsOff) {
+        if ((keysMisused || notificationsOff) && listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) listState.scrollToItem(0)
     }
     val fabExpanded by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
     val isEmpty = conversations.isEmpty() && messageRequests.isEmpty() && groups.isEmpty() && groupInvitations.isEmpty()
@@ -450,7 +453,7 @@ private fun BackgroundOfferCard(
     )
 }
 
-/** Android shows none of Sotto's notifications: nothing tells of a message or a call until Sotto is opened. */
+/** Android shows none of Sotto's notifications: messages come without a sign, and a call rings with nothing to answer it with. */
 @Composable
 private fun NotificationsOffCard(onTurnOn: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     OfferCard(

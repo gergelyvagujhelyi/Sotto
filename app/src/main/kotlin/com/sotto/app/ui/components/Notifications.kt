@@ -5,7 +5,7 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 
-/** Whether Android shows Sotto's notifications: without them nothing tells of a message or a call while Sotto is closed. */
+/** Whether Android shows Sotto's notifications: without them messages come without a sign, and a call rings with nothing on the screen. */
 object Notifications {
     fun allowed(context: Context): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled()
 

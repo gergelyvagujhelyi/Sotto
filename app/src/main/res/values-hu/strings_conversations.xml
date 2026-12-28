@@ -9,7 +9,7 @@
     <string name="conversations_background_allow">Engedélyezés</string>
     <string name="conversations_background_later">Most nem</string>
     <string name="conversations_notifications_title">Az értesítések ki vannak kapcsolva</string>
-    <string name="conversations_notifications_body">Nem veszed észre az új üzeneteket és hívásokat, amíg meg nem nyitod a Sottót. Kapcsold be az értesítéseket az Android beállításaiban.</string>
+    <string name="conversations_notifications_body">Az üzenetek jelzés nélkül érkeznek, híváskor pedig cseng a telefon, de a képernyőn nincs mivel felvenni. Kapcsold be az értesítéseket az Android beállításaiban.</string>
     <plurals name="conversations_background_late_minutes">
         <item quantity="one">Egy üzenet %d perc késéssel érkezett</item>
         <item quantity="other">Egy üzenet %d perc késéssel érkezett</item>

@@ -334,6 +334,7 @@ fun SettingsScreen(
     LifecycleResumeEffect(Unit) {
         batteryOptimised = isBatteryOptimised()
         notificationsAllowed = Notifications.allowed(context)
+        if (notificationsAllowed) viewModel.notificationsAllowed()
         fullScreenCallsAllowed = FullScreenCalls.allowed(context)
         // Not only shown as off: allowed again later, it mustn't come back on by itself.
         if (!fullScreenCallsAllowed) viewModel.updateFullScreenCalls(false)

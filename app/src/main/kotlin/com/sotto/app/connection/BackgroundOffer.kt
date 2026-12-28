@@ -25,6 +25,8 @@ data class BackgroundOfferState(
     val lateMinutes: Int = 0,
     /** "Not now" to turning notifications on, since they were last seen off. */
     val notificationsDismissed: Boolean = false,
+    /** False until it's been read from the phone: a card dismissed earlier must not flash at the start. */
+    val known: Boolean = true,
 )
 
 /**
@@ -63,11 +65,16 @@ class BackgroundOfferStore @Inject constructor(@ApplicationContext context: Cont
     // Read off the main thread: this is made at app start (MessageRepositoryImpl), and the card
     // needs it only once the chat list shows.
     private val prefs by lazy { context.getSharedPreferences("background_offer", Context.MODE_PRIVATE) }
-    private val _state = MutableStateFlow(BackgroundOfferState())
+    private val _state = MutableStateFlow(BackgroundOfferState(known = false))
     val state: StateFlow<BackgroundOfferState> = _state.asStateFlow()
 
     init {
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { _state.value = read() }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { load() }
+    }
+
+    @Synchronized
+    private fun load() {
+        _state.value = read()
     }
 
     private fun read() = BackgroundOfferState(
@@ -84,10 +91,18 @@ class BackgroundOfferStore @Inject constructor(@ApplicationContext context: Cont
         _state.value = read()
     }
 
-    /** "Not now" on the card about notifications; false once they're allowed: turned off later, it's said again. */
+    /** "Not now" on the card about notifications. */
     @Synchronized
-    fun dismissNotifications(dismissed: Boolean) {
-        prefs.edit { putBoolean(NOTIFICATIONS_DISMISSED, dismissed) }
+    fun dismissNotifications() {
+        prefs.edit { putBoolean(NOTIFICATIONS_DISMISSED, true) }
+        _state.value = read()
+    }
+
+    /** Notifications are on: turned off later, the card says so again. Writes only when there's something to forget. */
+    @Synchronized
+    fun notificationsAllowed() {
+        if (!_state.value.notificationsDismissed) return
+        prefs.edit { putBoolean(NOTIFICATIONS_DISMISSED, false) }
         _state.value = read()
     }
 
