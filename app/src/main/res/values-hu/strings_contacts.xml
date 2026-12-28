@@ -55,7 +55,7 @@
     <string name="contacts_name_verified">%1$s ellenőrizve</string>
     <string name="contacts_your_turn">Te jössz: hadd olvassa be %1$s a kódodat, hogy az ő telefonja is ellenőrizzen téged.</string>
     <string name="contacts_let_them_scan">Hadd olvassa be a kódodat</string>
-    <string name="contacts_live_code_hint">Másodpercenként változik: ha itt, személyesen olvassák be, hozzáad és ellenőriz is. Egy róla készült kép csak hozzáad.</string>
+    <string name="contacts_live_code_hint">Másodpercenként változik: ha itt, személyesen olvassák be, hozzáad és ellenőriz is. Egy róla készült kép csak hozzáad. Aki most állítja be a Sottót, csatlakozhat is vele a szerveredhez.</string>
     <string name="contacts_done_open_chat">Kész, tovább a beszélgetéshez</string>
 
     <!-- QR scanner -->
@@ -79,7 +79,7 @@
     <string name="contacts_verify_nfc_hint">%1$s telefonján is nyisd meg a közös beszélgetést, azon belül az Ellenőrzés személyesen lehetőséget. Aztán érintsétek össze a telefonok hátát: egy érintés mindkét telefont ellenőrzi.</string>
     <string name="contacts_turn_on_nfc">NFC bekapcsolása</string>
     <string name="contacts_or_scan_codes">Vagy olvassátok be egymás kódját</string>
-    <string name="contacts_verify_qr_hint">%1$s a saját telefonján, az Ellenőrzés személyesen képernyőn beolvassa ezt a kódot. Aztán te az övét. Másodpercenként változik, így egy kép róla nem elég.</string>
+    <string name="contacts_verify_qr_hint">%1$s a saját telefonján, az Ellenőrzés személyesen képernyőn beolvassa ezt a kódot. Aztán te az övét. Másodpercenként változik, így egy kép róla nem elég. Aki most állítja be a Sottót, csatlakozhat is vele a szerveredhez.</string>
     <string name="contacts_scan_name_code">%1$s kódjának beolvasása</string>
     <string name="contacts_cant_meet">Nem tudtok találkozni?</string>
     <string name="contacts_call_hint">Hívás közben %1$s és te felolvastok egymásnak hét emojit. Ez gyengébb a találkozásnál: a beszélgetésben „Csak hívással ellenőrizve” fog állni.</string>

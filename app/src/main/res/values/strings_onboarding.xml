@@ -39,6 +39,11 @@
     <string name="onboarding_invite_required">This relay takes new people only with an invite link. Ask someone on it to send you one.</string>
     <string name="onboarding_invite_invalid">That invite doesn\'t work on this relay. Ask for a new one.</string>
     <string name="onboarding_invite_used">This invite was already used. Ask for a new one.</string>
+    <!-- A member's own QR code (New chat > My code), scanned here instead of an invite. -->
+    <string name="onboarding_member_code_old">That code is out of date. Scan it again while it\'s open on their phone. If that doesn\'t help, ask them for an invite (Settings > Invite someone).</string>
+    <string name="onboarding_member_code_unreachable">Couldn\'t reach %1$s. Check your connection, then scan the code again.</string>
+    <string name="onboarding_member_code_limit">They can\'t invite more people for now. Ask someone else on the relay, or try again later.</string>
+    <string name="onboarding_member_code_refused">This code can\'t be used to join. Ask them to open Settings > Invite someone, and scan the code there.</string>
     <string name="onboarding_invite_expired">This invite has expired. Ask for a new one.</string>
 
     <!-- Name -->

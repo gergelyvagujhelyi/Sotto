@@ -241,6 +241,7 @@ class MetricsMiddleware(BaseHTTPMiddleware):
                     path = prefix + "{id}"
                 break
         if not matched and path not in ("/health", "/metrics", "/v1/receipts", "/v1/invites",
+                                        "/v1/invites/from-member-code",
                                         "/invite", "/.well-known/assetlinks.json"):
             path = "{unknown}"
 

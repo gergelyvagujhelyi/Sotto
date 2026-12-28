@@ -7,10 +7,10 @@ and dashes, and takes O for 0 and I or L for 1.
 
 import hashlib
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -98,3 +98,16 @@ async def redeem(db: AsyncSession, typed: str, user_id: str) -> None:
     if invite.used_at is not None:
         raise HTTPException(status_code=403, detail="invite_used")
     raise HTTPException(status_code=403, detail="invite_expired")
+
+
+async def purge(db: AsyncSession) -> None:
+    """Delete invites no longer needed; the caller commits.
+
+    Unused ones once they expire, but not within a day of being made: until then they count
+    towards their member's daily limit. Used ones after 30 days.
+    """
+    now = utcnow()
+    await db.execute(delete(Invite).where(
+        Invite.used_at.is_(None), Invite.expires_at < now, Invite.created_at < now - timedelta(days=1),
+    ))
+    await db.execute(delete(Invite).where(Invite.used_at < now - timedelta(days=30)))

@@ -16,7 +16,7 @@
 
     <!-- Invite scanner -->
     <string name="components_scan_invite_title">Scan an invite</string>
-    <string name="components_scan_invite_hint">Point the camera at the invite QR on the other person\'s phone (their Settings, Invite someone).</string>
+    <string name="components_scan_invite_hint">Point the camera at the invite QR on the other person\'s phone (their Settings, Invite someone), or at their own QR code (New chat, QR code, My code).</string>
     <string name="components_not_an_invite">That QR code isn\'t a Sotto invite.</string>
 
     <!-- Main activity -->

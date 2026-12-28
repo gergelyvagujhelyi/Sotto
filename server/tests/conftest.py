@@ -52,6 +52,8 @@ async def setup_db():
     receipts.limiter.reset()
     from app.routers import invites
     invites.limiter.reset()
+    from app.services import member_codes
+    member_codes.reset()
     from app.routers import attachments
     attachments.limiter.reset()
     from app.routers import identity

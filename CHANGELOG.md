@@ -4,6 +4,11 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.10.2 — 2026-12-28
+
+- **A member's own QR code works at sign-up** (#251) — Setting up Sotto, you could scan only the code under Settings > Invite someone. The other person's own QR code (New chat > QR code > My code, or in Settings) was refused, though it looked like the right one. Now it works too, on the relay the app is built for: the relay makes a one-time invite of theirs from it, and they become your first contact, verified in person. Setup then ends on your own code, for them to scan back. It has to be on their screen, as a code more than a minute old lets nobody in, and it counts towards their invites. Their phone needs no update, but the text by the code now says that someone can join your relay with it. For any other relay, setup says to ask for an invite.
+- **Library updates** (#252, #253, #254) — QR codes are read with ZXing 3.6.0 (was 3.5.4), up to twice as fast. It is stricter with a share code's plain QR code when the picture is damaged or tilted: hold the phone straight. Dates use kotlinx-datetime 0.9.1 (was 0.8.0). The relay has five newer packages.
+
 ## 0.10.1 — 2026-12-28
 
 - **A call says when it can't have the microphone** — With the microphone not allowed for Sotto, Accept did nothing, and calling a group showed "Unknown" and went straight back to the chat. Android asks only so many times, and after that it refuses by itself, so nothing on the screen said why. Now a dialog says that Sotto needs the microphone, with a button that asks again or opens Sotto's page in Android's settings. Once it's allowed there, tap the call button or Accept again: the call never goes on by itself. A group call asks before its screen opens, as a call between two already did. On a locked phone, Accept has the phone unlocked first when it needs to ask.

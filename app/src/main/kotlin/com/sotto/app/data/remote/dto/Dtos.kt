@@ -47,6 +47,16 @@ data class AttachmentCompleteRequest(val etags: List<String> = emptyList())
 @Serializable
 data class AttachmentDownloadResponse(val downloadUrl: String, val size: Long, val expiresIn: Int = 0)
 
+/** A member's live QR code ([com.sotto.app.crypto.InPersonCode]), for an invite of theirs. */
+@Serializable
+data class MemberCodeRequest(
+    val userId: String,
+    val fingerprint: String,
+    /** Seconds since 1970. */
+    val issuedAt: Long,
+    val signature: String,
+)
+
 @Serializable
 data class RelayHealthDto(
     val status: String = "",

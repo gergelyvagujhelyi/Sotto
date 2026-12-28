@@ -5,6 +5,7 @@ import com.sotto.app.data.remote.dto.BootstrapRequest
 import com.sotto.app.data.remote.dto.BootstrapResponse
 import com.sotto.app.data.remote.dto.InviteDto
 import com.sotto.app.data.remote.dto.KeyBundleDto
+import com.sotto.app.data.remote.dto.MemberCodeRequest
 import com.sotto.app.data.remote.dto.PendingMessageDto
 import com.sotto.app.data.remote.dto.PushTokenRequest
 import com.sotto.app.data.remote.dto.RelayHealthDto
@@ -47,6 +48,12 @@ interface ApiService {
 
     /** A one-time invite for someone to join this relay (any member may create one). */
     suspend fun createInvite(): InviteDto
+
+    /**
+     * An invite to [baseUrl] from the member whose live QR code was just scanned, for someone who
+     * has no account yet. Refused with an [ApiHttpException] whose message is the relay's reason.
+     */
+    suspend fun inviteFromMemberCode(baseUrl: String, request: MemberCodeRequest): InviteDto
 
     /** Whether [baseUrl] is a Sotto relay, and whether it wants an invite. */
     suspend fun relayHealth(baseUrl: String): RelayHealthDto

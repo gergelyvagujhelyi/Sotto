@@ -32,6 +32,13 @@ class RelayConfig @Inject constructor(@ApplicationContext context: Context) {
     val canPush: Boolean
         get() = pushAllowed(baseUrl, BuildConfig.OWNER_RELAY_URL)
 
+    /**
+     * The relay the app is built for, or null. A member's own QR code doesn't name its relay, so
+     * setup takes one for this relay only; an invite is needed for any other.
+     */
+    val ownerRelay: String?
+        get() = BuildConfig.OWNER_RELAY_URL.ifEmpty { null }
+
     fun set(url: String) {
         // Committed at once: setup uses the relay right after choosing it.
         prefs.edit(commit = true) { putString(KEY_URL, url) }

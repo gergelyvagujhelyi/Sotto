@@ -4,7 +4,7 @@
     <string name="settings_section_identity">Fiók</string>
     <string name="settings_your_share_code">A megosztási kódod</string>
     <string name="settings_loading">Betöltés…</string>
-    <string name="settings_live_qr_hint">A QR-kód másodpercenként változik: ha személyesen olvassák be, hozzáadnak és ellenőriznek is. A megosztási kóddal vagy a QR-kódról készült képpel csak hozzáadnak.</string>
+    <string name="settings_live_qr_hint">A QR-kód másodpercenként változik: ha személyesen olvassák be, hozzáadnak és ellenőriznek is. A megosztási kóddal vagy a QR-kódról készült képpel csak hozzáadnak. Aki most állítja be a Sottót, a QR-kóddal csatlakozhat is a szerveredhez.</string>
     <string name="settings_your_name">A neved</string>
     <string name="settings_name_not_set">Nincs megadva – az új ismerőseid az azonosítódat látják</string>
     <string name="settings_name_hint">Csak azok látják, akiket hozzáadsz, és akiknek elfogadod a kérését. A szerver nem.</string>
