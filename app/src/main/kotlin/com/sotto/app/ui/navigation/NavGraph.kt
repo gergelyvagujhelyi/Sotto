@@ -15,6 +15,9 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -268,6 +271,14 @@ fun ChatNavGraph(
             val scannedCode by entry.savedStateHandle
                 .getStateFlow<String?>(SCANNED_VERIFY_CODE_KEY, null)
                 .collectAsState()
+            var toVerify by rememberSaveable { mutableStateOf(emptyList<String>()) }
+            // Asked for here, as in a chat. The check opens once the call connects (and the
+            // request lapses if it never does).
+            val mic = com.sotto.app.ui.call.rememberMicAsk {
+                val (contactId, name) = toVerify
+                com.sotto.app.call.VerifyOnConnect.arm(contactId)
+                navController.navigate(Routes.call(contactId, name, dial = true)) { launchSingleTop = true }
+            }
             VerifyInPersonScreen(
                 onBack = {
                     if (navController.currentBackStackEntry?.destination?.route == Routes.VERIFY &&
@@ -278,10 +289,8 @@ fun ChatNavGraph(
                 },
                 onScan = { navController.navigate(Routes.SCAN_VERIFY) { launchSingleTop = true } },
                 onVerifyByPhone = { contactId, name ->
-                    // The call screen asks for the microphone and dials; the check opens once
-                    // the call connects (and the request lapses if it never does).
-                    com.sotto.app.call.VerifyOnConnect.arm(contactId)
-                    navController.navigate(Routes.call(contactId, name, dial = true)) { launchSingleTop = true }
+                    toVerify = listOf(contactId, name)
+                    mic.ask()
                 },
                 scannedCode = scannedCode,
                 onScannedCodeHandled = { entry.savedStateHandle[SCANNED_VERIFY_CODE_KEY] = null },
