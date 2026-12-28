@@ -41,4 +41,16 @@ class GroupCallShownTest {
         assertEquals(CallStatus.UNAVAILABLE, groupEndStatus(GroupCallEnding.NO_ANSWER, CallDirection.OUTGOING))
         assertEquals(CallStatus.ENDED, groupEndStatus(GroupCallEnding.NO_ANSWER, CallDirection.INCOMING))
     }
+
+    @Test
+    fun `joining a full call, or not after all, leaves no line in the chat`() {
+        assertFalse(recordsGroupCall(GroupCallEnding.FULL, CallDirection.OUTGOING, wasIn = false))
+        assertFalse(recordsGroupCall(GroupCallEnding.LEFT, CallDirection.OUTGOING, wasIn = false))
+        assertFalse(recordsGroupCall(GroupCallEnding.OVER, CallDirection.OUTGOING, wasIn = false))
+        assertTrue(recordsGroupCall(GroupCallEnding.OVER, CallDirection.OUTGOING, wasIn = true))
+        assertTrue(recordsGroupCall(GroupCallEnding.LEFT, CallDirection.OUTGOING, wasIn = true))
+        assertFalse(recordsGroupCall(GroupCallEnding.OVER, CallDirection.INCOMING, wasIn = false, wasAnswered = false))
+        assertTrue(recordsGroupCall(GroupCallEnding.FULL, CallDirection.INCOMING, wasIn = false))
+        assertTrue(recordsGroupCall(GroupCallEnding.FAILED, CallDirection.OUTGOING, wasIn = false))
+    }
 }

@@ -212,7 +212,7 @@ fun CallScreen(
     // The Accept button handles permission when they choose to answer.
     LaunchedEffect(Unit) {
         val state = viewModel.callState.value
-        if (state?.direction == CallDirection.INCOMING && !state.status.isOver) return@LaunchedEffect
+        if (state?.direction == CallDirection.INCOMING && !(state.status.isOver && viewModel.dials)) return@LaunchedEffect
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED

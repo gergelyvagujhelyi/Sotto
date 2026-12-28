@@ -1,12 +1,14 @@
 package com.sotto.app.call.group
 
 import com.sotto.app.call.group.GroupCallPayload.Companion.ANSWER
+import com.sotto.app.call.group.GroupCallPayload.Companion.ASK
 import com.sotto.app.call.group.GroupCallPayload.Companion.CANDIDATE
 import com.sotto.app.call.group.GroupCallPayload.Companion.FULL
 import com.sotto.app.call.group.GroupCallPayload.Companion.JOIN
 import com.sotto.app.call.group.GroupCallPayload.Companion.LEAVE
 import com.sotto.app.call.group.GroupCallPayload.Companion.MUTED
 import com.sotto.app.call.group.GroupCallPayload.Companion.OFFER
+import com.sotto.app.call.group.GroupCallPayload.Companion.REQUEST
 import com.sotto.app.call.group.GroupCallPayload.Companion.RESTART
 import com.sotto.app.call.group.GroupCallPayload.Companion.RING
 import com.sotto.app.call.group.GroupCallPayload.Companion.SEAT
@@ -98,6 +100,7 @@ internal class GroupCallSession private constructor(
     /** Signals of connections from people this phone hasn't heard of yet: the news of their seat may come after. */
     private val early = HashMap<String, MutableList<GroupCallPayload>>()
     private val lossTimers = HashMap<String, Job>()
+    private var telling: Job? = null
     private var aloneTimer: Job? = null
     private var ringTimer: Job? = null
     private var seatReply: CompletableDeferred<GroupCallPayload>? = null
@@ -107,8 +110,23 @@ internal class GroupCallSession private constructor(
     /** Connections that were offered, by either side: another offer means the other phone starts anew. */
     private val begun = HashSet<String>()
     private var iAmMuted = false
+    /** The members as they were when [onMembersChanged] last looked. */
+    private var before = world.members()
     /** This phone gave up on someone: it may be the one cut off, and the others still talk. */
     private var lostSomeone = false
+    /** Who was in the call when this phone gave up on the last one it heard: they may still talk. */
+    var cutOffFrom: GroupCallRoom? = null
+        private set
+    /** How often this phone asked for its seat again, after whoever gives them out had given it up. */
+    private var comebacks = 0
+    /** Who has just left, and when: news sent before its sender heard so may still name them. */
+    private val justLeft = HashMap<String, Long>()
+    /** That news, by whom it named: who sent it, and the room. It was true after all if they call. */
+    private val doubted = HashMap<String, Pair<String, GroupCallRoom>>()
+    /** News of someone for whom there was no place here. */
+    private var crowded: Crowded? = null
+    /** The seats of those this phone gave up on. */
+    private val lostSeats = HashMap<String, Int>()
 
     private val _view = MutableStateFlow(GroupCallView(phase, emptyList()))
     val view: StateFlow<GroupCallView> = _view.asStateFlow()
@@ -117,13 +135,26 @@ internal class GroupCallSession private constructor(
     /** Who is in the call now, for the members who aren't. */
     val seated: GroupCallRoom get() = room
 
+    /** In the call by the last news, but not for this phone: blocked, or with keys it doesn't know. */
+    var strangers: List<Seated> = emptyList()
+        private set
+
+    private fun noteStrangers(told: GroupCallRoom, known: Set<String>) {
+        strangers = told.seated.filter { it.userId != me && it.userId !in known }
+    }
+
+    /** Not only rung: the user started, answered or joined it. */
+    var wasAnswered = phase == GroupCallPhase.IN
+        private set
+
+    /** This phone has had a seat: started the call, or got into it. */
+    var wasIn = phase == GroupCallPhase.IN
+        private set
+
     // ── What the user does ─────────────────────────────────────────────────
 
     private fun ringEveryone() {
-        for (member in world.members()) {
-            ringing += member
-            send(member, RING) { copy(seated = room.toWire()) }
-        }
+        world.members().forEach(::ring)
         ringTimer = scope.launch {
             delay(RING_MS)
             ringing.clear()
@@ -134,13 +165,22 @@ internal class GroupCallSession private constructor(
         show()
     }
 
+    private fun ring(member: String) {
+        ringing += member
+        send(member, RING) { copy(seated = room.toWire()) }
+    }
+
     /** Answers a ringing call, or comes into one that goes on. */
     fun join() {
         if (phase != GroupCallPhase.RINGING) return
+        wasAnswered = true
         ringTimer?.cancel()
         _view.value = _view.value.copy(phase = GroupCallPhase.JOINING)
         show()
-        scope.launch { askForSeat() }
+        scope.launch {
+            withTimeoutOrNull(JOIN_MS) { askForSeat() }
+            if (phase == GroupCallPhase.JOINING) end(GroupCallEnding.FAILED)
+        }
     }
 
     private suspend fun askForSeat() {
@@ -148,8 +188,7 @@ internal class GroupCallSession private constructor(
         var rounds = 1
         /** Whoever gives out seats doesn't answer this phone, and the others still send it there. */
         var passedOver = false
-        val giveUpAt = world.now() + JOIN_MS
-        while (world.now() < giveUpAt) {
+        while (true) {
             // Whoever gives out seats first; someone who doesn't answer is passed over.
             val members = world.members()
             val order = room.toAsk(me).filter { it in members }
@@ -157,7 +196,7 @@ internal class GroupCallSession private constructor(
             val next = order.firstOrNull { it !in silent }
             if (next == null) {
                 // Nobody answered: on a slow line their answers may still be on the way.
-                if (++rounds > ASK_ROUNDS) return end(GroupCallEnding.OVER)
+                if (++rounds > ASK_ROUNDS) return end(GroupCallEnding.FAILED)
                 silent.clear()
                 continue
             }
@@ -187,14 +226,15 @@ internal class GroupCallSession private constructor(
                 else -> silent += next
             }
         }
-        end(GroupCallEnding.FAILED)
     }
 
     private fun seated(told: GroupCallRoom) {
         room = told
+        wasIn = true
         _view.value = _view.value.copy(phase = GroupCallPhase.IN)
         // Not someone this phone wouldn't hear out: blocked, or with keys it doesn't know.
         val members = world.members()
+        noteStrangers(told, members)
         for (other in told.toCall(me).filter { it in members }) {
             begun += other
             connect(other).call()
@@ -242,20 +282,24 @@ internal class GroupCallSession private constructor(
         if (phase == GroupCallPhase.OVER || p.groupId != groupId || from !in world.members()) return
         when (p.kind) {
             JOIN -> if (phase == GroupCallPhase.IN) onJoin(from, p.passOver)
-            SEAT, FULL -> if (phase == GroupCallPhase.JOINING && from in everAsked) {
-                // Taken at once, not once [askForSeat] runs again: news of the next person can come
-                // right behind it, and must find this phone in the call.
-                p.room(callId)?.takeIf { p.kind == SEAT && it.has(me) }?.let(::seated)
-                seatReply?.complete(p)
-            }
+            SEAT -> if (phase == GroupCallPhase.IN) onSeatAgain(from, p) else onSeatReply(from, p)
+            FULL -> if (phase == GroupCallPhase.JOINING) onSeatReply(from, p)
             STATE -> onState(from, p)
             LEAVE -> onLeave(from)
             MUTED -> {
                 if (p.muted == true) muted += from else muted -= from
                 show()
             }
-            OFFER, ANSWER, CANDIDATE, RESTART -> onConnectionSignal(from, p)
+            OFFER, ANSWER, CANDIDATE, RESTART, REQUEST -> onConnectionSignal(from, p)
         }
+    }
+
+    private fun onSeatReply(from: String, p: GroupCallPayload) {
+        if (phase != GroupCallPhase.JOINING || from !in everAsked) return
+        // Taken at once, not once [askForSeat] runs again: news of the next person can come
+        // right behind it, and must find this phone in the call.
+        p.room(callId)?.takeIf { p.kind == SEAT && it.has(me) }?.let(::seated)
+        seatReply?.complete(p)
     }
 
     private fun onJoin(from: String, passOver: Boolean) {
@@ -270,10 +314,12 @@ internal class GroupCallSession private constructor(
         when (val answer = room.ask(from, world.members() + me)) {
             is GroupCallRoom.Answer.In -> {
                 room = answer.room
+                justLeft -= from
                 ringing -= from
                 send(from, SEAT) { copy(seated = room.toWire()) }
                 expect(from)
                 if (answer.isNew) tellMembers()
+                stopRingingIfFull()
                 replayEarly()
                 watchAlone()
                 show()
@@ -303,32 +349,118 @@ internal class GroupCallSession private constructor(
         }
         // Who has come in, from anyone in the call: phones may not agree yet on who gives out seats,
         // if one was just lost. Not who left: they say so themselves, or their connection does.
-        if (phase != GroupCallPhase.IN || told == null || !room.has(from) || !told.has(me)) return
+        if (phase != GroupCallPhase.IN || told == null) return
+        if (!told.has(me)) return comeBack(from, told)
+        if (!room.has(from)) return
+        admit(from, told)
+    }
+
+    /**
+     * Whoever gives out seats has given this phone up, as the two lost each other, but it still hears
+     * someone else: it asks for a seat again, so the two try once more.
+     */
+    private fun comeBack(from: String, told: GroupCallRoom) {
+        if (told.seatGiver != from || status[from] != null || PersonStatus.CONNECTED !in status.values) return
+        // Only the later of the two asks: with each other gone, both may think they give out seats.
+        if (comebacks >= MAX_COMEBACKS || (lostSeats[from] ?: return) >= mySeat()) return
+        comebacks++
+        everAsked += from
+        send(from, JOIN)
+    }
+
+    private fun onSeatAgain(from: String, p: GroupCallPayload) {
+        val told = p.room(callId)?.takeIf { it.has(me) } ?: return
+        if (from !in everAsked || comebacks == 0 || status[from] != null) return
+        admit(from, told)
+    }
+
+    /** [told] by [from], in the call: who has come in, and seat numbers from the one who gives them. */
+    private fun admit(from: String, told: GroupCallRoom) {
         val known = world.members()
+        noteStrangers(told, known)
         if (told.seatGiver == from) {
             takeSeatNumbers(told)
             // Someone this phone doesn't hear out, blocked say, can't tell it that they left.
             room = room.copy(seated = room.seated.filter { it.userId == me || it.userId in known || told.has(it.userId) })
         }
-        val come = told.seated.filter { it.userId in known && !room.has(it.userId) }
-        for (person in come) {
+        // Seated while this phone didn't know their keys, and gone since: it couldn't read them say so.
+        unheard().filterNot(told::has).forEach { room = room.without(it) }
+        for (person in told.seated.filter { it.userId in known && !room.has(it.userId) }) {
+            if (justLeft[person.userId]?.let { world.now() - it in 0..JUST_LEFT_MS } == true) {
+                doubted[person.userId] = from to told
+                continue
+            }
             if (room.isFull) {
                 // The place of someone who has left, whose own word is still on its way.
-                val gone = room.seated.firstOrNull { it.userId != me && !told.has(it.userId) }
-                if (gone == null || told.seatGiver != from) break
-                drop(gone.userId)
+                val gone = room.seated.filter { it.userId != me && !told.has(it.userId) }
+                if (gone.isEmpty() || told.seatGiver != from) break
+                // Still heard here: whoever gives out seats may be the only one who lost them. They stay,
+                // and the newcomer comes in once they have gone.
+                val quiet = gone.firstOrNull { status[it.userId] != PersonStatus.CONNECTED }
+                if (quiet == null) {
+                    crowded = Crowded(from, told, world.now())
+                    break
+                }
+                drop(quiet.userId)
             }
             room = (room.ask(person.userId, known) as? GroupCallRoom.Answer.In)?.room ?: continue
             ringing -= person.userId
-            expect(person.userId)
         }
+        // Someone back in the room was given the next free number, not their own.
+        if (told.seatGiver == from) takeSeatNumbers(told)
+        stopRingingIfFull()
+        meet(told)
         replayEarly()
         watchAlone()
         show()
     }
 
+    /** The phones that still ring stop by themselves: they were told that the call is full. */
+    private fun stopRingingIfFull() {
+        if (!room.isFull) return
+        ringing.clear()
+        ringTimer?.cancel()
+    }
+
+    private class Crowded(val from: String, val told: GroupCallRoom, val at: Long)
+
+    /** Someone has gone: whoever had no place here comes in, if they still wait for a connection. */
+    private fun placeFree() {
+        val waiting = crowded ?: return
+        crowded = null
+        if (world.now() - waiting.at in 0..CONNECT_MS) admit(waiting.from, waiting.told)
+    }
+
+    /** In the call and known, but with no connection begun. */
+    private fun unheard(): List<String> {
+        val known = world.members()
+        return room.seated.map { it.userId }.filter { it != me && it in known && status[it] == null }
+    }
+
+    /**
+     * Connects to them. Whoever came later calls: this phone, if they were here before it ([told]'s
+     * seats) and it has only now got their keys, or had lost them.
+     */
+    private fun meet(told: GroupCallRoom) {
+        val callFirst = told.toCall(me)
+        for (person in unheard()) {
+            if (person in callFirst) {
+                begun += person
+                connect(person).call()
+            } else {
+                expect(person)
+            }
+        }
+    }
+
+    /** Not coming back: no longer someone who may still talk where this phone doesn't hear it. */
+    private fun forgetCutOff(userId: String) {
+        cutOffFrom = cutOffFrom?.without(userId)?.takeIf { it.without(me).seated.isNotEmpty() }
+    }
+
     private fun onLeave(from: String) {
         ringing -= from
+        forgetCutOff(from)
         if (phase == GroupCallPhase.RINGING) {
             room = room.without(from)
             if (room.seated.isEmpty()) end(GroupCallEnding.OVER)
@@ -342,6 +474,9 @@ internal class GroupCallSession private constructor(
         }
         // They told the whole group themselves.
         drop(from)
+        justLeft[from] = world.now()
+        doubted -= from
+        placeFree()
         if (ringing.isEmpty() && room.seated.size == 1 && _view.value.connectedAt == null && phase == GroupCallPhase.IN) {
             return end(GroupCallEnding.NO_ANSWER)
         }
@@ -354,6 +489,11 @@ internal class GroupCallSession private constructor(
         if (phase == GroupCallPhase.JOINING || !room.has(from)) {
             val waiting = early.getOrPut(from) { mutableListOf() }
             if (waiting.size < MAX_EARLY) waiting += p
+            if (p.kind == OFFER && phase == GroupCallPhase.IN) {
+                // Back in the call: they say so after they left, as each one's signals come in order.
+                justLeft -= from
+                doubted.remove(from)?.let { (teller, told) -> admit(teller, told) }
+            }
             return
         }
         pass(from, p)
@@ -382,13 +522,32 @@ internal class GroupCallSession private constructor(
         for (from in early.keys.filter { room.has(it) }) early.remove(from)?.forEach { pass(from, it) }
     }
 
-    /** The members changed: someone removed from the group, or blocked, is no longer in its call. */
+    /**
+     * The members changed: someone removed from the group, or blocked, is no longer in its call. Someone
+     * whose keys have come only now may be in it: those who are in it are asked how it stands.
+     */
     fun onMembersChanged() {
         if (phase == GroupCallPhase.OVER) return
         val members = world.members()
         ringing.retainAll(members)
-        val gone = room.seated.map { it.userId }.filter { it != me && it !in members }
+        val new = members - before
+        val removed = before - members
+        before = members
+        if (phase == GroupCallPhase.IN && new.isNotEmpty()) {
+            room.seated.filter { it.userId != me }.forEach { send(it.userId, ASK) }
+            scope.launch {
+                delay(ASK_WAIT_MS)
+                // Nobody answered: as far as this phone knows, they are in it.
+                if (phase == GroupCallPhase.IN) meet(room)
+            }
+            // This phone still rings the group: them too.
+            if (ringTimer?.isActive == true && !room.isFull) new.filterNot(room::has).forEach { ring(it) }
+        }
+        // Not those whose keys this phone never knew: they're in the call all the same.
+        val gone = room.seated.map { it.userId }.filter { it in removed }
         gone.forEach(::drop)
+        removed.forEach(::forgetCutOff)
+        if (gone.isNotEmpty() && phase == GroupCallPhase.IN) placeFree()
         early.keys.retainAll(members)
         if (phase == GroupCallPhase.RINGING && room.seated.isEmpty()) return end(GroupCallEnding.OVER)
         if (gone.isNotEmpty() && phase == GroupCallPhase.IN && room.seatGiver == me) tellMembers()
@@ -402,6 +561,7 @@ internal class GroupCallSession private constructor(
         if (up) {
             lossTimers.remove(userId)?.cancel()
             status[userId] = PersonStatus.CONNECTED
+            cutOffFrom = null
             if (_view.value.connectedAt == null) _view.value = _view.value.copy(connectedAt = world.now())
             if (iAmMuted) send(userId, MUTED) { copy(muted = true) }
         } else {
@@ -433,9 +593,13 @@ internal class GroupCallSession private constructor(
             delay(after)
             lossTimers.remove(userId)
             lostSomeone = true
+            val before = room
+            before.seated.firstOrNull { it.userId == userId }?.let { lostSeats[userId] = it.seat }
             drop(userId)
+            if (PersonStatus.CONNECTED !in status.values && cutOffFrom == null) cutOffFrom = before
             // With nobody left on the line, this phone may be the one cut off: its word would hide a call that goes on.
             if (room.seatGiver == me && PersonStatus.CONNECTED in status.values) tellMembers()
+            placeFree()
             watchAlone()
             show()
         }
@@ -454,6 +618,7 @@ internal class GroupCallSession private constructor(
     /** Nobody else left, and nobody ringing: the call ends, after a moment for someone to come back. */
     private fun watchAlone() {
         if (phase != GroupCallPhase.IN) return
+        if (telling == null) telling = scope.launch { keepTelling() }
         // Without those this phone has no connection to: blocked, or with keys it doesn't know.
         val known = world.members()
         if (room.seated.any { it.userId in known } || ringing.isNotEmpty()) {
@@ -472,6 +637,17 @@ internal class GroupCallSession private constructor(
     /** Everyone in the group: those in the call connect to who came, the others see it on their bar. */
     private fun tellMembers() = world.members().forEach { send(it, STATE) { copy(seated = room.toWire()) } }
 
+    /**
+     * Again from time to time: a phone that was off, or whose app was restarted, has no other way to
+     * hear that there is a call. The relay keeps the news for two minutes.
+     */
+    private suspend fun keepTelling() {
+        while (true) {
+            delay(TELL_AGAIN_MS)
+            if (phase == GroupCallPhase.IN && room.seatGiver == me && PersonStatus.CONNECTED in status.values) tellMembers()
+        }
+    }
+
     private fun send(to: String, kind: String, more: GroupCallPayload.() -> GroupCallPayload = { this }) {
         // Nothing to someone the user blocked, also when another phone says they're in the call.
         if (to in world.members()) world.send(to, GroupCallPayload(kind = kind, groupId = groupId, sentAt = world.now()).more())
@@ -481,7 +657,7 @@ internal class GroupCallSession private constructor(
         if (phase == GroupCallPhase.OVER) return
         val others = room.without(me).seated.map { it.userId }
         if (phase == GroupCallPhase.IN) {
-            if (others.isEmpty() && !lostSomeone) {
+            if (others.isEmpty() && !lostSomeone && strangers.isEmpty()) {
                 // The last one out: the bar goes, and phones that still ring stop.
                 world.members().forEach { send(it, STATE) { copy(seated = emptyList()) } }
             } else {
@@ -498,6 +674,7 @@ internal class GroupCallSession private constructor(
         (lossTimers.values + listOfNotNull(aloneTimer, ringTimer)).forEach { it.cancel() }
         lossTimers.clear()
         early.clear()
+        telling?.cancel()
     }
 
     private fun show() {
@@ -506,7 +683,7 @@ internal class GroupCallSession private constructor(
         val inCall = room.seated.filter { it.userId in known }.map {
             Person(it.userId, status[it.userId] ?: PersonStatus.CONNECTING, it.userId in muted)
         }
-        val rung = if (room.isFull) emptyList() else ringing.filterNot { room.has(it) }.map { Person(it, PersonStatus.RINGING) }
+        val rung = ringing.filterNot { room.has(it) }.map { Person(it, PersonStatus.RINGING) }
         _view.value = _view.value.copy(people = inCall + rung)
     }
 
@@ -521,6 +698,11 @@ internal class GroupCallSession private constructor(
         const val ALONE_MS = 15_000L
         /** How long this phone tries to get a seat. */
         const val JOIN_MS = 40_000L
+        /** Within the time the relay keeps a signal for a phone that is off. */
+        const val TELL_AGAIN_MS = 90_000L
+        private const val JUST_LEFT_MS = 10_000L
+        private const val MAX_COMEBACKS = 3
+        private const val ASK_WAIT_MS = 3_000L
         private const val ASK_AGAIN_MS = 2_000L
         /** How often each person is asked for a seat before the call counts as gone. */
         private const val ASK_ROUNDS = 3

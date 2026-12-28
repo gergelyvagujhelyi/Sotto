@@ -1153,11 +1153,14 @@ class GroupRepositoryImpl @Inject constructor(
         groupDao.replaceMembers(roster.groupId, members)
         if (previous != null) recordChanges(roster.groupId, previous, roster, oldStatus, newStatus, members, oldMembers)
         members.filter { it.keyState == GroupKeyState.MISMATCH.wire && oldMembers[it.userId]?.keyState != GroupKeyState.MISMATCH.wire }
-            .forEach { addEvent(roster.groupId, GroupEvent(GroupEvent.KEYS_MISMATCH, listOf(it.userId), listOf(nameOf(roster.groupId, it.userId)))) }
+            .forEach { showKeysMismatch(roster.groupId, it.userId) }
         if (newStatus == GroupStatus.ENDED || newStatus == GroupStatus.REMOVED || newStatus == GroupStatus.REJECTED) {
             groupDao.deleteHeldForGroup(roster.groupId)
         }
     }
+
+    override suspend fun showKeysMismatch(groupId: String, userId: String) =
+        addEvent(groupId, GroupEvent(GroupEvent.KEYS_MISMATCH, listOf(userId), listOf(nameOf(groupId, userId))))
 
     /** Events for what changed from [old] to [new]. */
     private suspend fun recordChanges(

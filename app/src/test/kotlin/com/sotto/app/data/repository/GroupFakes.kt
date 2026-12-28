@@ -90,6 +90,13 @@ class FakeGroupDao : GroupDao {
     override suspend fun getMemberships(userId: String) = members.values.filter { it.userId == userId }
     override suspend fun upsertMembers(members: List<GroupMemberEntity>) { members.forEach { this.members[it.groupId to it.userId] = it } }
     override suspend fun deleteMembers(groupId: String) { members.keys.removeAll { it.first == groupId } }
+    override suspend fun setPendingKeyState(groupId: String, userId: String, fingerprint: String, keyState: String): Int {
+        val m = getMember(groupId, userId)?.takeIf { it.fingerprint == fingerprint && it.keyState == "pending" } ?: return 0
+        setKeyState(m.groupId, m.userId, keyState)
+        return 1
+    }
+    override suspend fun sharesActiveGroup(userId: String): Boolean =
+        members.values.any { it.userId == userId && it.status == "active" && groups[it.groupId]?.status == "active" }
     override suspend fun setKeyState(groupId: String, userId: String, keyState: String) {
         members[groupId to userId]?.let { members[groupId to userId] = it.copy(keyState = keyState) }
     }

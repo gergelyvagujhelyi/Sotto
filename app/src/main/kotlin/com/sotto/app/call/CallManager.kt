@@ -67,6 +67,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import com.sotto.app.call.group.groupCallState
 import com.sotto.app.call.group.groupEndStatus
+import com.sotto.app.call.group.recordsGroupCall
 import org.webrtc.IceCandidate
 import org.webrtc.PeerConnection
 import java.security.SecureRandom
@@ -128,6 +129,7 @@ class CallManager @Inject constructor(
         // failed to go out since: tried as the app starts, and again whenever the relay socket
         // connects or a network comes back, as long as it's still worth sending.
         scope.launch { sendOwedEndSignals() }
+        scope.launch { groupCalls.sendOwedEnds() }
         scope.launch {
             merge(
                 webSocketClient.connected.filter { it },
@@ -888,7 +890,13 @@ class CallManager @Inject constructor(
                     "call_hangup", "call_reject", "call_busy" -> {
                         val state = _callState.value
                         if (state == null || signal.senderId != state.peerId || signal.callId != state.callId) {
+                            if (signal.signalType == "call_hangup" && state?.group != null && state.callId == signal.callId) {
+                                groupCalls.onHangup(signal.senderId, signal.callId)
+                                return@launch
+                            }
                             if (signal.signalType == "call_hangup" && state?.callId != signal.callId) {
+                                // Or a group's ring that isn't shown yet.
+                                groupCalls.onHangup(signal.senderId, signal.callId)
                                 // Possibly overtook its own offer (offline buffer flush,
                                 // concurrent verification): remember it for that offer.
                                 callsEndedBeforeOffer[earlyKey] = now
@@ -1837,7 +1845,9 @@ class CallManager @Inject constructor(
     /** After a move to another network each connection looks for a new way, and the relay's socket is made again. */
     private suspend fun watchNetworkForGroup(callId: String) {
         val tracker = NetworkChangeTracker()
-        networkMonitor.defaultNetwork.takeWhile { groupCallLive(callId) }.collect { network ->
+        // Left and joined again: the new stay watches for itself.
+        val stay = groupStays
+        networkMonitor.defaultNetwork.takeWhile { groupStays == stay && groupCallLive(callId) }.collect { network ->
             val event = tracker.update(network)
             if (event != NetworkEvent.SWITCHED && event != NetworkEvent.RESTORED) return@collect
             logInfo("Network changed during the group call")
@@ -1847,6 +1857,8 @@ class CallManager @Inject constructor(
     }
 
     private inner class GroupHost : com.sotto.app.call.group.GroupCallHost {
+        override val connected get() = webSocketClient.connected
+
         override fun busy(except: String?): Boolean = _callState.value?.let { !it.status.isOver && it.callId != except } == true
 
         override fun waitsFor(callId: String): Boolean = groupCallLive(callId)
@@ -1877,7 +1889,7 @@ class CallManager @Inject constructor(
             val ending = view.ending
             if (ending != null) {
                 _callState.value = before.copy(group = before.group?.copy(people = emptyList(), full = ending == com.sotto.app.call.group.GroupCallEnding.FULL))
-                endCall(groupEndStatus(ending, before.direction), callId, record = ending != com.sotto.app.call.group.GroupCallEnding.GAVE_WAY)
+                endCall(groupEndStatus(ending, before.direction), callId, record = recordsGroupCall(ending, before.direction, call.session.wasIn, call.session.wasAnswered))
                 return
             }
             val names = call.names()
@@ -1894,7 +1906,10 @@ class CallManager @Inject constructor(
                 else -> callSounds.stopLoop()
             }
             if (now.reconnecting && !before.reconnecting) callSounds.prepare()
-            if (before.reconnecting && !now.reconnecting && now.group?.people?.isNotEmpty() == true) callSounds.playReconnected()
+            // Someone is heard again: not when the lost one was given up, or somebody else comes in.
+            if (before.reconnecting && !now.reconnecting && view.people.any { it.status == com.sotto.app.call.group.PersonStatus.CONNECTED }) {
+                callSounds.playReconnected()
+            }
         }
 
         override suspend fun openAudio(callId: String, groupId: String): CallAudio {
@@ -1924,6 +1939,9 @@ class CallManager @Inject constructor(
         try {
             missedCallLock.withLock {
                 val me = keyManager.getUserId() ?: return
+                // A chat the user deleted meanwhile stays deleted.
+                val status = groupDao.get(call.peerId)?.status ?: return
+                if (status == com.sotto.app.domain.model.GroupStatus.REJECTED.wire) return
                 val now = System.currentTimeMillis()
                 val id = "call-${call.callId}"
                 val wasConnected = call.connectedAt != null
@@ -1936,7 +1954,7 @@ class CallManager @Inject constructor(
                     MessageEntity(
                         id = id,
                         conversationId = call.peerId,
-                        senderId = if (isOutgoing) me else group.ringerId,
+                        senderId = earlier?.senderId ?: if (isOutgoing) me else group.ringerId,
                         recipientId = "",
                         encryptedBody = ByteArray(0),
                         nonce = ByteArray(0),

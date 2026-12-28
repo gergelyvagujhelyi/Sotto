@@ -84,4 +84,7 @@ interface GroupRepository {
      * from [flushOutbox]: they may take months, and its waiting would hold up everybody else's copies.
      */
     suspend fun flushOutdated(): Boolean
+
+    /** Says in the group's chat that [userId]'s keys aren't those the admin vouched for. */
+    suspend fun showKeysMismatch(groupId: String, userId: String)
 }

@@ -25,6 +25,8 @@ class GroupCallSessionTest {
         val phones = names.associateWith { Phone(it) }
         /** Phones whose signals and connections are gone. */
         val off = mutableSetOf<String>()
+        /** Whose connections never come up, though their signals do. */
+        val noAudio = mutableSetOf<String>()
         var delayMs: (from: String, to: String) -> Long = { _, _ -> 50 }
         val open = mutableSetOf<Set<String>>()
         operator fun get(name: String) = phones.getValue(name)
@@ -32,6 +34,8 @@ class GroupCallSessionTest {
         inner class Phone(val name: String) : GroupCallWorld {
             var session: GroupCallSession? = null
             var rang = false
+            /** Somebody said the call is over. */
+            var toldOver = false
             var calls = 0
             /** The room its bar would show; null: no call. */
             var bar: GroupCallRoom? = null
@@ -41,6 +45,7 @@ class GroupCallSessionTest {
             var blocked = emptySet<String>()
             override fun members() = this@Net.members - name - blocked
             override fun now() = scope.currentTime + 1
+            private fun payload(kind: String) = GroupCallPayload(kind = kind, groupId = group, sentAt = now())
             override fun send(to: String, payload: GroupCallPayload) {
                 val wire = GroupCallCodec.encode(payload)
                 scope.backgroundScope.launch {
@@ -54,9 +59,14 @@ class GroupCallSessionTest {
             }
 
             fun receive(from: String, p: GroupCallPayload) {
+                if (p.kind == GroupCallPayload.STATE && p.room("c.1") == null) toldOver = true
                 if (p.kind == GroupCallPayload.STATE) bar = p.room("c.1")
                 if (p.kind == GroupCallPayload.LEAVE) bar = bar?.without(from)?.takeIf { it.seated.isNotEmpty() }
                 val current = session
+                if (p.kind == GroupCallPayload.ASK) {
+                    if (current?.view?.value?.phase == GroupCallPhase.IN) send(from, payload(GroupCallPayload.STATE).copy(seated = current.seated.toWire()))
+                    return
+                }
                 if (p.kind == GroupCallPayload.RING && current == null) {
                     rang = true
                     session = GroupCallSession.invited(name, group, p.room("c.1")!!, this, scope.backgroundScope)
@@ -80,6 +90,7 @@ class GroupCallSessionTest {
 
                 override fun onSignal(payload: GroupCallPayload) {
                     if (payload.kind == GroupCallPayload.OFFER) send(userId, signal(GroupCallPayload.ANSWER))
+                    if (name in noAudio || userId in noAudio) return
                     if (payload.kind == GroupCallPayload.OFFER || payload.kind == GroupCallPayload.ANSWER) {
                         open += pair
                         session!!.onLink(userId, up = true)
@@ -539,5 +550,263 @@ class GroupCallSessionTest {
         net["cecilia"].session!!.join()
         wait(1_000)
         assertTrue(net["cecilia"].view.people.single { it.userId == "bjorn" }.muted)
+    }
+
+    @Test
+    fun `someone whose keys come only during the call is heard then`() = runTest {
+        val net = Net(this, "a", "c", "d")
+        // c doesn't have d's keys.
+        net["c"].blocked = setOf("d")
+        net["a"].start()
+        advanceTimeBy(1_000)
+        net["c"].session!!.join()
+        advanceTimeBy(2_000)
+        net["d"].session!!.join()
+        advanceTimeBy(2_000)
+        assertEquals(setOf("a"), net["c"].connected)
+        // The keys come: d called this phone when it came in, and that signal is sent again.
+        net["c"].blocked = emptySet()
+        net["c"].session!!.onMembersChanged()
+        advanceTimeBy(1_000)
+        assertTrue("d" in net["c"].view.people.map { it.userId })
+    }
+
+    @Test
+    fun `someone already in the call is called once their keys come`() = runTest {
+        val net = Net(this, "a", "u", "c")
+        net["c"].blocked = setOf("u")
+        net["a"].start()
+        advanceTimeBy(1_000)
+        net["u"].session!!.join()
+        advanceTimeBy(2_000)
+        net["c"].session!!.join()
+        advanceTimeBy(2_000)
+        assertEquals(setOf("a"), net["c"].connected)
+        net["c"].blocked = emptySet()
+        net["c"].session!!.onMembersChanged()
+        advanceTimeBy(2_000)
+        assertEquals(setOf("a", "u"), net["c"].connected)
+        assertEquals(setOf("a", "c"), net["u"].connected)
+    }
+
+    @Test
+    fun `someone who left before their keys came isn't shown`() = runTest {
+        val net = Net(this, "a", "b", "u", "c")
+        net["c"].blocked = setOf("u")
+        net["a"].start()
+        advanceTimeBy(1_000)
+        for (name in listOf("b", "u", "c")) {
+            net[name].session!!.join()
+            advanceTimeBy(2_000)
+        }
+        net["u"].session!!.leave()
+        advanceTimeBy(1_000)
+        net["c"].blocked = emptySet()
+        net["c"].session!!.onMembersChanged()
+        advanceTimeBy(1_000)
+        assertEquals(setOf("a", "b"), net["c"].view.people.map { it.userId }.toSet())
+    }
+
+    @Test
+    fun `a phone that was off hears of the call within two minutes`() = runTest {
+        val net = Net(this, "a", "b", "c")
+        net.off += "c"
+        net["a"].start()
+        advanceTimeBy(1_000)
+        net["b"].session!!.join()
+        advanceTimeBy(5_000)
+        net.off -= "c"
+        assertNull(net["c"].bar)
+        advanceTimeBy(GroupCallSession.TELL_AGAIN_MS)
+        assertEquals(setOf("a", "b"), net["c"].bar?.seated?.map { it.userId }?.toSet())
+    }
+
+    @Test
+    fun `whoever is in the call stays in it, though their keys come after the others left`() = runTest {
+        val net = Net(this, "a", "c", "b")
+        net["b"].blocked = setOf("a")
+        net["a"].start()
+        advanceTimeBy(1_000)
+        net["c"].session!!.join()
+        advanceTimeBy(2_000)
+        net["b"].session = GroupCallSession.invited("b", group, net["c"].session!!.seated, net["b"], backgroundScope).also { it.join() }
+        advanceTimeBy(15_000)
+        assertEquals(setOf("c"), net["b"].connected)
+        net["c"].session!!.leave()
+        advanceTimeBy(1_000)
+        net["b"].blocked = emptySet()
+        net["b"].session!!.onMembersChanged()
+        advanceTimeBy(5_000)
+        assertEquals(setOf("a"), net["b"].connected)
+        assertEquals(setOf("b"), net["a"].connected)
+    }
+
+    @Test
+    fun `a member whose keys come while the group still rings is rung too`() = runTest {
+        val net = Net(this, "a", "b", "c")
+        net["a"].blocked = setOf("c")
+        net["a"].start()
+        advanceTimeBy(4_000)
+        assertFalse(net["c"].rang)
+        net["a"].blocked = emptySet()
+        net["a"].session!!.onMembersChanged()
+        advanceTimeBy(1_000)
+        assertTrue(net["c"].rang)
+    }
+
+    @Test
+    fun `two who lost each other, but still hear a third, find each other again`() = runTest {
+        val net = net("astrid", "bjorn", "cecilia")
+        net["astrid"].start()
+        wait(200)
+        net["bjorn"].session!!.join()
+        net["cecilia"].session!!.join()
+        wait(1_000)
+        net["bjorn"].session!!.onLink("astrid", up = false)
+        net["astrid"].session!!.onLink("bjorn", up = false)
+        wait(GroupCallSession.LOSS_MS - 1_000)
+        assertEquals(setOf("cecilia"), net["bjorn"].connected)
+        wait(GroupCallSession.TELL_AGAIN_MS + 2_000)
+        for (name in listOf("astrid", "bjorn", "cecilia")) assertEquals(net.members - name, net[name].connected)
+        // And they agree on who has been in it longest.
+        assertEquals(1, net.members.map { net[it].session!!.seated.seated.associate { s -> s.userId to s.seat } }.toSet().size)
+    }
+
+    @Test
+    fun `someone cut off knows whom to ask about the call`() = runTest {
+        val net = net("astrid", "bjorn", "cecilia")
+        net["astrid"].start()
+        wait(200)
+        net["bjorn"].session!!.join()
+        net["cecilia"].session!!.join()
+        wait(1_000)
+        assertNull(net["astrid"].session!!.cutOffFrom)
+        for (other in listOf("bjorn", "cecilia")) net["astrid"].session!!.onLink(other, up = false)
+        wait(GroupCallSession.LOSS_MS + GroupCallSession.ALONE_MS + 1_000)
+        assertEquals(GroupCallPhase.OVER, net["astrid"].view.phase)
+        assertEquals(net.members, net["astrid"].session!!.cutOffFrom!!.seated.map { it.userId }.toSet())
+    }
+
+    @Test
+    fun `news from before someone left doesn't bring them back, but coming back does`() = runTest {
+        val net = net("astrid", "bjorn", "cecilia")
+        net["astrid"].start()
+        wait(200)
+        net["bjorn"].session!!.join()
+        wait(1_000)
+        net["cecilia"].session!!.join()
+        wait(1_000)
+        val old = net["astrid"].session!!.seated
+        net["cecilia"].session!!.leave()
+        wait(500)
+        net["bjorn"].receive("astrid", GroupCallPayload(kind = GroupCallPayload.STATE, groupId = net["bjorn"].session!!.groupId, sentAt = 1, seated = old.toWire()))
+        wait(100)
+        assertEquals(listOf("astrid"), net["bjorn"].view.people.map { it.userId })
+        net["cecilia"].comeBack()
+        wait(2_000)
+        for (name in net.members) assertEquals(net.members - name, net[name].connected)
+    }
+
+    @Test
+    fun `nobody answers on a bad line - the call isn't said to be over`() = runTest {
+        val net = net("astrid", "bjorn", "cecilia")
+        net["astrid"].start()
+        wait(200)
+        net.off += "bjorn"
+        net["bjorn"].session!!.join()
+        wait(60_000)
+        assertEquals(GroupCallEnding.FAILED, net["bjorn"].view.ending)
+        assertTrue(net["bjorn"].session!!.seated.has("astrid"))
+    }
+
+    @Test
+    fun `someone still heard isn't pushed out by a newcomer`() = runTest {
+        val net = net("astrid", "bjorn", "cecilia", "david", "elin")
+        net["astrid"].start()
+        wait(200)
+        for (name in listOf("bjorn", "cecilia", "david")) {
+            net[name].session!!.join()
+            wait(1_000)
+        }
+        assertEquals(3, net["bjorn"].connected.size)
+        val told = net["astrid"].session!!.seated.without("cecilia").let { room ->
+            room.copy(seated = room.seated + Seated("elin", 5))
+        }
+        val news = GroupCallPayload(kind = GroupCallPayload.STATE, groupId = net["bjorn"].session!!.groupId, sentAt = 1, seated = told.toWire())
+        net["bjorn"].receive("astrid", news)
+        wait(100)
+        assertEquals(setOf("astrid", "cecilia", "david"), net["bjorn"].connected)
+        // She leaves: now there's a place.
+        net["cecilia"].session!!.leave()
+        wait(200)
+        assertTrue(net["bjorn"].view.people.any { it.userId == "elin" })
+    }
+
+    @Test
+    fun `once the call was full nobody is shown as ringing any more`() = runTest {
+        val net = net("astrid", "bjorn", "cecilia", "david", "elin")
+        net["astrid"].start()
+        wait(200)
+        for (name in listOf("bjorn", "cecilia", "david")) net[name].session!!.join()
+        wait(1_000)
+        net["david"].session!!.leave()
+        wait(500)
+        assertEquals(setOf("bjorn", "cecilia"), net["astrid"].view.people.map { it.userId }.toSet())
+        net["bjorn"].session!!.leave()
+        net["cecilia"].session!!.leave()
+        wait(GroupCallSession.ALONE_MS + 1_000)
+        assertEquals(GroupCallPhase.OVER, net["astrid"].view.phase)
+    }
+
+    @Test
+    fun `someone who never got a connection still knows of the call`() = runTest {
+        val net = net("astrid", "bjorn", "cecilia")
+        net["astrid"].start()
+        wait(200)
+        net["bjorn"].session!!.join()
+        wait(1_000)
+        net.noAudio += "cecilia"
+        net["cecilia"].session!!.join()
+        wait(GroupCallSession.CONNECT_MS + GroupCallSession.ALONE_MS + 3_000)
+        assertEquals(GroupCallEnding.OVER, net["cecilia"].view.ending)
+        assertTrue(net["cecilia"].session!!.cutOffFrom!!.has("astrid"))
+        assertEquals(setOf("bjorn"), net["astrid"].connected)
+    }
+
+    @Test
+    fun `someone alone doesn't end the call of people they have blocked`() = runTest {
+        val net = net("astrid", "bjorn", "david", "elin", "frida")
+        net["astrid"].blocked = setOf("david", "elin")
+        net["astrid"].start()
+        wait(200)
+        net["bjorn"].session!!.join()
+        wait(1_000)
+        // Not rung by her: they come in from the bar. She doesn't hear them, so they turn to Bjorn after a while.
+        for (name in listOf("david", "elin")) {
+            net[name].session = GroupCallSession.invited(name, group, net["bjorn"].session!!.seated, net[name], backgroundScope).also { it.join() }
+            wait(20_000)
+        }
+        val room = net["bjorn"].session!!.seated
+        assertTrue(room.has("david") && room.has("elin"))
+        net["bjorn"].session!!.leave()
+        wait(GroupCallSession.RING_MS + GroupCallSession.ALONE_MS + 2_000)
+        assertEquals(GroupCallPhase.OVER, net["astrid"].view.phase)
+        assertEquals(setOf("elin"), net["david"].connected)
+        assertFalse(net["frida"].toldOver)
+    }
+
+    @Test
+    fun `someone given up on who then says they left leaves no call behind`() = runTest {
+        val net = net("astrid", "bjorn")
+        net["astrid"].start()
+        wait(200)
+        net["bjorn"].session!!.join()
+        wait(1_000)
+        net["astrid"].session!!.onLink("bjorn", up = false)
+        wait(GroupCallSession.LOSS_MS + 1_000)
+        assertTrue(net["astrid"].session!!.cutOffFrom!!.has("bjorn"))
+        net["bjorn"].session!!.leave()
+        wait(500)
+        assertNull(net["astrid"].session!!.cutOffFrom)
     }
 }

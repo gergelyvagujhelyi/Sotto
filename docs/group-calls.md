@@ -12,10 +12,20 @@ Voice calls in a group, for up to 4 people at once.
 - **One person's bad connection** shows on their tile only. The call itself says "Reconnecting" only when everyone is lost.
 - **History:** one line in the chat for each call: missed, or how long it lasted.
 - A phone already in a call isn't rung: it gets the bar and a missed call line.
+- If only the phone that gives out seats loses someone in a full call, it may give their seat away while the others still hear them. The others keep who they hear, and connect to the newcomer only once there's a place.
+- A phone that is off for more than two minutes gets no missed call line if the call is over by the time it's back: the relay keeps signals no longer. (A call between two leaves a message for this.)
 
 ## How it works
 
 **Connections.** Each phone holds an encrypted connection to every other phone in the call. There is no media server, so nothing that carries the sound can decrypt it. The phone's microphone is opened once and shared by all connections.
+
+**When a network changes.** The phone that called restarts the connection. The one that answered asks it to (`again`), as only one side may offer. Two people who lost each other for good while both still hear a third try again up to three times, when the one who gives out seats next tells who is in the call.
+
+**When someone is just gone.** Their phone may have died. ICE can say "connected" for a moment after every restart with nobody there, so each phone also watches that audio arrives (muted phones send silence). After 10 seconds without any the person counts as lost, and after 30 more they're dropped.
+
+**When signals get lost.** The relay may write to a phone's connection that is already dead. So each side sends what set a connection up again, the very same bytes, after 5, 11 and 19 seconds if it isn't up by then; a phone that has had a signal ignores it. The one who gives out seats tells the whole group again every 90 seconds who is in the call, so a phone that was off, or whose app was restarted, gets the bar too. That someone left or cancelled is tried for two minutes, so it still goes out when their network comes back; it's kept on disk, for the app may be ended before that.
+
+**Members whose keys are missing.** When someone joins, each phone looks their keys up at the relay. If that fails, the member stays *pending* there and could neither ring that phone nor be rung by it. So the keys are fetched before a call starts or rings (at most 3 seconds, side by side), when a pending member's signal comes in, and while the group's chat is open (`PendingMembers`). Only keys that match the fingerprint the admin vouched for are taken. The relay allows 300 lookups a minute per address (`KEY_LOOKUP_RATE_LIMIT`), apart from the limit for sign-ups and share codes.
 
 **Keys.** Each connection has its own keys, made as in a call between two: the accounts' keys plus one-time X25519 and ML-KEM keys (`FreshCallKeys`). There is no shared group key, so nothing has to be changed when someone leaves. A member's keys are used only if they match the fingerprint in the group's signed roster. All of them, the ML-KEM key too, are stored on the phone; the relay is asked only for a missing one, or when a signature doesn't fit.
 

@@ -31,7 +31,7 @@ from app.models.db import AttachmentRecipient, DeliveryReceipt, Identity, Invite
 from app.services import invites
 from app.services import prekeys as prekey_sets
 from app.services.call_rate_limiter import SlidingWindowLimiter
-from app.services.ip_rate_limiter import check_ip_rate_limit
+from app.services.ip_rate_limiter import check_ip_rate_limit, check_key_lookup_rate_limit
 from app.services.websocket_manager import ws_manager
 from app.models.schemas import (
     BootstrapRequest,
@@ -137,7 +137,7 @@ async def bootstrap_identity(
     return BootstrapResponse(user_id=user_id, share_code=share_code)
 
 
-@router.get("/{user_id}/keys", response_model=KeyBundleResponse, dependencies=[Depends(check_ip_rate_limit), Depends(key_lookup_auth)])
+@router.get("/{user_id}/keys", response_model=KeyBundleResponse, dependencies=[Depends(check_key_lookup_rate_limit), Depends(key_lookup_auth)])
 async def fetch_key_bundle(
     user_id: str = Path(..., pattern=r"^[a-f0-9]{16}$"),
     db: AsyncSession = Depends(get_db),

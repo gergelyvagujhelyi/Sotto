@@ -26,6 +26,14 @@ def test_key_lookup_auth_reaches_the_relay_and_stays_off_by_default():
     assert line.group(1) == "${KEY_LOOKUP_AUTH:-false}"
 
 
+def test_the_limits_per_address_reach_the_relay_with_the_apps_defaults():
+    from app.services import ip_rate_limiter
+
+    env = _server_environment()
+    assert f"IP_RATE_LIMIT: ${{IP_RATE_LIMIT:-{ip_rate_limiter.IP_RATE_LIMIT}}}" in env
+    assert f"KEY_LOOKUP_RATE_LIMIT: ${{KEY_LOOKUP_RATE_LIMIT:-{ip_rate_limiter.KEY_LOOKUP_RATE_LIMIT}}}" in env
+
+
 def test_attachment_settings_reach_the_relay():
     # .env alone does nothing: docker-compose.yml must pass each one on.
     env = _server_environment()

@@ -32,7 +32,7 @@ internal data class GroupCallPayload(
     @SerialName("d") val direct: Int = 0,
     /** [CANDIDATE]: a way to reach the sender. */
     @SerialName("c") val candidate: Candidate? = null,
-    /** [ANSWER], [CANDIDATE] and [RESTART]: which restart of the connection it belongs to. */
+    /** [ANSWER], [CANDIDATE], [RESTART] and [REQUEST]: which restart of the connection it belongs to. */
     @SerialName("n") val generation: Int = 0,
     /** [MUTED]: whether the sender's microphone is off. */
     @SerialName("m") val muted: Boolean? = null,
@@ -61,6 +61,8 @@ internal data class GroupCallPayload(
         const val ANSWER = "answer"
         const val CANDIDATE = "ice"
         const val RESTART = "restart"
+        /** From the one who answered, whose network changed: please restart the connection. */
+        const val REQUEST = "again"
         const val MUTED = "muted"
         const val MAX_SDP = 40_000
         const val MAX_CANDIDATE = 1_000
@@ -92,7 +94,7 @@ internal object GroupCallCodec {
             GroupCallPayload.RING, GroupCallPayload.SEAT -> peopleOk && p.room("x") != null
             // Empty: the call is over.
             GroupCallPayload.STATE -> peopleOk && (people.isNullOrEmpty() || p.room("x") != null)
-            GroupCallPayload.ASK, GroupCallPayload.JOIN, GroupCallPayload.FULL, GroupCallPayload.LEAVE -> true
+            GroupCallPayload.ASK, GroupCallPayload.REQUEST, GroupCallPayload.JOIN, GroupCallPayload.FULL, GroupCallPayload.LEAVE -> true
             // The audio between two phones always has one-time keys.
             GroupCallPayload.OFFER, GroupCallPayload.ANSWER -> sdpOk && p.fresh != null
             GroupCallPayload.RESTART -> sdpOk && p.generation > 0

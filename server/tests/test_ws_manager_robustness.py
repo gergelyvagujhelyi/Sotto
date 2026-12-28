@@ -232,6 +232,23 @@ async def test_ringing_a_large_group_leaves_the_callers_share_for_other_calls():
     assert mgr._offer_kept("elsa", "alice", "c1")
 
 
+async def test_calling_a_large_group_off_leaves_the_callers_share_for_other_calls():
+    mgr = WebSocketManager()
+    signature = "x" * 4700
+    for call in range(4):
+        for i in range(31):
+            await mgr.relay_call_signal("alice", f"m{i}", "group_ring", f"g{call}", "ring")
+            await mgr.relay_call_signal("alice", f"m{i}", "call_hangup", f"g{call}", "", pqc_signature=signature)
+    kept = [json.loads(p)["type"] for _, p in mgr._pending_call_signals["m30"]]
+    assert kept.count("call_hangup") == 4
+    await mgr.relay_call_signal("alice", "elsa", "call_offer", "c1", "x" * 10_000)
+    assert mgr._offer_kept("elsa", "alice", "c1")
+    # The end of any other call still counts as before.
+    before = sum(n for _, n in mgr._buffered_by_sender["alice"])
+    await mgr.relay_call_signal("alice", "elsa", "call_hangup", "c1", "", pqc_signature=signature)
+    assert sum(n for _, n in mgr._buffered_by_sender["alice"]) > before
+
+
 class BreaksAfter:
     """Socket that takes [ok] messages, then fails every send."""
 

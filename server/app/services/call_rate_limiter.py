@@ -47,6 +47,11 @@ class SlidingWindowLimiter:
             times.append(now)
             return True
 
+    def take_back(self, key: str) -> None:
+        """Forget the last event recorded for ``key``: it was refused elsewhere."""
+        if self._times.get(key):
+            self._times[key].pop()
+
     def reset(self) -> None:
         self._times.clear()
 
@@ -66,7 +71,14 @@ async def allow_call_offer(user_id: str) -> bool:
 
 async def allow_group_ring(user_id: str, recipient_id: str) -> bool:
     """Record a group_ring by ``user_id`` to ``recipient_id``; False if over either limit."""
-    return await _group_rings_to_one.allow(f"{user_id}:{recipient_id}") and await _group_rings.allow(user_id)
+    pair = f"{user_id}:{recipient_id}"
+    if not await _group_rings_to_one.allow(pair):
+        return False
+    if await _group_rings.allow(user_id):
+        return True
+    # Nobody rang: it mustn't count against that phone's own limit.
+    _group_rings_to_one.take_back(pair)
+    return False
 
 
 async def allow_group_signal(user_id: str) -> bool:

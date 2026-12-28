@@ -142,6 +142,9 @@ class WebSocketManager:
         # (caller_id, callee_id, call_id) → when the caller's offer of that call came, for
         # _PENDING_SIGNAL_TTL: which way the call's later signals go (_callee_to_caller).
         self._offered: Dict[tuple[str, str, str], float] = {}
+        # (sender_id, call_id) → when that group call was last rung for: its end goes to every
+        # member as a call_hangup, and is charged to the share of group signals (_charge_sender).
+        self._group_rung: Dict[tuple[str, ...], float] = {}
         # The callee's answer and candidates, for the caller's next socket (_ANSWER_COPY_TTL).
         self._answer_copies = AnswerCopies(
             ttl=_ANSWER_COPY_TTL, per_caller=_ANSWER_COPIES_PER_USER,
@@ -478,6 +481,9 @@ class WebSocketManager:
         """_store_pending_signal for a caller that holds the lock: kept in the same step as what
         the caller did under it (nothing else gets the lock in between)."""
         now = time.monotonic()
+        # The end of a group call: up to 31 at once, which would fill the share for other calls.
+        ends_group_call = signal_type == "call_hangup" and _call_key(_signal_fields(payload)) in self._group_rung
+        charged_as = "group_ring" if ends_group_call else signal_type
         # Stored as if older, so the one expiry check (_PENDING_SIGNAL_TTL) ends it after ttl.
         stored_at = now - (_PENDING_SIGNAL_TTL - min(ttl, _PENDING_SIGNAL_TTL))
         if unless_online and (online := self._ready_sockets(recipient_id)):
@@ -491,11 +497,11 @@ class WebSocketManager:
                 # that isn't connected), and charged as a new signal would be: refreshed for free,
                 # a signal sent over and over would stay without counting against the sender's share.
                 if stored_at > ts + _REFRESH_AFTER and (
-                    not sender_id or self._charge_sender(sender_id, len(payload), now, stored_at, signal_type)
+                    not sender_id or self._charge_sender(sender_id, len(payload), now, stored_at, charged_as)
                 ):
                     pending[i] = (stored_at, p)
                 return []
-        if sender_id and not self._charge_sender(sender_id, len(payload), now, stored_at, signal_type):
+        if sender_id and not self._charge_sender(sender_id, len(payload), now, stored_at, charged_as):
             logger.warning("Signal buffer share used up by %s; dropping %s", sender_id[:8], signal_type)
             return []
         over_users = (
@@ -627,6 +633,8 @@ class WebSocketManager:
             # A phone that exists (it is connected, or the account was checked): offers to made-up
             # ids would push real calls out of what is remembered.
             _note_call(self._offered, (sender_id, recipient_id, call_id))
+            if signal_type == "group_ring":
+                _note_call(self._group_rung, (sender_id, call_id))
         if not sockets:
             # Recipient offline — buffer the signal for delivery when they connect
             # Kept, in one step with looking for a socket once more: the account check took a
@@ -808,8 +816,8 @@ class WebSocketManager:
         )
 
 
-def _note_call(calls: Dict[tuple[str, str, str], float], key: tuple[str, str, str]) -> None:
-    """Remember a call (in _answered or _offered) as of now; the oldest goes past _MAX_ANSWERED_CALLS."""
+def _note_call(calls: Dict[tuple[str, ...], float], key: tuple[str, ...]) -> None:
+    """Remember a call (in _answered, _offered or _group_rung) as of now; the oldest goes past _MAX_ANSWERED_CALLS."""
     calls.pop(key, None)  # noted again: it moves to the end, the newest
     while len(calls) >= _MAX_ANSWERED_CALLS:
         del calls[next(iter(calls))]  # the oldest goes

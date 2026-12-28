@@ -429,6 +429,20 @@ async def test_a_group_calls_signals_leave_the_limit_of_other_calls_alone(client
     _clear_signal_buffer()
 
 
+@pytest.mark.asyncio
+async def test_a_ring_refused_overall_doesnt_use_up_that_phones_share():
+    from app.services.call_rate_limiter import (
+        MAX_GROUP_RINGS_PER_MINUTE, MAX_GROUP_RINGS_TO_ONE_PER_MINUTE, _group_rings, allow_group_ring,
+    )
+
+    for i in range(MAX_GROUP_RINGS_PER_MINUTE):
+        assert await allow_group_ring("alice", f"member{i}")
+    for _ in range(MAX_GROUP_RINGS_TO_ONE_PER_MINUTE + 1):
+        assert not await allow_group_ring("alice", "bob")
+    _group_rings.reset()
+    assert await allow_group_ring("alice", "bob")
+
+
 def test_a_group_ring_called_off_before_the_phone_woke_is_marked_ended():
     import json
     import time

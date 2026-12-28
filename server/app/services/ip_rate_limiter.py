@@ -18,7 +18,6 @@ import ipaddress
 import logging
 import os
 import time
-from collections import defaultdict
 from typing import NamedTuple
 
 from fastapi import HTTPException, Request
@@ -30,6 +29,9 @@ _WORKER_COUNT = max(1, int(os.getenv("UVICORN_WORKERS", "1")))
 # (per-worker * workers) is slightly below the configured value, which is
 # conservative.  E.g. 30 // 4 = 7 per worker → 28 effective vs 30 configured.
 IP_RATE_LIMIT = max(1, int(os.getenv("IP_RATE_LIMIT", "30")) // _WORKER_COUNT)
+# Key lookups by user id: a group of 32 is 31 of them on each phone, and a family's phones share
+# an address. Counted apart, so they don't use up the sign-ups and share codes either.
+KEY_LOOKUP_RATE_LIMIT = max(1, int(os.getenv("KEY_LOOKUP_RATE_LIMIT", "300")) // _WORKER_COUNT)
 IP_RATE_WINDOW = 60  # seconds
 
 
@@ -39,7 +41,8 @@ class _Bucket(NamedTuple):
 
 
 _MAX_BUCKETS = 100_000
-_buckets: dict[str, _Bucket] = defaultdict(lambda: _Bucket(0, time.monotonic()))
+_buckets: dict[str, _Bucket] = {}
+_lookup_buckets: dict[str, _Bucket] = {}
 _lock = asyncio.Lock()
 _last_cleanup = time.monotonic()
 _CLEANUP_INTERVAL = 300  # purge stale entries every 5 min
@@ -85,35 +88,45 @@ def _client_ip(request: Request) -> str:
     return direct_ip
 
 
-async def check_ip_rate_limit(request: Request) -> None:
-    """FastAPI dependency — raises 429 if the IP exceeds the rate limit."""
-    ip = _client_ip(request)
+async def _count(buckets: dict[str, _Bucket], ip: str, limit: int) -> None:
+    """Counts a request from `ip` in `buckets`; raises 429 once it has made `limit` in the window."""
     now = time.monotonic()
 
     async with _lock:
         # Periodic cleanup of stale buckets
         global _last_cleanup
         if now - _last_cleanup > _CLEANUP_INTERVAL:
-            stale = [k for k, v in _buckets.items() if now - v.window_start > IP_RATE_WINDOW]
-            for k in stale:
-                del _buckets[k]
+            for kind in (_buckets, _lookup_buckets):
+                _drop_stale(kind, now)
             _last_cleanup = now
 
         # Cap dictionary size to prevent memory exhaustion
-        if len(_buckets) >= _MAX_BUCKETS and ip not in _buckets:
-            stale = [k for k, v in _buckets.items() if now - v.window_start > IP_RATE_WINDOW]
-            for k in stale:
-                del _buckets[k]
-            if len(_buckets) >= _MAX_BUCKETS:
+        if len(buckets) >= _MAX_BUCKETS and ip not in buckets:
+            _drop_stale(buckets, now)
+            if len(buckets) >= _MAX_BUCKETS:
                 raise HTTPException(status_code=429, detail="Too many requests")
 
-        bucket = _buckets[ip]
-        if now - bucket.window_start > IP_RATE_WINDOW:
-            # New window
-            _buckets[ip] = _Bucket(1, now)
+        bucket = buckets.get(ip)
+        if bucket is None or now - bucket.window_start > IP_RATE_WINDOW:
+            buckets[ip] = _Bucket(1, now)
             return
 
-        if bucket.count >= IP_RATE_LIMIT:
+        if bucket.count >= limit:
             raise HTTPException(status_code=429, detail="Too many requests")
 
-        _buckets[ip] = _Bucket(bucket.count + 1, bucket.window_start)
+        buckets[ip] = _Bucket(bucket.count + 1, bucket.window_start)
+
+
+def _drop_stale(buckets: dict[str, _Bucket], now: float) -> None:
+    for k in [k for k, v in buckets.items() if now - v.window_start > IP_RATE_WINDOW]:
+        del buckets[k]
+
+
+async def check_ip_rate_limit(request: Request) -> None:
+    """FastAPI dependency for sign-ups and share codes: raises 429 if the IP exceeds the rate limit."""
+    await _count(_buckets, _client_ip(request), IP_RATE_LIMIT)
+
+
+async def check_key_lookup_rate_limit(request: Request) -> None:
+    """FastAPI dependency for key lookups by user id, which have their own, higher limit."""
+    await _count(_lookup_buckets, _client_ip(request), KEY_LOOKUP_RATE_LIMIT)

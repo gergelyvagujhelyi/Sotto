@@ -160,6 +160,13 @@ interface GroupDao {
     @Query("UPDATE group_members SET keyState = :keyState WHERE groupId = :groupId AND userId = :userId")
     suspend fun setKeyState(groupId: String, userId: String, keyState: String)
 
+    /** Only while they still wait for the keys of [fingerprint]: the list may have changed meanwhile. Returns how many changed. */
+    @Query(
+        "UPDATE group_members SET keyState = :keyState WHERE groupId = :groupId AND userId = :userId " +
+            "AND fingerprint = :fingerprint AND keyState = 'pending'",
+    )
+    suspend fun setPendingKeyState(groupId: String, userId: String, fingerprint: String, keyState: String): Int
+
     @Query("UPDATE group_members SET status = 'gone' WHERE userId = :userId")
     suspend fun markGoneEverywhere(userId: String)
 
@@ -172,6 +179,13 @@ interface GroupDao {
     /** Emits whenever any member row changes (for lists that show member counts). */
     @Query("SELECT COUNT(*) FROM group_members WHERE status = 'active'")
     fun observeMemberChanges(): Flow<Int>
+
+    /** Whether [userId] is in a group with the user that is still going. */
+    @Query(
+        "SELECT EXISTS (SELECT 1 FROM group_members m JOIN groups g ON g.id = m.groupId " +
+            "WHERE m.userId = :userId AND m.status = 'active' AND g.status = 'active')",
+    )
+    suspend fun sharesActiveGroup(userId: String): Boolean
 
     // ── Outbox ────────────────────────────────────────────────────────────
 

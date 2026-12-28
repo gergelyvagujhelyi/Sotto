@@ -1,13 +1,19 @@
 package com.sotto.app.call.group
 
+import android.os.SystemClock
 import com.sotto.app.call.CallAudio
 import com.sotto.app.call.FreshCallKeys
 import com.sotto.app.call.IceCandidateDto
 import com.sotto.app.call.IceCandidateGate
+import com.sotto.app.call.PEER_UNREACHABLE_MS
+import com.sotto.app.call.PeerAudioWatch
 import com.sotto.app.call.RestartNegotiator
 import com.sotto.app.call.WebRtcEngine
+import com.sotto.app.call.isLocalNetworkAddress
+import com.sotto.app.call.isTurnUrl
 import com.sotto.app.call.selectIceServers
 import com.sotto.app.call.turnCredentialExpiresSoon
+import com.sotto.app.data.remote.dto.CallSignalRequest
 import com.sotto.app.data.remote.dto.IceServerDto
 import com.sotto.app.util.Diag
 import kotlinx.coroutines.CancellationException
@@ -23,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.PeerConnection
 
 /** What a connection needs of the call it belongs to. */
@@ -33,8 +40,18 @@ internal interface GroupLinkHost {
     suspend fun iceServers(fresh: Boolean): List<IceServerDto>
     /** This phone may show [userId] its addresses: Direct calls on, and someone the user added or accepted. */
     suspend fun mayGoDirect(userId: String): Boolean
-    /** What the audio's keys start from: made with the offer's encryption. The link wipes it. */
-    fun send(userId: String, payload: GroupCallPayload, sealed: (GroupSignalBox.LinkKeys) -> Unit = { it.wipe() })
+    /**
+     * [sealed]: what the audio's keys start from, made with the offer's encryption. The link wipes it.
+     * [sent]: gets the signal as it goes out, for [repeat].
+     */
+    fun send(
+        userId: String,
+        payload: GroupCallPayload,
+        sent: ((CallSignalRequest) -> Unit)?,
+        sealed: (GroupSignalBox.LinkKeys) -> Unit = { it.wipe() },
+    )
+    /** Sends the very same signals again, while [still]: a phone that has had one ignores it. */
+    fun repeat(userId: String, signals: List<CallSignalRequest>, still: () -> Boolean)
     fun payload(kind: String): GroupCallPayload
     fun micOn(): Boolean
     /** The keys that came with [offer]; null when they are gone. */
@@ -48,7 +65,7 @@ internal interface GroupLinkHost {
 
 /**
  * The connection to one other person in a group call: as in a call between two, encrypted frame by
- * frame with keys only the two phones have, and through the relay unless both agreed to go direct.
+ * frame with keys only the two phones have, and through the relay unless it may go direct.
  * The one who calls also restarts it when it breaks. Used on the main thread.
  */
 internal class WebRtcGroupLink(
@@ -69,10 +86,25 @@ internal class WebRtcGroupLink(
     private var offered: FreshCallKeys.Pending? = null
     private var offerKeys: GroupSignalBox.LinkKeys? = null
     private var proposedDirect = false
+    private var directCandidates = 0
+    private var isDirect = false
+    /** Their addresses on a local network, from their candidates. */
+    private val theirLan = LinkedHashSet<String>()
     private var restartJob: Job? = null
+    private var requestJob: Job? = null
+    /** The network changed before there was a connection to restart. */
+    private var restartOnceSetUp = false
     private var closed = false
     private val isCaller get() = offeredOnce
     private var offeredOnce = false
+    /** What set the connection up, until it's there: see [repeatUntilUp]. */
+    private val setUp = mutableListOf<CallSignalRequest>()
+    private var wasUp = false
+    /** What ICE says. */
+    private var isUp = false
+    /** Their audio arrives: see [watchAudio]. */
+    private var isHeard = true
+    private var audioWatch: Job? = null
 
     override fun call() {
         offeredOnce = true
@@ -86,9 +118,10 @@ internal class WebRtcGroupLink(
             // The microphone sends nothing before the answer brings the audio's key.
             engine.enableFrameEncryption(ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }, salt())
             val sdp = engine.createOffer()
-            host.send(userId, host.payload(GroupCallPayload.OFFER).copy(sdp = sdp, fresh = ours.offer, direct = if (proposedDirect) 1 else 0)) {
+            host.send(userId, host.payload(GroupCallPayload.OFFER).copy(sdp = sdp, fresh = ours.offer, direct = if (proposedDirect) 1 else 0), ::keep) {
                 if (closed) it.wipe() else offerKeys = it
             }
+            repeatUntilUp()
             renewLater()
         }
     }
@@ -98,7 +131,16 @@ internal class WebRtcGroupLink(
             GroupCallPayload.OFFER -> onOffer(payload)
             GroupCallPayload.ANSWER -> step("answer") { onAnswer(payload) }
             GroupCallPayload.RESTART -> step("restart", fatal = false) { onRestart(payload) }
+            GroupCallPayload.REQUEST -> {
+                // Not if a newer offer than the one they know is on its way.
+                val onItsWay = restarts?.let { it.isRetransmitting && it.currentGen > payload.generation } == true
+                if (!onItsWay) restartSoon(0, anew = true)
+            }
             GroupCallPayload.CANDIDATE -> payload.candidate?.let {
+                // The path in use may not name their address (peer-reflexive): kept for the TDLS guard.
+                com.sotto.app.call.candidateAddress(it.sdp)?.takeIf(::isLocalNetworkAddress)?.let { address ->
+                    if (theirLan.size < MAX_LAN && theirLan.add(address) && isDirect) host.wentDirect(address)
+                }
                 val candidate = IceCandidateDto(it.mid, it.line, it.sdp, payload.generation)
                 if (gate.offer(candidate)) engine?.addIceCandidate(it.mid, it.line, it.sdp)
             }
@@ -122,10 +164,29 @@ internal class WebRtcGroupLink(
                     ours.mediaKey.fill(0)
                 }
                 val sdp = engine.handleRemoteOffer(checkNotNull(p.sdp))
-                applied(0)
-                host.send(userId, host.payload(GroupCallPayload.ANSWER).copy(sdp = sdp, fresh = ours.answer, direct = if (direct) 1 else 0))
+                setUpDone()
+                host.send(userId, host.payload(GroupCallPayload.ANSWER).copy(sdp = sdp, fresh = ours.answer, direct = if (direct) 1 else 0), ::keep)
+                repeatUntilUp()
             } finally {
                 keys.wipe()
+            }
+        }
+    }
+
+    private fun keep(signal: CallSignalRequest) {
+        if (!wasUp && !closed) setUp += signal
+    }
+
+    /**
+     * The other phone's connection to the relay may be dead without the relay knowing: then what it is
+     * told goes nowhere, and nothing else would bring it. Later there's a restart, which repeats itself.
+     */
+    private fun repeatUntilUp() {
+        scope.launch {
+            for (wait in REPEAT_AFTER_MS) {
+                delay(wait)
+                if (wasUp) return@launch
+                host.repeat(userId, setUp.toList()) { !wasUp && !closed }
             }
         }
     }
@@ -150,8 +211,18 @@ internal class WebRtcGroupLink(
             keys.wipe()
         }
         engine.handleRemoteAnswer(checkNotNull(p.sdp))
-        applied(0)
-        if (proposedDirect && p.direct == 1) engine.setIceTransportsType(PeerConnection.IceTransportsType.ALL)
+        setUpDone()
+        if (proposedDirect && p.direct == 1) goDirect(engine)
+    }
+
+    private fun goDirect(engine: WebRtcEngine) {
+        directCandidates = 0
+        if (!engine.setIceTransportsType(PeerConnection.IceTransportsType.ALL)) return
+        // If WebRTC doesn't hand out the candidates it held back, a restart gathers them anew (as in a call between two).
+        scope.launch {
+            delay(DIRECT_CHECK_MS)
+            if (directCandidates == 0) restartSoon(0, anew = true)
+        }
     }
 
     private suspend fun onRestart(p: GroupCallPayload) {
@@ -169,7 +240,8 @@ internal class WebRtcGroupLink(
             RestartNegotiator.OfferAction.RESEND_ANSWER -> engine.localDescriptionSdp()?.let { sendRestart(p.generation, it) }
             RestartNegotiator.OfferAction.APPLY -> {
                 // Only the caller restarts to renew: this phone's have to last until it does so again.
-                renewServers(engine, ANSWER_RENEW_MARGIN_S)
+                // But no sound comes before the answer: with some time left on them, it doesn't wait long.
+                if (expiring()) renewServers(engine) else withTimeoutOrNull(ANSWER_RENEW_WAIT_MS) { renewServers(engine, ANSWER_RENEW_MARGIN_S) }
                 localGen = p.generation
                 val answer = engine.handleRemoteOffer(sdp)
                 restarts.offerApplied(p.generation)
@@ -179,11 +251,49 @@ internal class WebRtcGroupLink(
         }
     }
 
-    /** The phone's network changed: the one who called looks for a new way at once. */
-    fun onNetworkChanged() = restartSoon(NETWORK_GRACE_MS)
+    /** The phone's network changed: the one who called looks for a new way at once, the other asks for it. */
+    fun onNetworkChanged() {
+        restartSoon(NETWORK_GRACE_MS, anew = true)
+        askForRestart(NETWORK_GRACE_MS, anew = true)
+    }
 
-    private fun restartSoon(after: Long) {
-        if (!isCaller || closed || gate.appliedGen < 0 || restartJob?.isActive == true) return
+    /** Only the one who called restarts, so the two never offer at once. Asked again until its offer comes. */
+    private fun askForRestart(after: Long, anew: Boolean = false) {
+        if (noteIfSettingUp(anew)) return
+        if (offeredOnce || closed || (requestJob?.isActive == true && !anew)) return
+        requestJob?.cancel()
+        requestJob = scope.launch {
+            delay(after)
+            if (isUp && !anew) return@launch
+            val known = localGen
+            for (wait in REQUEST_AGAIN_MS) {
+                host.send(userId, host.payload(GroupCallPayload.REQUEST).copy(generation = known), sent = null)
+                delay(wait)
+                if (localGen > known) return@launch
+            }
+        }
+    }
+
+    /** While the connection is set up there's nothing to restart yet: made up for once there is. */
+    private fun noteIfSettingUp(anew: Boolean): Boolean {
+        if (gate.appliedGen >= 0) return false
+        if (anew) restartOnceSetUp = true
+        return true
+    }
+
+    private fun setUpDone() {
+        applied(0)
+        if (!restartOnceSetUp) return
+        restartOnceSetUp = false
+        restartSoon(NETWORK_GRACE_MS, anew = true)
+        askForRestart(NETWORK_GRACE_MS, anew = true)
+    }
+
+    /** [anew]: also when a restart is under way, which knows only the network that was. */
+    private fun restartSoon(after: Long, anew: Boolean = false) {
+        if (noteIfSettingUp(anew)) return
+        if (!isCaller || closed || (restartJob?.isActive == true && !anew)) return
+        restartJob?.cancel()
         restartJob = scope.launch {
             delay(after)
             val restarts = restarts ?: return@launch
@@ -191,14 +301,15 @@ internal class WebRtcGroupLink(
                 var done = false
                 step("restart", fatal = false) {
                     val engine = engine ?: return@step
-                    val gen = restarts.beginRestart(System.currentTimeMillis())
+                    val gen = restarts.beginRestart(SystemClock.elapsedRealtime())
                     if (gen != null) {
                         renewServers(engine)
                         localGen = gen
                         engine.restartIce()
                         sendRestart(gen, engine.createOffer())
                     }
-                    done = true
+                    // None: one began less than a second ago.
+                    done = gen != null || !anew
                 }.join()
                 if (done) break
                 delay(RESTART_AGAIN_MS)
@@ -206,7 +317,7 @@ internal class WebRtcGroupLink(
             // The offer or its answer may have gone into a connection that was already dead.
             while (restarts.isRetransmitting) {
                 delay(250)
-                if (restarts.retransmitDue(System.currentTimeMillis())) {
+                if (restarts.retransmitDue(SystemClock.elapsedRealtime())) {
                     engine?.localDescriptionSdp()?.let { sendRestart(restarts.currentGen, it) }
                 }
             }
@@ -214,14 +325,14 @@ internal class WebRtcGroupLink(
     }
 
     private fun sendRestart(gen: Int, sdp: String) =
-        host.send(userId, host.payload(GroupCallPayload.RESTART).copy(sdp = sdp, generation = gen))
+        host.send(userId, host.payload(GroupCallPayload.RESTART).copy(sdp = sdp, generation = gen), sent = null)
 
     /** The relay's credentials last about an hour: a longer call gets new ones through a restart. */
     private fun renewLater() {
         scope.launch {
             while (true) {
                 delay(RENEW_CHECK_MS)
-                if (expiring()) restartSoon(0)
+                if (expiring() || servers.isEmpty()) restartSoon(0)
             }
         }
     }
@@ -229,7 +340,7 @@ internal class WebRtcGroupLink(
     private fun expiring(margin: Long = RENEW_MARGIN_S) = turnCredentialExpiresSoon(servers, System.currentTimeMillis() / 1000, margin)
 
     private suspend fun renewServers(engine: WebRtcEngine, margin: Long = RENEW_MARGIN_S) {
-        if (!expiring(margin)) return
+        if (!expiring(margin) && servers.isNotEmpty()) return
         val new = selectIceServers(host.iceServers(fresh = true), relayOnly = !stunToo)
         if (new.isEmpty() || !engine.updateIceServers(new.map { it.toWebRtc() })) return
         servers = new
@@ -238,20 +349,32 @@ internal class WebRtcGroupLink(
     private suspend fun open(relayOnly: Boolean, stunToo: Boolean): WebRtcEngine {
         this.stunToo = stunToo
         val audio = host.audio()
-        servers = selectIceServers(host.iceServers(fresh = false), relayOnly = !stunToo)
+        var all = host.iceServers(fresh = false)
+        // Without the relay's servers there's hardly a way to anyone, also where it may go direct.
+        for (wait in SERVERS_RETRY_MS) {
+            if (all.any { isTurnUrl(it.urls) } || (stunToo && all.isNotEmpty())) break
+            delay(wait)
+            all = host.iceServers(fresh = false)
+        }
+        check(!relayOnly || stunToo || all.any { isTurnUrl(it.urls) }) { "No relay for the audio" }
+        servers = selectIceServers(all, relayOnly = !stunToo)
         check(!closed) { "Closed while it was set up" }
         val made = WebRtcEngine(audio, ownsAudio = false)
         engine = made
         made.onIceCandidate = { c ->
             scope.launch {
+                if (com.sotto.app.call.candidateType(c.sdp) != "relay") directCandidates++
                 val wire = GroupCallPayload.Candidate(c.sdpMid, c.sdpMLineIndex, c.sdp)
-                host.send(userId, host.payload(GroupCallPayload.CANDIDATE).copy(candidate = wire, generation = localGen))
+                host.send(userId, host.payload(GroupCallPayload.CANDIDATE).copy(candidate = wire, generation = localGen), ::keep)
             }
         }
         made.onSelectedPairChanged = { local, remote ->
             val relayed = com.sotto.app.call.candidateType(local.sdp) == "relay" || com.sotto.app.call.candidateType(remote.sdp) == "relay"
             Diag.i(TAG, "One person's path: ${if (relayed) "relay" else "direct"}")
-            if (!relayed) host.wentDirect(com.sotto.app.call.candidateAddress(remote.sdp))
+            scope.launch {
+                isDirect = !relayed
+                if (!relayed) (theirLan + com.sotto.app.call.candidateAddress(remote.sdp)).forEach(host::wentDirect)
+            }
         }
         made.onConnectionStateChange = { state -> scope.launch { onIceState(state) } }
         made.createPeerConnection(servers.map { it.toWebRtc() }, relayOnly)
@@ -262,12 +385,46 @@ internal class WebRtcGroupLink(
     private fun onIceState(state: PeerConnection.IceConnectionState) {
         if (closed) return
         when (state) {
-            PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> host.onLink(userId, up = true)
+            PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> {
+                wasUp = true
+                isUp = true
+                setUp.clear()
+                if (isHeard) host.onLink(userId, up = true)
+                watchAudio()
+            }
             PeerConnection.IceConnectionState.DISCONNECTED, PeerConnection.IceConnectionState.FAILED -> {
+                isUp = false
                 host.onLink(userId, up = false)
                 restartSoon(LOSS_GRACE_MS)
+                // The other phone may not have noticed.
+                askForRestart(REQUEST_GRACE_MS)
             }
             else -> Unit
+        }
+    }
+
+    /**
+     * ICE alone can't tell that someone is gone: after every restart it may say "connected" for a moment
+     * with nobody there (as in a call between two, CallManager.watchPeer). A phone in the call sends audio
+     * all the time, muted too. Without any for [PEER_UNREACHABLE_MS] they count as lost until some comes.
+     */
+    private fun watchAudio() {
+        if (audioWatch != null) return
+        audioWatch = scope.launch {
+            val watch = PeerAudioWatch(SystemClock.elapsedRealtime())
+            while (true) {
+                delay(AUDIO_CHECK_MS)
+                engine?.audioBytes { _, received ->
+                    scope.launch {
+                        val heard = watch.silentFor(received, SystemClock.elapsedRealtime()) < PEER_UNREACHABLE_MS
+                        if (heard == isHeard || closed) return@launch
+                        isHeard = heard
+                        Diag.i(TAG, if (heard) "One person's audio again" else "Nothing from one person")
+                        // Heard again, but ICE says it's down: ICE will say when it's up.
+                        if (!heard || isUp) host.onLink(userId, up = heard)
+                    }
+                }
+            }
         }
     }
 
@@ -314,11 +471,21 @@ internal class WebRtcGroupLink(
 
     companion object {
         private const val TAG = "GroupCall"
+        /** Within the time a connection has to come up (GroupCallSession.CONNECT_MS). */
+        private val REPEAT_AFTER_MS = longArrayOf(5_000, 6_000, 8_000)
+        private val SERVERS_RETRY_MS = longArrayOf(500, 1_500, 4_000)
+        /** The one who called restarts by itself when it notices: most often first. */
+        private const val REQUEST_GRACE_MS = 1_500L
+        private val REQUEST_AGAIN_MS = longArrayOf(3_000, 6_000, 10_000)
         private const val LOSS_GRACE_MS = 300L
         private const val NETWORK_GRACE_MS = 500L
+        private const val MAX_LAN = 8
+        private const val DIRECT_CHECK_MS = 3_000L
+        private const val AUDIO_CHECK_MS = 1_000L
         private const val RENEW_CHECK_MS = 60_000L
         private const val RENEW_MARGIN_S = 10 * 60L
         /** Of the usual hour: renewed at practically every restart. */
+        private const val ANSWER_RENEW_WAIT_MS = 1_000L
         private const val ANSWER_RENEW_MARGIN_S = 55 * 60L
         private const val RESTART_TRIES = 3
         private const val RESTART_AGAIN_MS = 2_000L

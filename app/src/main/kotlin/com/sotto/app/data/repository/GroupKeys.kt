@@ -72,6 +72,7 @@ class GroupKeys @Inject constructor(
             if (check is KeyCheck.Unavailable) return GroupKeyState.PENDING
             if (check is KeyCheck.Known && check.contact.keyFingerprint == fingerprint) return GroupKeyState.OK
         }
+        val before = contactDao.getByUserId(userId)?.keyFingerprint
         // Not pinned yet, or the admin now vouches for other keys: take the relay's only if they match.
         val bundle = try {
             apiService.fetchKeyBundle(userId)
@@ -83,16 +84,20 @@ class GroupKeys @Inject constructor(
             userId, bundle.publicIdentityKey, bundle.publicSigningKey, bundle.pqcEncapsulationKey, bundle.pqcSigningKey,
         ) ?: return GroupKeyState.MISMATCH
         if (keys.fingerprintHex != fingerprint) return GroupKeyState.MISMATCH
+        keyVerifier.checkPrekeysOf(keys, bundle)
         val pinned = contactDao.getByUserId(userId)
         if (pinned != null && !pinned.groupOnly) {
             // They became a contact meanwhile: as above.
             return if (pinned.keyFingerprint == fingerprint) GroupKeyState.OK else GroupKeyState.MISMATCH
         }
+        // Their first message brought these very keys meanwhile, and a session that must stay.
+        if (pinned != null && pinned.keyFingerprint == fingerprint) return GroupKeyState.OK
+        // Other keys were pinned meanwhile: this lookup may be the older one, and mustn't bring old keys back.
+        if (pinned?.keyFingerprint != before) return GroupKeyState.PENDING
         if (pinned != null) {
             // A group-only pin the admin replaced: sessions bound to the old keys go.
             cryptoEngine.deleteSession(userId)
         }
-        keyVerifier.checkPrekeysOf(keys, bundle)
         adopt(keys, name.ifBlank { pinned?.displayName ?: userId.take(8) })
         return GroupKeyState.OK
     }

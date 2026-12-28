@@ -33,6 +33,7 @@ class CallViewModel @Inject constructor(
      * again when the user came back.
      */
     private val dial: Boolean = savedStateHandle.get<Boolean>("dial") == true
+    val dials: Boolean get() = dial
 
     /** [pendingContactId] is a group: everyone in it is called. */
     private val group: Boolean = savedStateHandle.get<Boolean>("group") == true

@@ -5,6 +5,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 ## Unreleased
 
 - **Calls in groups** — Tap the phone in a group chat to call everyone in it. Up to four people can talk at once, and the first three to answer get in. You see who is speaking, still ringing, reconnecting or muted. You can leave without ending the call for the others. While a call goes on, the group chat shows who is in it, with Join, so you can come in late or come back. Every voice is end-to-end encrypted between each two phones, as in other calls. Everyone needs this version: older ones don't ring.
+- **The relay answers more key lookups** (relay) — Phones that share an internet address, as at home, could look up only 30 people's keys a minute together, and forming a group of eight needs more. A refused lookup left that member unable to ring or be rung until a message came. Lookups now have their own limit, 300 a minute per address (`KEY_LOOKUP_RATE_LIMIT`), and the app fetches missing keys itself when a group call starts or rings. Sign-ups and share codes keep the limit of 30.
 
 ## 0.9.6 — 2026-12-27
 

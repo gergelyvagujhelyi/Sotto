@@ -227,7 +227,9 @@ class MainActivity : ComponentActivity() {
                 val callLive = incomingCall?.status?.let {
                     it == CallStatus.RINGING || it == CallStatus.CONNECTING || it == CallStatus.CONNECTED
                 } == true
-                LaunchedEffect(incomingCall, startDestination) {
+                // Once per call: while a group call rings, its state changes with everyone who comes or goes.
+                val ringingId = incomingCall?.takeIf { it.direction == CallDirection.INCOMING && it.status == CallStatus.RINGING }?.callId
+                LaunchedEffect(ringingId, startDestination) {
                     if (startDestination == null) return@LaunchedEffect
                     val call = incomingCall
                     if (call != null &&

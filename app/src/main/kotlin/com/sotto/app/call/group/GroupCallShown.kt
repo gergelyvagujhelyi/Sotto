@@ -43,3 +43,15 @@ internal fun groupEndStatus(ending: GroupCallEnding, direction: CallDirection): 
     GroupCallEnding.FAILED -> CallStatus.FAILED
     GroupCallEnding.LEFT, GroupCallEnding.FULL, GroupCallEnding.OVER, GroupCallEnding.GAVE_WAY -> CallStatus.ENDED
 }
+
+/**
+ * Whether the chat gets a line about it. Not if another call took its place, nor if the user tapped Join
+ * and it was full or just over, or they changed their mind before they were in: nothing failed. A ring that ended is told of by GroupCalls
+ * (missedUnlessItGoesOn), once it's clear that no other call takes its place.
+ */
+internal fun recordsGroupCall(ending: GroupCallEnding, direction: CallDirection, wasIn: Boolean, wasAnswered: Boolean = true): Boolean = when (ending) {
+    GroupCallEnding.GAVE_WAY -> false
+    GroupCallEnding.OVER -> wasIn || (direction == CallDirection.INCOMING && wasAnswered)
+    GroupCallEnding.FULL, GroupCallEnding.LEFT -> wasIn || direction == CallDirection.INCOMING
+    else -> true
+}

@@ -40,12 +40,28 @@ class OwedEndSignalTest {
         val editor = io.mockk.mockk<android.content.SharedPreferences.Editor>(relaxed = true)
         val prefs = io.mockk.mockk<android.content.SharedPreferences> { io.mockk.every { edit() } returns editor }
         val context = io.mockk.mockk<android.content.Context> {
-            io.mockk.every { getSharedPreferences("call_owed_signals", android.content.Context.MODE_PRIVATE) } returns prefs
+            io.mockk.every { getSharedPreferences(any(), android.content.Context.MODE_PRIVATE) } returns prefs
         }
         OwedEndSignals.forget(context)
         io.mockk.verifyOrder {
             editor.clear()
             editor.commit()
+            editor.clear()
+            editor.commit()
         }
+        for (file in listOf("call_owed_signals", "group_call_owed_signals")) {
+            io.mockk.verify { context.getSharedPreferences(file, android.content.Context.MODE_PRIVATE) }
+        }
+    }
+
+    @Test
+    fun `a group call's owed signal is read back for its own account and while it matters`() {
+        val signal = com.sotto.app.data.remote.dto.CallSignalRequest("b", "group_call", "c.1", "x|y", "sig", "pq", "kem")
+        val stored = "1000|me|" + kotlinx.serialization.json.Json.encodeToString(com.sotto.app.data.remote.dto.CallSignalRequest.serializer(), signal)
+        assertEquals(1_000L to signal, decodeSealed(stored, "me", 2_000))
+        assertNull(decodeSealed(stored, "someone else", 2_000))
+        assertNull(decodeSealed(stored, "me", 1_001 + OWED_END_SIGNAL_TTL_MS))
+        assertNull(decodeSealed(stored, "me", 999))
+        assertNull(decodeSealed("1000|me|{", "me", 2_000))
     }
 }
