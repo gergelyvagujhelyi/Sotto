@@ -38,6 +38,10 @@
     <string name="onboarding_invite_required">Ez a szerver csak meghívólinkkel fogad új tagokat. Kérj egyet valakitől, aki már rajta van.</string>
     <string name="onboarding_invite_invalid">Ez a meghívó nem érvényes ezen a szerveren. Kérj újat.</string>
     <string name="onboarding_invite_used">Ezt a meghívót már felhasználták. Kérj újat.</string>
+    <string name="onboarding_member_code_old">Ez a kód már nem érvényes. Olvasd be újra, amíg meg van nyitva a másik telefonon. Ha így sem megy, kérj tőle meghívót (Beállítások > Ismerős meghívása).</string>
+    <string name="onboarding_member_code_unreachable">%1$s nem érhető el. Ellenőrizd a kapcsolatot, majd olvasd be újra a kódot.</string>
+    <string name="onboarding_member_code_limit">Most nem tud több embert meghívni. Kérj meghívót valaki mástól a szerveren, vagy próbáld újra később.</string>
+    <string name="onboarding_member_code_refused">Ezzel a kóddal nem lehet csatlakozni. Kérd meg, hogy nyissa meg nála a Beállítások > Ismerős meghívása képernyőt, és az ottani kódot olvasd be.</string>
     <string name="onboarding_invite_expired">Ez a meghívó lejárt. Kérj újat.</string>
 
     <!-- Name -->

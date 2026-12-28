@@ -105,6 +105,17 @@ fun inviteErrorMessage(detail: String?): UiText? = when (detail) {
     else -> null
 }
 
+/**
+ * Why a member's own QR code, scanned at setup, got no invite. An older relay, which doesn't know
+ * these codes, answers 404: the same way out as for a code from another relay, an invite.
+ */
+fun memberCodeErrorMessage(detail: String?): UiText = when (detail) {
+    "member_code_expired", "member_code_used" -> UiText.res(R.string.onboarding_member_code_old)
+    "invite_limit_open", "invite_limit_daily" -> UiText.res(R.string.onboarding_member_code_limit)
+    "invite_rate_limited", "Too many requests" -> UiText.res(R.string.settings_invite_rate_limited)
+    else -> UiText.res(R.string.onboarding_member_code_refused)
+}
+
 /** Why the relay wouldn't create another invite right now. */
 fun inviteLimitMessage(detail: String?): UiText = when (detail) {
     "invite_limit_open" -> UiText.res(R.string.settings_invite_limit_open)

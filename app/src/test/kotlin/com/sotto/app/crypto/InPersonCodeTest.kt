@@ -61,4 +61,17 @@ class InPersonCodeTest {
         val old = "sotto-verify:2:0123456789abcdef:${b64.encodeToString(code.fingerprint)}:1800000000:${b64.encodeToString(sig)}"
         assertEquals(code.copy(issuedAt = 1_800_000_000, signature = sig), InPersonCode.parse(old))
     }
+
+    @Test
+    fun `the signed bytes are the ones the relay checks`() {
+        // The same values and bytes as in the relay's test_e2e_member_codes.py.
+        val payload = InPersonCode.livePayload("0123456789abcdef", ByteArray(32) { it.toByte() }, 1_800_000_000)
+        assertEquals(
+            "536f74746f2d6c6976652d636f64652d7631" +
+                "0000001030313233343536373839616263646566" +
+                "00000020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" +
+                "000000006b49d200",
+            payload.joinToString("") { "%02x".format(it) },
+        )
+    }
 }

@@ -6,6 +6,7 @@ import com.sotto.app.data.remote.dto.BootstrapRequest
 import com.sotto.app.data.remote.dto.BootstrapResponse
 import com.sotto.app.data.remote.dto.InviteDto
 import com.sotto.app.data.remote.dto.KeyBundleDto
+import com.sotto.app.data.remote.dto.MemberCodeRequest
 import com.sotto.app.data.remote.dto.PendingMessageDto
 import com.sotto.app.data.remote.dto.PushTokenRequest
 import com.sotto.app.data.remote.dto.RelayHealthDto
@@ -36,6 +37,8 @@ class MockApiService @Inject constructor() : ApiService {
     private var currentUserId: String? = null
 
     override suspend fun createInvite(): InviteDto = InviteDto(code = "K7QX-M2PA-9TRB", expiresAt = "2099-01-01T00:00:00Z")
+
+    override suspend fun inviteFromMemberCode(baseUrl: String, request: MemberCodeRequest): InviteDto = createInvite()
 
     override suspend fun relayHealth(baseUrl: String): RelayHealthDto =
         RelayHealthDto(status = "ok", version = "0.0.0", service = "sotto-relay")

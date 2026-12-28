@@ -180,6 +180,15 @@ class InviteResponse(BaseModel):
     expires_at: str
 
 
+class MemberCodeRequest(BaseModel):
+    """What a member's live QR code holds (the app's InPersonCode)."""
+
+    user_id: str = Field(..., pattern=r"^[a-f0-9]{16}$")
+    fingerprint: str = Field(..., max_length=64)  # base64, 32 bytes
+    issued_at: int = Field(..., ge=0, lt=2**32)  # seconds; four bytes in the code
+    signature: str = Field(..., max_length=128)  # base64 Ed25519, 64 bytes
+
+
 class CallSignalRequest(BaseModel):
     recipient_id: str = Field(..., max_length=64)
     signal_type: str = Field(..., max_length=64)

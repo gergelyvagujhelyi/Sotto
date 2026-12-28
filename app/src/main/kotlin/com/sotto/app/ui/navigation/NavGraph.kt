@@ -153,9 +153,15 @@ fun ChatNavGraph(
                 .getStateFlow<String?>(SCANNED_INVITE_KEY, null)
                 .collectAsState()
             OnboardingScreen(
-                onComplete = {
+                onComplete = { yourTurn ->
                     navController.navigate(Routes.CONVERSATIONS) {
                         popUpTo(Routes.ONBOARDING) { inclusive = true }
+                    }
+                    // Joined with a member's own code: their phone now asks to scan ours.
+                    if (yourTurn != null) {
+                        navController.navigate(Routes.ADD_CONTACT) { launchSingleTop = true }
+                        navController.currentBackStackEntry?.savedStateHandle
+                            ?.set(com.sotto.app.ui.contacts.LiveQrWatch.YOUR_TURN_KEY, yourTurn)
                     }
                 },
                 onScanInvite = { navController.navigate(Routes.SCAN_INVITE) { launchSingleTop = true } },
@@ -359,6 +365,10 @@ fun ChatNavGraph(
             val scanBackRequest by entry.savedStateHandle
                 .getStateFlow(com.sotto.app.ui.contacts.LiveQrWatch.SCAN_BACK_REQUEST_KEY, false)
                 .collectAsState()
+            // Setup ended with someone verified from their code.
+            val yourTurn by entry.savedStateHandle
+                .getStateFlow<com.sotto.app.ui.contacts.YourTurn?>(com.sotto.app.ui.contacts.LiveQrWatch.YOUR_TURN_KEY, null)
+                .collectAsState()
             // An opened invite link's sender, filled in for the user to confirm.
             val prefilledShareCode by entry.savedStateHandle
                 .getStateFlow<String?>(PREFILLED_SHARE_CODE_KEY, null)
@@ -380,6 +390,8 @@ fun ChatNavGraph(
                 onPrefilledShareCodeHandled = { entry.savedStateHandle[PREFILLED_SHARE_CODE_KEY] = null },
                 scanBackRequest = scanBackRequest,
                 onScanBackRequestHandled = { entry.savedStateHandle[com.sotto.app.ui.contacts.LiveQrWatch.SCAN_BACK_REQUEST_KEY] = false },
+                yourTurn = yourTurn,
+                onYourTurnHandled = { entry.savedStateHandle[com.sotto.app.ui.contacts.LiveQrWatch.YOUR_TURN_KEY] = null },
                 onNewGroup = { navController.navigate(Routes.groupPick()) { launchSingleTop = true } },
             )
         }
@@ -414,7 +426,11 @@ fun ChatNavGraph(
                     navController.previousBackStackEntry?.savedStateHandle?.set(SCANNED_INVITE_KEY, link)
                     navController.popBackStack()
                 },
-                accept = { text -> InviteLink.find(text, RelayConfig.cleartextHosts)?.toLink() },
+                // An invite, or the code a member shows to be added: setup asks the relay for an invite with it.
+                accept = { text ->
+                    InviteLink.find(text, RelayConfig.cleartextHosts)?.toLink()
+                        ?: com.sotto.app.crypto.InPersonCode.parse(text)?.encode()
+                },
                 title = stringResource(R.string.components_scan_invite_title),
                 hint = stringResource(R.string.components_scan_invite_hint),
                 rejectMessage = stringResource(R.string.components_not_an_invite),

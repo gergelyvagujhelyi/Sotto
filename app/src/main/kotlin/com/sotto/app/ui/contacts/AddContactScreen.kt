@@ -127,6 +127,9 @@ fun AddContactScreen(
     /** Their request came in while our code was on screen: open Scan to answer it. */
     scanBackRequest: Boolean = false,
     onScanBackRequestHandled: () -> Unit = {},
+    /** Setup just verified them from their code: open My code for them to scan. */
+    yourTurn: YourTurn? = null,
+    onYourTurnHandled: () -> Unit = {},
     /** Starts a group instead (its own two-step screen). */
     onNewGroup: () -> Unit = {},
     viewModel: AddContactViewModel = hiltViewModel(),
@@ -190,6 +193,15 @@ fun AddContactScreen(
             is AddContactState.Error -> if (qrTab != null) closeQr()
             else -> Unit
         }
+    }
+
+    LaunchedEffect(yourTurn) {
+        val turn = yourTurn ?: return@LaunchedEffect
+        onYourTurnHandled()
+        yourTurnName = turn.name
+        yourTurnChat = turn.conversationId
+        yourTurnContact = turn.contactId
+        qrTab = QrTab.MINE
     }
 
     // Their request arrived while our code was on screen (LiveQrWatch, MainActivity): scan theirs.

@@ -5,6 +5,12 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
 /**
+ * Someone we just verified from their live QR code, who should now scan ours: "Your turn" on My
+ * code, then the chat with them. Serializable for the SavedStateHandle.
+ */
+data class YourTurn(val name: String, val conversationId: String, val contactId: String) : java.io.Serializable
+
+/**
  * Someone who scans our live QR code adds us, and their name arrives here as a message
  * request a moment later. While a live QR code is on screen, [shown] notes the time; a new
  * request within [WINDOW_MS] of it is very likely from whoever scanned it. Their phone now
@@ -18,6 +24,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 object LiveQrWatch {
     /** New chat's SavedStateHandle key: open Scan to answer their scan (QrExchangeScreen). */
     const val SCAN_BACK_REQUEST_KEY = "scan_back_request"
+
+    /** New chat's SavedStateHandle key: show My code to someone just verified ([YourTurn]). */
+    const val YOUR_TURN_KEY = "your_turn"
 
     /** How long after the code left the screen a request still counts (it's on its way). */
     const val GRACE_MS = 15_000L
