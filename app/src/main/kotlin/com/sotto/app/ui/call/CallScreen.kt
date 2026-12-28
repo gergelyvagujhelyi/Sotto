@@ -203,8 +203,8 @@ fun CallScreen(
     LaunchedEffect(Unit) {
         val state = viewModel.callState.value
         if (state?.direction == CallDirection.INCOMING && !(state.status.isOver && viewModel.dials)) return@LaunchedEffect
-        // Opened to show a call that is gone: nothing to ask for.
-        if (viewModel.dials && !mic.waiting) mic.ask()
+        // Opened to show a call, or rebuilt after its own: nothing to ask for.
+        if (viewModel.toPlace) mic.ask()
     }
 
     // Auto-navigate back when call ends

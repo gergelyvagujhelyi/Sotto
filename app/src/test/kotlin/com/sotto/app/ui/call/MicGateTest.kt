@@ -71,4 +71,11 @@ class MicGateTest {
         assertEquals(Next.UNLOCK, gate.start(allowed = false))
         assertTrue(gate.unlocked())
     }
+
+    @Test
+    fun `brought back only for the same call`() {
+        val saved = listOf("call-1", Step.REFUSED.name)
+        assertEquals(Step.REFUSED, MicGate.saver("call-1").restore(saved)!!.step)
+        assertEquals(Step.IDLE, MicGate.saver("call-2").restore(saved)!!.step)
+    }
 }

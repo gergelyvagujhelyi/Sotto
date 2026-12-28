@@ -12,6 +12,8 @@ import io.mockk.unmockkStatic
 import io.mockk.verify
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -135,5 +137,15 @@ class CallViewModelTest {
     fun `a screen opened without saying it may dial never dials`() {
         screen(dial = null).onMicPermissionGranted()
         verify(exactly = 0) { callManager.initiateCall(any(), any()) }
+    }
+
+    @Test
+    fun `the microphone is asked for only while the call is still to be placed`() {
+        assertFalse(screen(dial = false).toPlace)
+        val vm = screen(dial = true)
+        assertTrue(vm.toPlace)
+        vm.onMicPermissionGranted()
+        assertFalse(vm.toPlace)
+        assertFalse(screen(dial = true, saved = mapOf("call_screen_started" to true)).toPlace)
     }
 }
