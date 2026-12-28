@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.RingVolume
 import androidx.compose.material.icons.rounded.Screenshot
@@ -117,6 +118,7 @@ import com.sotto.app.notification.PickSound
 import com.sotto.app.notification.SoundKind
 import com.sotto.app.notification.SoundPickerRequest
 import com.sotto.app.ui.components.FullScreenCalls
+import com.sotto.app.ui.components.Notifications
 import com.sotto.app.ui.components.AppSnackbarHost
 import com.sotto.app.ui.components.ScreenBackground
 import com.sotto.app.ui.components.AppTextField
@@ -326,10 +328,12 @@ fun SettingsScreen(
     // Whether Android may still stop the app in the background (battery optimisation on).
     fun isBatteryOptimised() = com.sotto.app.ui.components.BackgroundActivity.isRestricted(context)
     var batteryOptimised by remember { mutableStateOf(isBatteryOptimised()) }
+    var notificationsAllowed by remember { mutableStateOf(Notifications.allowed(context)) }
     var fullScreenCallsAllowed by remember { mutableStateOf(FullScreenCalls.allowed(context)) }
     // Re-checked when coming back from Android's dialog or its settings.
     LifecycleResumeEffect(Unit) {
         batteryOptimised = isBatteryOptimised()
+        notificationsAllowed = Notifications.allowed(context)
         fullScreenCallsAllowed = FullScreenCalls.allowed(context)
         // Not only shown as off: allowed again later, it mustn't come back on by itself.
         if (!fullScreenCallsAllowed) viewModel.updateFullScreenCalls(false)
@@ -402,7 +406,7 @@ fun SettingsScreen(
             viewModel.diagnostics(
                 googlePlay = !noGooglePush,
                 batteryRestricted = com.sotto.app.ui.components.BackgroundActivity.isRestricted(context),
-                notificationsAllowed = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled(),
+                notificationsAllowed = Notifications.allowed(context),
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -486,6 +490,8 @@ fun SettingsScreen(
         backgroundConnectionRecommended = noGooglePush,
         noRelayPush = !viewModel.relayCanPush,
         batteryOptimised = batteryOptimised,
+        notificationsAllowed = notificationsAllowed,
+        onTurnOnNotifications = { Notifications.openSettings(context) },
         onAllowBackgroundActivity = { allowBackgroundActivity() },
         onDisappearingChange = viewModel::updateDisappearingMessages,
         onRetentionChange = viewModel::requestRetention,
@@ -535,6 +541,9 @@ fun SettingsContent(
     noRelayPush: Boolean = false,
     /** Android may still stop the app in the background (battery optimisation is on). */
     batteryOptimised: Boolean,
+    /** False while Android shows none of Sotto's notifications. */
+    notificationsAllowed: Boolean = true,
+    onTurnOnNotifications: () -> Unit = {},
     onAllowBackgroundActivity: () -> Unit,
     onDisappearingChange: (DisappearingDuration) -> Unit,
     onRetentionChange: (days: Int) -> Unit,
@@ -616,6 +625,15 @@ fun SettingsContent(
                 sounds?.let { sounds ->
                     SectionLabel(stringResource(R.string.settings_section_sounds), Modifier.padding(start = 4.dp))
                     SettingsGroup {
+                        if (!notificationsAllowed) {
+                            SettingsRow(
+                                icon = Icons.Rounded.NotificationsOff,
+                                title = stringResource(R.string.conversations_notifications_title),
+                                subtitle = stringResource(R.string.settings_notifications_off_subtitle),
+                                onClick = onTurnOnNotifications,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
                         SettingsRow(
                             icon = Icons.Rounded.Notifications,
                             title = stringResource(R.string.settings_sound_messages),

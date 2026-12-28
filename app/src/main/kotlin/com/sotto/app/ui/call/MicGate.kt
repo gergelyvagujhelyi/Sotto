@@ -99,12 +99,12 @@ internal class MicAsk(private val gate: MicGate, val ask: () -> Unit) {
 }
 
 /**
- * Asks for the microphone before a call is placed or answered, and shows its own dialog when Android
+ * Asks for the microphone before a call is placed or answered (or, [forVoiceMessage], recorded), and shows its own dialog when Android
  * refuses. [onAllowed] runs once it's allowed. [callId]: the call it is asked for; with another call it's given up.
  * Null: to place a call.
  */
 @Composable
-internal fun rememberMicAsk(callId: String? = null, onAllowed: () -> Unit): MicAsk {
+internal fun rememberMicAsk(callId: String? = null, forVoiceMessage: Boolean = false, onAllowed: () -> Unit): MicAsk {
     val context = LocalContext.current
     val activity = LocalActivity.current
     val go by rememberUpdatedState(onAllowed)
@@ -137,7 +137,16 @@ internal fun rememberMicAsk(callId: String? = null, onAllowed: () -> Unit): MicA
             onDismissRequest = gate::giveUp,
             icon = { Icon(Icons.Rounded.MicOff, contentDescription = null) },
             title = { Text(stringResource(R.string.call_mic_title)) },
-            text = { Text(stringResource(if (asksAgain) R.string.call_mic_body else R.string.call_mic_body_settings)) },
+            text = {
+                Text(
+                    stringResource(
+                        when {
+                            forVoiceMessage -> if (asksAgain) R.string.chat_mic_body else R.string.chat_mic_body_settings
+                            else -> if (asksAgain) R.string.call_mic_body else R.string.call_mic_body_settings
+                        },
+                    ),
+                )
+            },
             confirmButton = {
                 if (asksAgain) {
                     TextButton(onClick = ask) { Text(stringResource(R.string.call_mic_allow)) }

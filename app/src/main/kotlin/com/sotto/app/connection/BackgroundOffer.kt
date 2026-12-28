@@ -23,6 +23,8 @@ data class BackgroundOfferState(
     /** When a message was last noticed to have arrived late; 0 if never. */
     val lateAt: Long = 0,
     val lateMinutes: Int = 0,
+    /** "Not now" to turning notifications on, since they were last seen off. */
+    val notificationsDismissed: Boolean = false,
 )
 
 /**
@@ -72,12 +74,20 @@ class BackgroundOfferStore @Inject constructor(@ApplicationContext context: Cont
         dismissedAt = prefs.getLong(DISMISSED_AT, 0),
         lateAt = prefs.getLong(LATE_AT, 0),
         lateMinutes = prefs.getInt(LATE_MINUTES, 0),
+        notificationsDismissed = prefs.getBoolean(NOTIFICATIONS_DISMISSED, false),
     )
 
     /** "Not now". */
     @Synchronized
     fun dismiss(now: Long = System.currentTimeMillis()) {
         prefs.edit { putLong(DISMISSED_AT, now) }
+        _state.value = read()
+    }
+
+    /** "Not now" on the card about notifications; false once they're allowed: turned off later, it's said again. */
+    @Synchronized
+    fun dismissNotifications(dismissed: Boolean) {
+        prefs.edit { putBoolean(NOTIFICATIONS_DISMISSED, dismissed) }
         _state.value = read()
     }
 
@@ -95,5 +105,6 @@ class BackgroundOfferStore @Inject constructor(@ApplicationContext context: Cont
         const val DISMISSED_AT = "dismissed_at"
         const val LATE_AT = "late_at"
         const val LATE_MINUTES = "late_minutes"
+        const val NOTIFICATIONS_DISMISSED = "notifications_dismissed"
     }
 }

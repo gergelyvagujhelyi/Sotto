@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +58,7 @@ import com.sotto.app.ui.components.CollapsingTitleTopBar
 import com.sotto.app.ui.components.ConversationItem
 import com.sotto.app.ui.components.EmptyState
 import com.sotto.app.ui.components.BackgroundActivity
+import com.sotto.app.ui.components.Notifications
 import com.sotto.app.ui.components.AppCard
 import com.sotto.app.ui.components.TopBarIconButton
 import com.sotto.app.ui.components.Avatar
@@ -94,9 +96,12 @@ fun ConversationsScreen(
     val context = LocalContext.current
     val offerState by viewModel.backgroundOfferState.collectAsState()
     var restricted by remember { mutableStateOf(BackgroundActivity.isRestricted(context)) }
+    var notificationsOff by remember { mutableStateOf(!Notifications.allowed(context)) }
     var now by remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
         restricted = BackgroundActivity.isRestricted(context)
+        notificationsOff = !Notifications.allowed(context)
+        if (!notificationsOff) viewModel.notificationsAllowed()
         now = System.currentTimeMillis()
         onPauseOrDispose { }
     }
@@ -120,6 +125,9 @@ fun ConversationsScreen(
         backgroundOffer = com.sotto.app.connection.backgroundOffer(restricted, offerState, now),
         onAllowBackground = { BackgroundActivity.requestUnrestricted(context) },
         onDismissBackgroundOffer = viewModel::dismissBackgroundOffer,
+        notificationsOff = notificationsOff && !offerState.notificationsDismissed,
+        onTurnOnNotifications = { Notifications.openSettings(context) },
+        onDismissNotificationsOff = viewModel::dismissNotificationsOff,
         keysMisused = keysMisused,
         onDismissKeysMisused = viewModel::dismissKeysMisused,
     )
@@ -164,6 +172,10 @@ fun ConversationsContent(
     backgroundOffer: com.sotto.app.connection.BackgroundOffer? = null,
     onAllowBackground: () -> Unit = {},
     onDismissBackgroundOffer: () -> Unit = {},
+    /** Android shows none of Sotto's notifications: say so. The background offer waits till that's settled. */
+    notificationsOff: Boolean = false,
+    onTurnOnNotifications: () -> Unit = {},
+    onDismissNotificationsOff: () -> Unit = {},
     /** Someone else may have the user's keys: say so, above everything else. */
     keysMisused: Boolean = false,
     onDismissKeysMisused: () -> Unit = {},
@@ -215,7 +227,12 @@ fun ConversationsContent(
                     if (keysMisused) {
                         KeysMisusedCard(onSettings, onDismissKeysMisused, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                     }
-                    if (backgroundOffer != null) {
+                    if (notificationsOff) {
+                        NotificationsOffCard(
+                            onTurnOnNotifications, onDismissNotificationsOff,
+                            Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        )
+                    } else if (backgroundOffer != null) {
                         BackgroundOfferCard(
                             offer = backgroundOffer,
                             onAllow = onAllowBackground,
@@ -252,7 +269,14 @@ fun ConversationsContent(
                             )
                         }
                     }
-                    if (backgroundOffer != null) {
+                    if (notificationsOff) {
+                        item(key = "h:notifications") {
+                            NotificationsOffCard(
+                                onTurnOnNotifications, onDismissNotificationsOff,
+                                Modifier.animateItem().padding(horizontal = 16.dp, vertical = 6.dp),
+                            )
+                        }
+                    } else if (backgroundOffer != null) {
                         item(key = "h:background") {
                             BackgroundOfferCard(
                                 offer = backgroundOffer,
@@ -410,29 +434,60 @@ private fun BackgroundOfferCard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val late = offer as? com.sotto.app.connection.BackgroundOffer.Late
+    OfferCard(
+        icon = Icons.Rounded.BatteryAlert,
+        title = when {
+            late == null -> stringResource(R.string.conversations_background_title)
+            late.minutes >= 120 -> androidx.compose.ui.res.pluralStringResource(R.plurals.conversations_background_late_hours, late.minutes / 60, late.minutes / 60)
+            else -> androidx.compose.ui.res.pluralStringResource(R.plurals.conversations_background_late_minutes, late.minutes, late.minutes)
+        },
+        body = stringResource(if (late == null) R.string.conversations_background_body else R.string.conversations_background_late_body),
+        allow = stringResource(R.string.conversations_background_allow),
+        onAllow = onAllow,
+        onDismiss = onDismiss,
+        modifier = modifier,
+    )
+}
+
+/** Android shows none of Sotto's notifications: nothing tells of a message or a call until Sotto is opened. */
+@Composable
+private fun NotificationsOffCard(onTurnOn: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    OfferCard(
+        icon = Icons.Rounded.NotificationsOff,
+        title = stringResource(R.string.conversations_notifications_title),
+        body = stringResource(R.string.conversations_notifications_body),
+        allow = stringResource(R.string.contacts_open_settings),
+        onAllow = onTurnOn,
+        onDismiss = onDismiss,
+        modifier = modifier,
+    )
+}
+
+/** Something Android doesn't allow Sotto, and the way to allow it. */
+@Composable
+private fun OfferCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    body: String,
+    allow: String,
+    onAllow: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     AppCard(modifier = modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.Top) {
             Icon(
-                Icons.Rounded.BatteryAlert,
+                icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 2.dp).size(24.dp),
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                val late = offer as? com.sotto.app.connection.BackgroundOffer.Late
-                val title = when {
-                    late == null -> stringResource(R.string.conversations_background_title)
-                    late.minutes >= 120 -> androidx.compose.ui.res.pluralStringResource(R.plurals.conversations_background_late_hours, late.minutes / 60, late.minutes / 60)
-                    else -> androidx.compose.ui.res.pluralStringResource(R.plurals.conversations_background_late_minutes, late.minutes, late.minutes)
-                }
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    stringResource(if (late == null) R.string.conversations_background_body else R.string.conversations_background_late_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -443,12 +498,7 @@ private fun BackgroundOfferCard(
                 compact = true,
                 modifier = Modifier.weight(1f),
             )
-            com.sotto.app.ui.components.PrimaryButton(
-                text = stringResource(R.string.conversations_background_allow),
-                onClick = onAllow,
-                compact = true,
-                modifier = Modifier.weight(1f),
-            )
+            com.sotto.app.ui.components.PrimaryButton(text = allow, onClick = onAllow, compact = true, modifier = Modifier.weight(1f))
         }
     }
 }
