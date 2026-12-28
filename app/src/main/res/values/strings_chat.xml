@@ -64,6 +64,8 @@
     <string name="chat_send">Send</string>
     <string name="chat_encryption_notice">Messages and calls are end-to-end encrypted. No one outside this chat, not even the relay, can read or hear them.</string>
     <string name="chat_hold_to_record">Hold to record, let go to send.</string>
+    <string name="chat_mic_body">Sotto needs the microphone to record a voice message.</string>
+    <string name="chat_mic_body_settings">Sotto needs the microphone to record a voice message, and Android doesn\'t allow it now. Open settings, then allow it under Permissions > Microphone.</string>
     <string name="chat_microphone_busy">The microphone is busy.</string>
     <string name="chat_mic_description">Hold to record a voice message</string>
     <string name="chat_recording_delete">Delete recording</string>

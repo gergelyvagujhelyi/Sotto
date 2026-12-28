@@ -36,6 +36,10 @@ class ConversationsViewModel @Inject constructor(
 
     fun dismissBackgroundOffer() = backgroundOffers.dismiss()
 
+    fun dismissNotificationsOff() = backgroundOffers.dismissNotifications()
+
+    fun notificationsAllowed() = backgroundOffers.notificationsAllowed()
+
     /** Someone else may have the user's keys: a card says so and leads to Settings. */
     val keysMisused: StateFlow<Boolean> =
         identityRepository.observeKeysMisused().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)

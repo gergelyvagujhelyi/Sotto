@@ -9,6 +9,10 @@
     <string name="conversations_background_body">Until you do, Android can hold back new messages and calls until you open Sotto.</string>
     <string name="conversations_background_allow">Allow</string>
     <string name="conversations_background_later">Not now</string>
+    <!-- Card in the chat list, and a row in Settings, while Android shows no notifications from Sotto -->
+    <string name="conversations_notifications_title">Notifications are off</string>
+    <string name="conversations_notifications_body">Messages come without a sign, and a call can ring with nothing on the screen to answer it. Turn notifications on in Android\'s settings.</string>
+    <string name="conversations_notifications_turn_on">Turn on</string>
     <!-- The card again, after Sotto noticed a message that waited long on the relay -->
     <plurals name="conversations_background_late_minutes">
         <item quantity="one">A message arrived %d minute late</item>

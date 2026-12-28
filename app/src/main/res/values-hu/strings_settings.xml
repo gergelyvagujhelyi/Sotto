@@ -36,6 +36,7 @@
     <string name="settings_sound_messages">Üzenethang</string>
     <string name="settings_sound_groups">Csoporthang</string>
     <string name="settings_sound_calls">Hívás csengőhangja</string>
+    <string name="settings_notifications_off_subtitle">Az üzenetek jelzés nélkül érkeznek, a hívásokat pedig nincs mivel felvenni. Koppints az értesítések bekapcsolásához.</string>
     <string name="settings_sound_none">Nincs</string>
     <string name="settings_sound_unknown">Egyéni hang</string>
     <string name="settings_sound_no_picker">Ezen a telefonon nincs hangválasztó</string>

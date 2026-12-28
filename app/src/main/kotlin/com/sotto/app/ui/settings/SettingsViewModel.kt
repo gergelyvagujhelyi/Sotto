@@ -43,6 +43,8 @@ class SettingsViewModel @Inject constructor(
     private val deliveryLog: com.sotto.app.connection.DeliveryLog,
 ) : ViewModel() {
 
+    fun notificationsAllowed() = backgroundOffers.notificationsAllowed()
+
     private val _connectionTest = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
     /** Settings > Diagnostics > Test the connection. */
     val connectionTest: StateFlow<ConnectionTestState> = _connectionTest.asStateFlow()

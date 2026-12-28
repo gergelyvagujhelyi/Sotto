@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +58,7 @@ import com.sotto.app.ui.components.CollapsingTitleTopBar
 import com.sotto.app.ui.components.ConversationItem
 import com.sotto.app.ui.components.EmptyState
 import com.sotto.app.ui.components.BackgroundActivity
+import com.sotto.app.ui.components.Notifications
 import com.sotto.app.ui.components.AppCard
 import com.sotto.app.ui.components.TopBarIconButton
 import com.sotto.app.ui.components.Avatar
@@ -94,11 +96,17 @@ fun ConversationsScreen(
     val context = LocalContext.current
     val offerState by viewModel.backgroundOfferState.collectAsState()
     var restricted by remember { mutableStateOf(BackgroundActivity.isRestricted(context)) }
+    var notificationsOff by remember { mutableStateOf(!Notifications.allowed(context)) }
     var now by remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
         restricted = BackgroundActivity.isRestricted(context)
+        notificationsOff = !Notifications.allowed(context)
         now = System.currentTimeMillis()
         onPauseOrDispose { }
+    }
+    // Also when the "Not now" is read only after the screen showed.
+    LaunchedEffect(notificationsOff, offerState.notificationsDismissed) {
+        if (!notificationsOff) viewModel.notificationsAllowed()
     }
 
     ConversationsContent(
@@ -117,9 +125,12 @@ fun ConversationsScreen(
         onInvitationClick = onInvitationClick,
         onAcceptInvitation = viewModel::acceptInvitation,
         onRejectInvitation = viewModel::rejectInvitation,
-        backgroundOffer = com.sotto.app.connection.backgroundOffer(restricted, offerState, now),
+        backgroundOffer = if (offerState.known) com.sotto.app.connection.backgroundOffer(restricted, offerState, now) else null,
         onAllowBackground = { BackgroundActivity.requestUnrestricted(context) },
         onDismissBackgroundOffer = viewModel::dismissBackgroundOffer,
+        notificationsOff = notificationsOff && offerState.known && !offerState.notificationsDismissed,
+        onTurnOnNotifications = { Notifications.openSettings(context) },
+        onDismissNotificationsOff = viewModel::dismissNotificationsOff,
         keysMisused = keysMisused,
         onDismissKeysMisused = viewModel::dismissKeysMisused,
     )
@@ -164,16 +175,20 @@ fun ConversationsContent(
     backgroundOffer: com.sotto.app.connection.BackgroundOffer? = null,
     onAllowBackground: () -> Unit = {},
     onDismissBackgroundOffer: () -> Unit = {},
+    /** Android shows none of Sotto's notifications: say so. The background offer waits till that's settled. */
+    notificationsOff: Boolean = false,
+    onTurnOnNotifications: () -> Unit = {},
+    onDismissNotificationsOff: () -> Unit = {},
     /** Someone else may have the user's keys: say so, above everything else. */
     keysMisused: Boolean = false,
     onDismissKeysMisused: () -> Unit = {},
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val listState = rememberLazyListState()
-    // The list keeps its first row in place when one comes in above it: the warning would be out of sight.
+    // The list keeps its first row in place when one comes in above it: the warning, or the card about notifications, would be out of sight.
     // Only from the very top (or right below the warning): a list scrolled further stays where it is.
-    LaunchedEffect(keysMisused) {
-        if (keysMisused && listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) listState.scrollToItem(0)
+    LaunchedEffect(keysMisused, notificationsOff) {
+        if ((keysMisused || notificationsOff) && listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) listState.scrollToItem(0)
     }
     val fabExpanded by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
     val isEmpty = conversations.isEmpty() && messageRequests.isEmpty() && groups.isEmpty() && groupInvitations.isEmpty()
@@ -215,7 +230,12 @@ fun ConversationsContent(
                     if (keysMisused) {
                         KeysMisusedCard(onSettings, onDismissKeysMisused, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                     }
-                    if (backgroundOffer != null) {
+                    if (notificationsOff) {
+                        NotificationsOffCard(
+                            onTurnOnNotifications, onDismissNotificationsOff,
+                            Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        )
+                    } else if (backgroundOffer != null) {
                         BackgroundOfferCard(
                             offer = backgroundOffer,
                             onAllow = onAllowBackground,
@@ -252,7 +272,14 @@ fun ConversationsContent(
                             )
                         }
                     }
-                    if (backgroundOffer != null) {
+                    if (notificationsOff) {
+                        item(key = "h:notifications") {
+                            NotificationsOffCard(
+                                onTurnOnNotifications, onDismissNotificationsOff,
+                                Modifier.animateItem().padding(horizontal = 16.dp, vertical = 6.dp),
+                            )
+                        }
+                    } else if (backgroundOffer != null) {
                         item(key = "h:background") {
                             BackgroundOfferCard(
                                 offer = backgroundOffer,
@@ -410,29 +437,60 @@ private fun BackgroundOfferCard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val late = offer as? com.sotto.app.connection.BackgroundOffer.Late
+    OfferCard(
+        icon = Icons.Rounded.BatteryAlert,
+        title = when {
+            late == null -> stringResource(R.string.conversations_background_title)
+            late.minutes >= 120 -> androidx.compose.ui.res.pluralStringResource(R.plurals.conversations_background_late_hours, late.minutes / 60, late.minutes / 60)
+            else -> androidx.compose.ui.res.pluralStringResource(R.plurals.conversations_background_late_minutes, late.minutes, late.minutes)
+        },
+        body = stringResource(if (late == null) R.string.conversations_background_body else R.string.conversations_background_late_body),
+        allow = stringResource(R.string.conversations_background_allow),
+        onAllow = onAllow,
+        onDismiss = onDismiss,
+        modifier = modifier,
+    )
+}
+
+/** Android shows none of Sotto's notifications: messages come without a sign, and a call rings with nothing to answer it with. */
+@Composable
+private fun NotificationsOffCard(onTurnOn: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    OfferCard(
+        icon = Icons.Rounded.NotificationsOff,
+        title = stringResource(R.string.conversations_notifications_title),
+        body = stringResource(R.string.conversations_notifications_body),
+        allow = stringResource(R.string.conversations_notifications_turn_on),
+        onAllow = onTurnOn,
+        onDismiss = onDismiss,
+        modifier = modifier,
+    )
+}
+
+/** Something Android doesn't allow Sotto, and the way to allow it. */
+@Composable
+private fun OfferCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    body: String,
+    allow: String,
+    onAllow: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     AppCard(modifier = modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.Top) {
             Icon(
-                Icons.Rounded.BatteryAlert,
+                icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 2.dp).size(24.dp),
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                val late = offer as? com.sotto.app.connection.BackgroundOffer.Late
-                val title = when {
-                    late == null -> stringResource(R.string.conversations_background_title)
-                    late.minutes >= 120 -> androidx.compose.ui.res.pluralStringResource(R.plurals.conversations_background_late_hours, late.minutes / 60, late.minutes / 60)
-                    else -> androidx.compose.ui.res.pluralStringResource(R.plurals.conversations_background_late_minutes, late.minutes, late.minutes)
-                }
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    stringResource(if (late == null) R.string.conversations_background_body else R.string.conversations_background_late_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -443,12 +501,7 @@ private fun BackgroundOfferCard(
                 compact = true,
                 modifier = Modifier.weight(1f),
             )
-            com.sotto.app.ui.components.PrimaryButton(
-                text = stringResource(R.string.conversations_background_allow),
-                onClick = onAllow,
-                compact = true,
-                modifier = Modifier.weight(1f),
-            )
+            com.sotto.app.ui.components.PrimaryButton(text = allow, onClick = onAllow, compact = true, modifier = Modifier.weight(1f))
         }
     }
 }

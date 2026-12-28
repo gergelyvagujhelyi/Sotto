@@ -664,7 +664,10 @@ fun ChatContent(
     var recordSlide by remember { mutableStateOf(Offset.Zero) }
     val recordHaptics = LocalHapticFeedback.current
     val recordScope = rememberCoroutineScope()
-    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    // The finger that asked has let go by the time it's allowed: say how to record.
+    val recordMic = com.sotto.app.ui.call.rememberMicAsk(forVoiceMessage = true) {
+        recordScope.launch { snackbarHostState.showSnackbar(res.getString(R.string.chat_hold_to_record)) }
+    }
     val finishRecording: (Boolean) -> Unit = { send ->
         if (recordState != RecordState.IDLE) {
             val recording = if (send) recorder.stop() else {
@@ -683,7 +686,7 @@ fun ChatContent(
     val startRecording: () -> Boolean = start@{
         if (!checkMediaAllowed()) return@start false
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            recordMic.ask()
             return@start false
         }
         voicePlayer.stop()

@@ -66,6 +66,8 @@
     <string name="chat_send">Küldés</string>
     <string name="chat_encryption_notice">Az üzenetek és a hívások végponttól végpontig titkosítottak. Rajtatok kívül senki, még a szerver sem olvashatja vagy hallhatja őket.</string>
     <string name="chat_hold_to_record">Tartsd lenyomva a felvételhez, engedd el a küldéshez.</string>
+    <string name="chat_mic_body">A Sottónak a hangüzenet felvételéhez kell a mikrofon.</string>
+    <string name="chat_mic_body_settings">A Sottónak a hangüzenet felvételéhez kell a mikrofon, de az Android most nem engedi. Nyisd meg a beállításokat, és engedélyezd itt: Engedélyek > Mikrofon.</string>
     <string name="chat_microphone_busy">A mikrofon foglalt.</string>
     <string name="chat_mic_description">Tartsd lenyomva hangüzenet felvételéhez</string>
     <string name="chat_recording_delete">Felvétel törlése</string>

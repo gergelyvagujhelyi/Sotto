@@ -5,6 +5,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 ## Unreleased
 
 - **A call says when it can't have the microphone** — With the microphone not allowed for Sotto, Accept did nothing, and calling a group showed "Unknown" and went straight back to the chat. Android asks only so many times, and after that it refuses by itself, so nothing on the screen said why. Now a dialog says that Sotto needs the microphone, with a button that asks again or opens Sotto's page in Android's settings. Once it's allowed there, tap the call button or Accept again: the call never goes on by itself. A group call asks before its screen opens, as a call between two already did. On a locked phone, Accept has the phone unlocked first when it needs to ask.
+- **Sotto says when Android doesn't allow what it needs** — With notifications off, messages came without a sign and a call rang with nothing on the screen to answer it, and only Diagnostics said why. Now a card in the chat list and a row in Settings > Sounds say so and open Android's page for it. After "Not now" the card stays away until notifications have been on and are turned off again. Holding the button for a voice message without the microphone did nothing; now it explains it as a call does. The camera, the battery setting, NFC and full-screen calls already did.
 
 ## 0.10.0 — 2026-12-28
 

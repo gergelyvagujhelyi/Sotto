@@ -39,6 +39,7 @@
     <string name="settings_sound_messages">Message sound</string>
     <string name="settings_sound_groups">Group sound</string>
     <string name="settings_sound_calls">Call ringtone</string>
+    <string name="settings_notifications_off_subtitle">Messages come without a sign, and a call shows nothing to answer it with. Tap to turn notifications on.</string>
     <!-- Subtitle of a sound row when no sound is chosen -->
     <string name="settings_sound_none">None</string>
     <!-- Subtitle of a sound row whose sound's name can't be read -->
