@@ -108,6 +108,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sotto.app.R
 import com.sotto.app.call.hasRouteChoice
 import com.sotto.app.domain.model.AudioRoute
@@ -249,7 +250,7 @@ fun CallScreen(
 
     CallContent(
         callState = callState ?: lastCall,
-        speaking = if (callState?.group != null) viewModel.speaking.collectAsState(emptySet()).value else emptySet(),
+        speaking = if (callState?.group != null) viewModel.speaking.collectAsStateWithLifecycle(emptySet()).value else emptySet(),
         snackbarHostState = snackbarHostState,
         onAccept = {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
