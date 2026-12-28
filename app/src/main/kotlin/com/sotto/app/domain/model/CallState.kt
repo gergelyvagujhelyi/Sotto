@@ -58,6 +58,22 @@ data class CallVerifyState(val step: Step, val code: List<VerifyEmoji>? = null) 
     }
 }
 
+/** How it stands with one person in a group call. */
+data class GroupCallPerson(val userId: String, val name: String, val status: Status, val muted: Boolean = false) {
+    enum class Status { RINGING, CONNECTING, CONNECTED, RECONNECTING }
+}
+
+/** What a group call has besides a call between two (docs/group-calls.md). */
+data class GroupCallInfo(
+    /** Who rang; the user for a call they started or joined. */
+    val ringerId: String,
+    val ringerName: String,
+    /** The others: in the call, or being rung. */
+    val people: List<GroupCallPerson> = emptyList(),
+    /** It ended for this phone because every place is taken. */
+    val full: Boolean = false,
+)
+
 data class CallState(
     val callId: String,
     val peerId: String,
@@ -101,6 +117,8 @@ data class CallState(
     val louder: Boolean = false,
     /** Comparing a code to verify the contact by call; null when nobody asked. */
     val verify: CallVerifyState? = null,
+    /** Set for a group's call: [peerId] is then the group's id and [peerDisplayName] its title. */
+    val group: GroupCallInfo? = null,
 ) {
     val isSpeakerOn: Boolean get() = audioRoute?.kind == AudioRouteKind.SPEAKER
 }

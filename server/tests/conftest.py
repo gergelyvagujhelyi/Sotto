@@ -43,8 +43,9 @@ app.dependency_overrides[get_db] = override_get_db
 @pytest_asyncio.fixture(autouse=True)
 async def setup_db():
     """Create tables before each test, drop after. Reset rate limiter state."""
-    from app.services.ip_rate_limiter import _buckets
+    from app.services.ip_rate_limiter import _buckets, _lookup_buckets
     _buckets.clear()
+    _lookup_buckets.clear()
     from app.services import call_rate_limiter
     call_rate_limiter.reset()
     from app.routers import receipts

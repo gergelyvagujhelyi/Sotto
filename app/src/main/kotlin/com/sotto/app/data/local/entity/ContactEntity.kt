@@ -56,6 +56,11 @@ data class ContactEntity(
      * ([wasEndorsedBy]). Emptied when keys are replaced any other way.
      */
     val endorsedBy: String = "",
+    /**
+     * Their ML-KEM key, so a group call needs no lookup for each member; null until a lookup saw it.
+     * Used only with the others it makes [keyFingerprint] with (ContactKeyVerifier.storedKeys).
+     */
+    val pqcEncapsulationKey: ByteArray? = null,
 ) {
     /** The keys of [fingerprint] endorsed the pinned ones, directly or through others between. */
     fun wasEndorsedBy(fingerprint: String): Boolean = fingerprint in endorsedBy.split(' ')

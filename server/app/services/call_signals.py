@@ -9,4 +9,10 @@ ALLOWED_SIGNAL_TYPES = frozenset({
     # Verifying a contact by call: a six-digit code both phones show (commit, then reveal;
     # ADR-31). End-to-end encrypted like every other call signal; older apps ignore it.
     "call_verify",
+    # Group calls (docs/group-calls.md): the ring, and everything else the phones in one tell each
+    # other, whose kind and group are inside the encryption. Older apps ignore both.
+    "group_ring", "group_call",
 })
+
+# What makes a phone ring: watched until its app answers, kept for it, and followed by a push.
+RINGING_SIGNAL_TYPES = frozenset({"call_offer", "group_ring"})

@@ -106,7 +106,6 @@
     <string name="group_timer_member">Ezt csak az admin változtathatja meg.</string>
     <string name="group_offline_title">A változások akkor érnek el egy telefont, amikor online</string>
     <string name="group_offline_body">Egy offline telefon csak akkor tudja meg, hogy eltávolították, amikor újra online. Onnantól a csoport régebbi változataiból semmit nem fogad el. Fent látod, mely tagokhoz ért már el a legutóbbi változás.</string>
-    <string name="group_no_calls">A csoportokban nincs hívás; egy tagot a vele folytatott beszélgetésből hívhatsz.</string>
     <string name="group_remove">Eltávolítás a csoportból</string>
     <string name="group_remove_title">Eltávolítod: %1$s?</string>
     <string name="group_remove_body">Ami már megérkezett hozzá, az megmarad neki; újat nem kap. Ha a telefonja offline, akkor tudja meg, amikor újra online.</string>

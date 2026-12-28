@@ -119,7 +119,7 @@ class CallNotifier @Inject constructor(
         val notification = NotificationCompat.Builder(context, CHANNEL_INCOMING)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(state.peerDisplayName)
-            .setContentText(context.getString(R.string.call_incoming_encrypted))
+            .setContentText(incomingText(state))
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -138,6 +138,10 @@ class CallNotifier @Inject constructor(
         }
         return notification.build()
     }
+
+    private fun incomingText(state: CallState): String = state.group
+        ?.let { context.getString(R.string.call_group_ringing, it.ringerName) }
+        ?: context.getString(R.string.call_incoming_encrypted)
 
     fun cancelIncoming() {
         NotificationManagerCompat.from(context).cancel(INCOMING_ID)

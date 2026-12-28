@@ -166,4 +166,18 @@
     <string name="call_history_declined">Declined call</string>
     <string name="call_history_missed">Missed call</string>
     <string name="call_uncover">Uncover the top of the phone, or hold here, to use the buttons</string>
+    <!-- Group calls -->
+    <string name="call_group_ringing">%1$s is calling the group</string>
+    <string name="call_group_start">Call the group</string>
+    <string name="call_group_ongoing">Call in progress</string>
+    <string name="call_group_join">Join the call</string>
+    <string name="call_group_join_short">Join</string>
+    <string name="call_group_full">The call is full</string>
+    <string name="call_group_full_short">Full</string>
+    <string name="call_group_leave">Leave</string>
+    <string name="call_group_alone">Only you are here. The call ends in a moment if nobody comes back.</string>
+    <plurals name="call_group_ringing_count">
+        <item quantity="one">Ringing %1$d more…</item>
+        <item quantity="other">Ringing %1$d more…</item>
+    </plurals>
 </resources>

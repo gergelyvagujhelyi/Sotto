@@ -84,6 +84,9 @@ class ContactPrekeysTest {
             contact = contact?.takeIf { it.keyFingerprint == secondArg<String>() }
                 ?.let { it.copy(publishesPrekeys = true, prekeysCreated = maxOf(it.prekeysCreated, thirdArg())) } ?: contact
         }
+        coEvery { dao.rememberEncapsulationKey(any(), any(), any()) } answers {
+            contact = contact?.takeIf { it.keyFingerprint == secondArg<String>() }?.copy(pqcEncapsulationKey = thirdArg()) ?: contact
+        }
         every { keyManager.getKeyChangesUnderWay() } answers { underWay }
         every { keyManager.beginKeyChange(any()) } answers { underWay = underWay + firstArg<KeyChange>() }
         every { keyManager.endKeyChange(any()) } answers { underWay = underWay.filter { it.userId != firstArg<String>() } }
@@ -98,6 +101,21 @@ class ContactPrekeysTest {
             keyFingerprint = a[5] as String, endorsedBy = a[6] as String, prekeysCreated = 0,
         ) ?: return 0
         return 1
+    }
+
+    @Test
+    fun `stored keys serve without a lookup, but only those that are pinned`() = runTest {
+        // Stored by a version that didn't keep the ML-KEM key: a lookup fills it in.
+        contact = contact!!.copy(pqcEncapsulationKey = null)
+        assertNull(verifier.storedKeys("bob"))
+        bundle = bob.bundle(null)
+        known()
+        bundle = null
+        assertEquals(bob.verified.fingerprintHex, verifier.storedKeys("bob")!!.fingerprintHex)
+
+        // Their keys were replaced, and the stored one is still the old: it doesn't go with the pinned ones.
+        contact = Keys().verified.toNewContact(verified = true).copy(pqcEncapsulationKey = bob.kem.encapsulationKey)
+        assertNull(verifier.storedKeys("bob"))
     }
 
     @Test

@@ -21,7 +21,7 @@ class WebSocketCallSignalsTest {
         val source = listOf("../server/app/services/call_signals.py", "server/app/services/call_signals.py")
             .map(::File).first { it.exists() }.readText()
         val block = source.substringAfter("ALLOWED_SIGNAL_TYPES = frozenset({").substringBefore("})")
-        val relay = Regex("\"(call_[a-z_]+)\"").findAll(block.lines().filterNot { it.trim().startsWith("#") }.joinToString("\n"))
+        val relay = Regex("\"([a-z_]+)\"").findAll(block.lines().filterNot { it.trim().startsWith("#") }.joinToString("\n"))
             .map { it.groupValues[1] }.toSet()
         assertEquals(relay, CALL_SIGNAL_TYPES)
     }

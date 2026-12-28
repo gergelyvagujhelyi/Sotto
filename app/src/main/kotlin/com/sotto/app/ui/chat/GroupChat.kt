@@ -1,5 +1,10 @@
 package com.sotto.app.ui.chat
 
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.foundation.background
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import com.sotto.app.ui.theme.CallGreen
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -79,6 +84,10 @@ class GroupChatUi(
     val onOpenDetails: () -> Unit,
     /** Our message tapped: who has it. */
     val onMessageInfo: (Message) -> Unit,
+    /** The call that goes on in the group, for the bar; null when there's none or the user is in it. */
+    val ongoingCall: com.sotto.app.call.group.OngoingGroupCall? = null,
+    /** Calls everyone, or joins the call that goes on; null when the user can't call here. */
+    val onCall: (() -> Unit)? = null,
 ) {
     fun nameOf(userId: String): String = names[userId] ?: userId.take(8)
 }
@@ -96,7 +105,7 @@ internal fun GroupTopBar(group: GroupChatUi, onBack: () -> Unit) {
                 }
             },
             title = {
-                // No call button: a group has no calls (ADR-32). The header opens the group's details.
+                // The header opens the group's details.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.clickable(onClickLabel = stringResource(R.string.group_details), onClick = group.onOpenDetails),
@@ -119,6 +128,14 @@ internal fun GroupTopBar(group: GroupChatUi, onBack: () -> Unit) {
                 }
             },
             actions = {
+                group.onCall?.let { onCall ->
+                    IconButton(onClick = onCall, enabled = group.ongoingCall?.isFull != true) {
+                        Icon(
+                            Icons.Rounded.Call,
+                            contentDescription = stringResource(if (group.ongoingCall == null) R.string.call_group_start else R.string.call_group_join),
+                        )
+                    }
+                }
                 IconButton(onClick = group.onOpenDetails) {
                     Icon(Icons.Rounded.Info, contentDescription = stringResource(R.string.group_details))
                 }
@@ -126,6 +143,42 @@ internal fun GroupTopBar(group: GroupChatUi, onBack: () -> Unit) {
             },
         )
         HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.7f))
+        val call = group.ongoingCall
+        if (call != null && group.onCall != null) GroupCallBar(call, group::nameOf, onJoin = group.onCall)
+    }
+}
+
+/** A call goes on in the group: who is in it, and Join. */
+@Composable
+private fun GroupCallBar(call: com.sotto.app.call.group.OngoingGroupCall, nameOf: (String) -> String, onJoin: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(colors.surfaceContainerHigh)
+            .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Call, contentDescription = null, tint = CallGreen, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.call_group_ongoing), style = MaterialTheme.typography.titleSmall)
+            Text(
+                call.people.joinToString { nameOf(it) },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        if (call.isFull) {
+            Text(stringResource(R.string.call_group_full_short), style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+        } else {
+            Button(onClick = onJoin, colors = ButtonDefaults.buttonColors(containerColor = CallGreen, contentColor = Color.White)) {
+                Text(stringResource(R.string.call_group_join_short))
+            }
+        }
     }
 }
 

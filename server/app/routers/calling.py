@@ -20,14 +20,14 @@ from app.models.schemas import (
     IceServersResponse,
 )
 from app.config import TURN_CREDENTIAL_TTL, TURN_SECRET
-from app.services.call_rate_limiter import allow_call_offer, allow_call_signal
+from app.services.call_rate_limiter import allow_call_offer, allow_call_signal, allow_group_ring, allow_group_signal
 from app.services.push import send_push_notification
 import app.services.websocket_manager as websocket_manager
 from app.services.websocket_manager import ws_manager
 
 router = APIRouter(prefix="/v1/calls", tags=["calling"])
 
-from app.services.call_signals import ALLOWED_SIGNAL_TYPES as _ALLOWED_SIGNAL_TYPES
+from app.services.call_signals import ALLOWED_SIGNAL_TYPES as _ALLOWED_SIGNAL_TYPES, RINGING_SIGNAL_TYPES
 
 
 @router.post("/signal", response_model=CallSignalResponse)
@@ -40,12 +40,19 @@ async def relay_signal(
         raise HTTPException(status_code=400, detail="Invalid signal type")
     if request.recipient_id == x_user_id:
         raise HTTPException(status_code=400, detail="Cannot signal self")
-    # Every call is post-quantum: an offer carries the ML-KEM-768 ciphertext.
-    if request.signal_type == "call_offer" and not request.kem_ciphertext:
+    rings = request.signal_type in RINGING_SIGNAL_TYPES
+    # Every call is post-quantum: an offer or a ring carries the ML-KEM-768 ciphertext.
+    if rings and not request.kem_ciphertext:
         raise HTTPException(status_code=400, detail="kem_ciphertext is required on a call offer")
 
-    # Per-user rate limit.
-    if not await allow_call_signal(x_user_id):
+    # Per-user rate limits. A group's calls have their own: they take many more signals.
+    if request.signal_type == "group_ring":
+        if not await allow_group_ring(x_user_id, request.recipient_id):
+            raise HTTPException(status_code=429, detail="Too many calls")
+    elif request.signal_type == "group_call":
+        if not await allow_group_signal(x_user_id):
+            raise HTTPException(status_code=429, detail="Rate limit exceeded")
+    elif not await allow_call_signal(x_user_id):
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
     # Offers wake the recipient with a high-priority push: limit them separately.
@@ -68,10 +75,10 @@ async def relay_signal(
         signature=request.signature,
         pqc_signature=request.pqc_signature,
         kem_ciphertext=request.kem_ciphertext,
-        expect_answer=request.signal_type == "call_offer",
+        expect_answer=rings,
     )
 
-    if request.signal_type == "call_offer":
+    if rings:
         if not delivered:
             # FCM push fallback — wake the recipient's app so it connects its
             # WebSocket and picks up the buffered signal.

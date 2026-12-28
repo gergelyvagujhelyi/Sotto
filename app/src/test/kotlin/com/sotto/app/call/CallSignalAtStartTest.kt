@@ -145,6 +145,8 @@ class CallSignalAtStartTest {
             deliveryLog = mockk(relaxed = true),
             messages = { mockk(relaxed = true) },
             owedEndSignals = mockk(relaxed = true) { every { due(any()) } returns emptyList() },
+            groupCalls = mockk(relaxed = true),
+            groupDao = mockk(relaxed = true),
         ).also { manager = it }
     }
 

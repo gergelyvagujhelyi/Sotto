@@ -215,6 +215,8 @@ class CallSignalChecksTest {
             deliveryLog = deliveryLog,
             messages = javax.inject.Provider { messages },
             owedEndSignals = owed,
+            groupCalls = mockk(relaxed = true),
+            groupDao = mockk(relaxed = true),
         ) }.also { manager = it; current = it }
     }
 

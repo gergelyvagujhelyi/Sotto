@@ -369,7 +369,7 @@ A GIF or animated WebP is a photo with a length (`ms`), sent with its own bytes:
 - **Receipts per member**: delivery receipts (the relay's) and read receipts (signed, mutual, as in 1:1 chats) name the relay id of each member's copy, so one member's receipt marks only their copy. A message shows delivered (or read) once every member's copy is.
 - **Reactions** are per member (`group_reactions`), sent as unstored packets to every member; replies carry the original's sender and id and a quote.
 - **Files** go up once for every member (ADR-35); there are no direct (phone to phone) transfers in groups.
-- **No group calls.** The chat has no call button.
+- **Calls**: ADR-39.
 - Group packets are handled right after the envelope's signature checked out and it decrypted, before anything one-to-one: no packet ever opens a 1:1 chat or a message request.
 
 **Why**: The owner chose pairwise copies over a shared group key: every copy has the same forward secrecy, post-quantum protection and signatures as a 1:1 message, the relay needs nothing new to carry them, and for up to 32 people the extra copies are cheap. A signed roster with growing epochs makes the admin the only one who can change the group, lets every member check that without asking the relay, and gives removal a clear meaning: once a phone holds the roster without someone, it takes nothing more from them.
@@ -436,3 +436,11 @@ A GIF or animated WebP is a photo with a length (`ms`), sent with its own bytes:
 - **Existing chats** can't gain it in the running session. Messages in a session without it say that the app has it (`RatchetHeader.pqv`). Once the phone with the lower identity key has seen that, it looks the contact's keys up in the background, makes a new session and offers it in its messages in the running one (`SessionOffer`). The chat moves when the contact answers in the new session. An earlier design sent messages in the new session at once; reviews kept finding ways to lose some or to leave the two phones in different sessions when no answer came.
 
 **Tradeoff**: Building the app needs Rust, `protoc` and the NDK, and the APK grows by about 0.9 MB. The library is AGPL-3.0 (README). It has no x86 build, so the app doesn't run on x86 emulators.
+
+## ADR-39: A group call is a connection between each two phones
+
+**Decision**: Up to four people in a group can talk. Each phone holds its own encrypted connection to every other one, with its own one-time keys, and mixes the voices itself. The phone that has been in the call longest gives out seats; whoever comes in calls those already there. How the phones agree is in docs/group-calls.md.
+
+**Why**: A media server that forwards the voices would let more people in, but it costs money to run, and the phones would need a shared group key that changes whenever someone leaves. With a connection for each pair, what already protects a call between two protects this one.
+
+**Tradeoff**: Each phone sends its voice up to three times. That, and the relay's free traffic, set the limit of four. A contact's ML-KEM key is now stored with their other public keys: ringing a large group would otherwise take more key lookups than the relay allows from one address.

@@ -126,3 +126,31 @@ async def test_a_resend_of_a_pending_message_still_takes_a_token(client: AsyncCl
         ids.add(r.json()["message_id"])
     assert len(ids) == 1
     assert (await client.post("/v1/messages/send", json=body, headers=_auth(alice))).status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_key_lookups_have_their_own_higher_limit(client: AsyncClient, monkeypatch):
+    """Eight phones behind one address, each looking up the seven others in their group, all get through."""
+    from app.services import ip_rate_limiter
+
+    assert ip_rate_limiter.KEY_LOOKUP_RATE_LIMIT >= 8 * 31
+    alice = await _bootstrap_user(client, "alice_kl")
+    keys = f"/v1/identity/{alice['user_id']}/keys"
+    codes = {(await client.get(keys, headers=_auth(alice))).status_code for _ in range(8 * 7)}
+    assert codes == {200}
+    # They used up nothing of the limit for sign-ups and share codes...
+    await _bootstrap_user(client, "bob_kl")
+    # ...and are limited themselves.
+    monkeypatch.setattr(ip_rate_limiter, "KEY_LOOKUP_RATE_LIMIT", 8 * 7)
+    assert (await client.get(keys, headers=_auth(alice))).status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_share_codes_keep_the_low_limit(client: AsyncClient):
+    from app.services import ip_rate_limiter
+
+    alice = await _bootstrap_user(client, "alice_sc")
+    ip_rate_limiter._buckets.clear()
+    codes = [(await client.get(f"/v1/identity/resolve/{'x' * 16}", headers=_auth(alice))).status_code
+             for _ in range(ip_rate_limiter.IP_RATE_LIMIT + 1)]
+    assert codes == [404] * ip_rate_limiter.IP_RATE_LIMIT + [429]

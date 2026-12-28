@@ -106,7 +106,6 @@
     <string name="group_timer_member">Only the admin can change this.</string>
     <string name="group_offline_title">Changes reach phones when they\'re online</string>
     <string name="group_offline_body">A phone that\'s offline learns of a removal only when it\'s back. From then on it takes nothing from older versions of the group. Your phone shows above which members the latest change has reached.</string>
-    <string name="group_no_calls">Groups have no calls; call a member from your chat with them.</string>
     <string name="group_remove">Remove from group</string>
     <string name="group_remove_title">Remove %1$s?</string>
     <string name="group_remove_body">They keep what they already received, and get nothing new. If their phone is offline, it learns this once it\'s back.</string>

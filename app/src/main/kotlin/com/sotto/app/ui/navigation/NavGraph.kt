@@ -56,7 +56,7 @@ object Routes {
     const val SCAN_INVITE = "scan_invite"
     const val SETTINGS = "settings"
     /** [call]: `dial` only from the call button (and Verify by phone); otherwise the screen shows the call there is. */
-    const val CALL = "call/{contactId}/{displayName}?dial={dial}"
+    const val CALL = "call/{contactId}/{displayName}?dial={dial}&group={group}"
     const val VERIFY = "verify/{contactId}"
     const val SCAN_VERIFY = "scan_verify"
     const val GROUP = "group/{groupId}"
@@ -78,8 +78,8 @@ object Routes {
      * starts the call. Without it the screen only shows the call there is (the call bar, an
      * incoming call), and never dials, even when that call ends while it opens or after.
      */
-    fun call(contactId: String, displayName: String, dial: Boolean = false) =
-        "call/$contactId/${android.net.Uri.encode(displayName)}?dial=$dial"
+    fun call(contactId: String, displayName: String, dial: Boolean = false, group: Boolean = false) =
+        "call/$contactId/${android.net.Uri.encode(displayName)}?dial=$dial&group=$group"
 }
 
 private const val NAV_DURATION = 260
@@ -195,6 +195,9 @@ fun ChatNavGraph(
                     }
                 },
                 onOpenDetails = { groupId -> navController.navigate(Routes.groupDetails(groupId)) { launchSingleTop = true } },
+                onCall = { groupId, title ->
+                    navController.navigate(Routes.call(groupId, title, dial = true, group = true)) { launchSingleTop = true }
+                },
             )
         }
 
@@ -309,6 +312,11 @@ fun ChatNavGraph(
                 navArgument("contactId") { type = NavType.StringType },
                 navArgument("displayName") { type = NavType.StringType },
                 navArgument("dial") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
+                // [contactId] is a group's id.
+                navArgument("group") {
                     type = NavType.BoolType
                     defaultValue = false
                 },

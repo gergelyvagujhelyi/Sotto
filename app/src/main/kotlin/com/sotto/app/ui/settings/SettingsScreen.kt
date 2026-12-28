@@ -39,7 +39,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.PhoneLocked
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Badge
@@ -332,6 +331,8 @@ fun SettingsScreen(
     LifecycleResumeEffect(Unit) {
         batteryOptimised = isBatteryOptimised()
         fullScreenCallsAllowed = FullScreenCalls.allowed(context)
+        // Not only shown as off: allowed again later, it mustn't come back on by itself.
+        if (!fullScreenCallsAllowed) viewModel.updateFullScreenCalls(false)
         // A sound may have been changed in Android's settings meanwhile.
         viewModel.refreshSounds()
         onPauseOrDispose { }
@@ -454,11 +455,13 @@ fun SettingsScreen(
         onWebRtcVoiceProcessingChange = viewModel::updateWebRtcVoiceProcessing,
         onNarrowLoudspeakerChange = viewModel::updateNarrowLoudspeaker,
         onFullScreenCallsChange = { on ->
+            // Kept also if the user allows it on Android's page and doesn't come back here; undone if
+            // they come back without (see above). Until it's allowed the switch shows off.
             viewModel.updateFullScreenCalls(on)
+            fullScreenCallsAllowed = FullScreenCalls.allowed(context)
             if (on && !fullScreenCallsAllowed) FullScreenCalls.openSettings(context)
         },
         fullScreenCallsAllowed = fullScreenCallsAllowed,
-        onAllowFullScreenCalls = { FullScreenCalls.openSettings(context) },
         onBackgroundConnectionChange = { on ->
             backgroundWanted = on
             if (!on) {
@@ -525,7 +528,6 @@ fun SettingsContent(
     onFullScreenCallsChange: (Boolean) -> Unit = {},
     /** False while Android (14 and later) doesn't let calls fill the screen. */
     fullScreenCallsAllowed: Boolean = true,
-    onAllowFullScreenCalls: () -> Unit = {},
     onBackgroundConnectionChange: (Boolean) -> Unit,
     /** No Google push on this phone, so the background connection is how messages arrive. */
     backgroundConnectionRecommended: Boolean,
@@ -677,19 +679,14 @@ fun SettingsContent(
                     SettingsSwitchRow(
                         icon = Icons.Rounded.PhoneLocked,
                         title = stringResource(R.string.settings_full_screen_calls),
-                        subtitle = stringResource(R.string.settings_full_screen_calls_subtitle),
-                        checked = settings.fullScreenCalls,
+                        subtitle = stringResource(
+                            if (fullScreenCallsAllowed) R.string.settings_full_screen_calls_subtitle
+                            else R.string.settings_full_screen_calls_not_allowed,
+                        ),
+                        // On only if it works: without Android's permission a call is just a notification.
+                        checked = settings.fullScreenCalls && fullScreenCallsAllowed,
                         onCheckedChange = onFullScreenCallsChange,
                     )
-                    if (settings.fullScreenCalls && !fullScreenCallsAllowed) {
-                        SettingsRow(
-                            icon = Icons.Rounded.WarningAmber,
-                            title = stringResource(R.string.settings_allow_full_screen_calls),
-                            subtitle = stringResource(R.string.settings_allow_full_screen_calls_subtitle),
-                            onClick = onAllowFullScreenCalls,
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                    }
                     SettingsSwitchRow(
                         icon = Icons.Rounded.GraphicEq,
                         title = stringResource(R.string.settings_hq_calls),

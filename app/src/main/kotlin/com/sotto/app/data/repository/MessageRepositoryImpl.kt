@@ -1533,7 +1533,7 @@ class MessageRepositoryImpl @Inject constructor(
     /**
      * Offer to move a running chat to a new session. No message waits for the keys, or fails without them.
      * One at a time and at most ten a minute: a group's members can all be due at once, and the relay
-     * takes 30 lookups a minute from one address, for everything.
+     * takes a limited number of lookups a minute from one address.
      */
     private fun offerMoveLater(peerId: String) = moveLookups.launch {
         moveLookupTurn.withLock {

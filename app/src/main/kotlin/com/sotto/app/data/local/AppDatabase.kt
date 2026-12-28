@@ -26,7 +26,7 @@ import com.sotto.app.data.local.entity.MessageEntity
         com.sotto.app.data.local.entity.GroupHeldEntity::class,
         com.sotto.app.data.local.entity.PendingUnsendEntity::class,
     ],
-    version = 23,
+    version = 24,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)

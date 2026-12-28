@@ -2,11 +2,15 @@ package com.sotto.app.call
 
 import android.content.Context
 import androidx.core.content.edit
+import com.sotto.app.data.remote.dto.CallSignalRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -40,6 +44,13 @@ internal fun stillOwed(stored: Map<String, String>, now: Long): List<OwedEndSign
         .filter { now - it.since in 0..OWED_END_SIGNAL_TTL_MS }
         .sortedBy { it.since }
 
+/** Since when it's owed, and the signal; null if it isn't [senderId]'s, is too old, or can't be read. */
+internal fun decodeSealed(value: String?, senderId: String, now: Long): Pair<Long, CallSignalRequest>? {
+    val parts = value?.split('|', limit = 3)?.takeIf { it.size == 3 && it[1] == senderId } ?: return null
+    val since = parts[0].toLongOrNull()?.takeIf { now - it in 0..OWED_END_SIGNAL_TTL_MS } ?: return null
+    return runCatching { since to Json.decodeFromString<CallSignalRequest>(parts[2]) }.getOrNull()
+}
+
 internal const val OWED_END_SIGNAL_TTL_MS = 2 * 60_000L
 
 /**
@@ -52,6 +63,7 @@ internal const val OWED_END_SIGNAL_TTL_MS = 2 * 60_000L
 @Singleton
 class OwedEndSignals @Inject constructor(@ApplicationContext private val context: Context) {
     private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    private val sealed by lazy { context.getSharedPreferences(SEALED_PREFS, Context.MODE_PRIVATE) }
     private val sending = MutableStateFlow(0)
 
     /** How many are on their way now: the call's service keeps the app running until none is. */
@@ -75,12 +87,30 @@ class OwedEndSignals @Inject constructor(@ApplicationContext private val context
         return owed
     }
 
+    /** The same for a group call's: one for each member, already sealed and signed by [senderId]. */
+    internal fun oweSealed(signal: CallSignalRequest, senderId: String, since: Long): String {
+        val key = "${signal.callId}|${signal.recipientId}|${UUID.randomUUID()}"
+        sealed.edit(commit = true) { putString(key, "$since|$senderId|${Json.encodeToString(signal)}") }
+        return key
+    }
+
+    internal fun paidSealed(key: String) = sealed.edit { remove(key) }
+
+    /** Those [senderId] still owes, oldest first, by their keys, with since when. What's too old, or another account's, is forgotten. */
+    internal fun dueSealed(senderId: String, now: Long): List<Triple<String, Long, CallSignalRequest>> {
+        val owed = sealed.all.mapNotNull { (key, value) -> decodeSealed(value as? String, senderId, now)?.let { Triple(key, it.first, it.second) } }
+        val stale = sealed.all.keys - owed.map { it.first }.toSet()
+        if (stale.isNotEmpty()) sealed.edit { stale.forEach { remove(it) } }
+        return owed.sortedBy { it.second }
+    }
+
     internal fun started() = sending.update { it + 1 }
 
     internal fun finished() = sending.update { (it - 1).coerceAtLeast(0) }
 
     companion object {
         private const val PREFS = "call_owed_signals"
+        private const val SEALED_PREFS = "group_call_owed_signals"
 
         /**
          * Forgets every call ending still owed, on disk before returning: deleting the account
@@ -89,6 +119,7 @@ class OwedEndSignals @Inject constructor(@ApplicationContext private val context
          */
         fun forget(context: Context) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(commit = true) { clear() }
+            context.getSharedPreferences(SEALED_PREFS, Context.MODE_PRIVATE).edit(commit = true) { clear() }
         }
     }
 }

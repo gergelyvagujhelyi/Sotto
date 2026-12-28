@@ -312,14 +312,6 @@ fun GroupDetailsScreen(
                 item(key = "removal-note") {
                     InfoCard(Icons.Rounded.HourglassTop, stringResource(R.string.group_offline_title), stringResource(R.string.group_offline_body))
                 }
-                item(key = "no-calls") {
-                    Text(
-                        stringResource(R.string.group_no_calls),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                    )
-                }
                 item(key = "actions") {
                     Column(
                         Modifier

@@ -345,3 +345,112 @@ async def test_call_offer_without_kem_ciphertext_is_refused(client: AsyncClient,
     ringing = dict(body, signal_type="call_ringing")
     assert (await client.post("/v1/calls/signal", headers=_auth(alice), json=ringing)).status_code == 200
     _clear_signal_buffer()
+
+
+def _signal(to: dict, kind: str, call_id: str = "g1", **more) -> dict:
+    return {"recipient_id": to["user_id"], "signal_type": kind, "call_id": call_id,
+            "pqc_signature": FAKE_PQC_SIGNATURE, "encrypted_payload": "sealed", **more}
+
+
+@pytest.mark.asyncio
+async def test_a_group_ring_wakes_an_offline_phone_and_other_group_signals_dont(client: AsyncClient, monkeypatch):
+    """The ring is kept and pushed like a call offer; the rest of a group call never pushes."""
+    import app.routers.calling as calling
+
+    woken = []
+
+    async def wake(db, callee_id, caller_id):
+        woken.append((callee_id, caller_id))
+
+    monkeypatch.setattr(calling, "_wake_for_call", wake)
+    _clear_signal_buffer()
+    alice = await _bootstrap_user(client, "ringer")
+    bob = await _bootstrap_user(client, "member")
+
+    resp = await client.post("/v1/calls/signal", json=_signal(bob, "group_call"), headers=_auth(alice))
+    assert resp.status_code == 200
+    assert woken == []
+
+    ring = _signal(bob, "group_ring", kem_ciphertext=FAKE_KEM_CIPHERTEXT)
+    resp = await client.post("/v1/calls/signal", json=ring, headers=_auth(alice))
+    assert resp.status_code == 200
+    assert resp.json()["delivered"] is False
+    assert woken == [(bob["user_id"], alice["user_id"])]
+
+    from app.services.websocket_manager import ws_manager
+    assert ws_manager._offer_kept(bob["user_id"], alice["user_id"], "g1")
+    _clear_signal_buffer()
+
+
+@pytest.mark.asyncio
+async def test_a_group_ring_needs_a_kem_ciphertext(client: AsyncClient):
+    alice = await _bootstrap_user(client, "ringer_nokem")
+    bob = await _bootstrap_user(client, "member_nokem")
+    resp = await client.post("/v1/calls/signal", json=_signal(bob, "group_ring"), headers=_auth(alice))
+    assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_group_rings_have_their_own_limit(client: AsyncClient):
+    """The largest group can be rung, twice a minute, and that leaves ordinary calls alone."""
+    from app.services.call_rate_limiter import MAX_GROUP_RINGS_PER_MINUTE, MAX_GROUP_RINGS_TO_ONE_PER_MINUTE, allow_group_ring
+
+    assert MAX_GROUP_RINGS_PER_MINUTE >= 31
+    alice = await _bootstrap_user(client, "ring_spammer")
+    bob = await _bootstrap_user(client, "ring_victim")
+    ring = lambda i: _signal(bob, "group_ring", f"g{i}", kem_ciphertext=FAKE_KEM_CIPHERTEXT)
+    # One phone is rung only a few times: each unanswered ring wakes it.
+    for i in range(MAX_GROUP_RINGS_TO_ONE_PER_MINUTE):
+        assert (await client.post("/v1/calls/signal", json=ring(i), headers=_auth(alice))).status_code == 200
+    assert (await client.post("/v1/calls/signal", json=ring(98), headers=_auth(alice))).status_code == 429
+    for i in range(MAX_GROUP_RINGS_PER_MINUTE - MAX_GROUP_RINGS_TO_ONE_PER_MINUTE):
+        assert await allow_group_ring(alice["user_id"], f"member{i}")
+    assert not await allow_group_ring(alice["user_id"], "one more")
+    assert (await client.post("/v1/calls/signal", json=ring(99), headers=_auth(alice))).status_code == 429
+    offer = _signal(bob, "call_offer", "c1", kem_ciphertext=FAKE_KEM_CIPHERTEXT)
+    assert (await client.post("/v1/calls/signal", json=offer, headers=_auth(alice))).status_code == 200
+    _clear_signal_buffer()
+
+
+@pytest.mark.asyncio
+async def test_a_group_calls_signals_leave_the_limit_of_other_calls_alone(client: AsyncClient):
+    """Everyone in the largest group is told of each who comes or goes, and calls still get through."""
+    from app.services.call_rate_limiter import MAX_CALL_SIGNALS_PER_MINUTE, MAX_GROUP_SIGNALS_PER_MINUTE, allow_group_signal
+
+    alice = await _bootstrap_user(client, "group_talker")
+    bob = await _bootstrap_user(client, "group_listener")
+    assert MAX_GROUP_SIGNALS_PER_MINUTE > MAX_CALL_SIGNALS_PER_MINUTE
+    for _ in range(MAX_GROUP_SIGNALS_PER_MINUTE):
+        assert await allow_group_signal(alice["user_id"])
+    news = _signal(bob, "group_call")
+    assert (await client.post("/v1/calls/signal", json=news, headers=_auth(alice))).status_code == 429
+    hangup = _signal(bob, "call_hangup", "c1")
+    assert (await client.post("/v1/calls/signal", json=hangup, headers=_auth(alice))).status_code == 200
+    _clear_signal_buffer()
+
+
+@pytest.mark.asyncio
+async def test_a_ring_refused_overall_doesnt_use_up_that_phones_share():
+    from app.services.call_rate_limiter import (
+        MAX_GROUP_RINGS_PER_MINUTE, MAX_GROUP_RINGS_TO_ONE_PER_MINUTE, _group_rings, allow_group_ring,
+    )
+
+    for i in range(MAX_GROUP_RINGS_PER_MINUTE):
+        assert await allow_group_ring("alice", f"member{i}")
+    for _ in range(MAX_GROUP_RINGS_TO_ONE_PER_MINUTE + 1):
+        assert not await allow_group_ring("alice", "bob")
+    _group_rings.reset()
+    assert await allow_group_ring("alice", "bob")
+
+
+def test_a_group_ring_called_off_before_the_phone_woke_is_marked_ended():
+    import json
+    import time
+
+    from app.services.websocket_manager import _mark_ended_offers
+
+    now = time.monotonic()
+    ring = json.dumps({"type": "group_ring", "sender_id": "a", "call_id": "g1"})
+    hangup = json.dumps({"type": "call_hangup", "sender_id": "a", "call_id": "g1"})
+    assert json.loads(_mark_ended_offers([(now, ring), (now, hangup)], now)[0])["ended"] is True
+    assert "ended" not in json.loads(_mark_ended_offers([(now, ring)], now)[0])

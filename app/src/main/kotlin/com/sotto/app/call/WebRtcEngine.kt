@@ -48,19 +48,59 @@ enum class VoiceProcessing {
     WEBRTC,
 }
 
-/** [ignoreMobileData]: the call never uses mobile data, not even as a path kept ready. */
-class WebRtcEngine(
-    context: Context,
-    private val voiceProcessing: VoiceProcessing = VoiceProcessing.PHONE,
-    ignoreMobileData: Boolean = false,
-) {
-
+/**
+ * The phone's microphone and speaker for a call, and what makes connections that use them. A call
+ * between two has one connection on it; a group call has one for each other person, all sending the
+ * same microphone and playing together. [ignoreMobileData]: the call never uses mobile data, not
+ * even as a path kept ready.
+ */
+class CallAudio(context: Context, val voiceProcessing: VoiceProcessing = VoiceProcessing.PHONE, ignoreMobileData: Boolean = false) {
     private val eglBase = EglBase.create()
 
     /** The microphone and speaker: with the phone's own effects, or without them for WebRTC's. */
     private val audioDeviceModule: JavaAudioDeviceModule
 
-    private val factory: PeerConnectionFactory
+    internal val factory: PeerConnectionFactory
+
+    init {
+        WebRtcEngine.initOnce(context)
+        val phone = voiceProcessing == VoiceProcessing.PHONE
+        audioDeviceModule = JavaAudioDeviceModule.builder(context.applicationContext)
+            .setUseHardwareAcousticEchoCanceler(phone && WebRtcEngine.phoneHasEchoCanceler)
+            .setUseHardwareNoiseSuppressor(phone && WebRtcEngine.phoneHasNoiseSuppressor)
+            .createAudioDeviceModule()
+        factory = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(audioDeviceModule)
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
+            // The incoming voice goes through the leveler before it plays (ADR-23).
+            .apply { CallAudioProcessing.factory?.let { setAudioProcessingFactory(it) } }
+            .apply {
+                if (ignoreMobileData) {
+                    setOptions(PeerConnectionFactory.Options().apply { networkIgnoreMask = DirectLink.ignoredNetworks(onMobileData = false) })
+                }
+            }
+            .createPeerConnectionFactory()
+    }
+
+    /** After every connection made with it is closed. */
+    fun dispose() {
+        factory.dispose()
+        // Ours to release: the factory only borrowed it.
+        audioDeviceModule.release()
+        eglBase.release()
+    }
+}
+
+/** One connection to another phone. [ownsAudio]: [audio] is only for this one, and goes with it. */
+class WebRtcEngine(private val audio: CallAudio, private val ownsAudio: Boolean) {
+
+    /** [ignoreMobileData]: see [CallAudio]. */
+    constructor(context: Context, voiceProcessing: VoiceProcessing = VoiceProcessing.PHONE, ignoreMobileData: Boolean = false) :
+        this(CallAudio(context, voiceProcessing, ignoreMobileData), ownsAudio = true)
+
+    private val voiceProcessing = audio.voiceProcessing
+    private val factory = audio.factory
 
     @Volatile
     private var peerConnection: PeerConnection? = null
@@ -91,27 +131,6 @@ class WebRtcEngine(
     var onFrameCryptionStateChange: ((FrameCryptor.FrameCryptionState) -> Unit)? = null
     /** The candidate pair carrying the call changed: (local, remote). */
     var onSelectedPairChanged: ((IceCandidate, IceCandidate) -> Unit)? = null
-
-    init {
-        initOnce(context)
-        val phone = voiceProcessing == VoiceProcessing.PHONE
-        audioDeviceModule = JavaAudioDeviceModule.builder(context.applicationContext)
-            .setUseHardwareAcousticEchoCanceler(phone && phoneHasEchoCanceler)
-            .setUseHardwareNoiseSuppressor(phone && phoneHasNoiseSuppressor)
-            .createAudioDeviceModule()
-        factory = PeerConnectionFactory.builder()
-            .setAudioDeviceModule(audioDeviceModule)
-            .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
-            .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
-            // The incoming voice goes through the leveler before it plays (ADR-23).
-            .apply { CallAudioProcessing.factory?.let { setAudioProcessingFactory(it) } }
-            .apply {
-                if (ignoreMobileData) {
-                    setOptions(PeerConnectionFactory.Options().apply { networkIgnoreMask = DirectLink.ignoredNetworks(onMobileData = false) })
-                }
-            }
-            .createPeerConnectionFactory()
-    }
 
     /** For the log: which processing the microphone gets in this call. */
     val voiceProcessingDescription: String
@@ -336,6 +355,16 @@ class WebRtcEngine(
      * Audio bytes sent and received so far (RTP payload, so with the frame encryption's
      * overhead). For the log: [onResult] runs on a WebRTC thread, and not at all once closed.
      */
+    /** How loud the other person's voice is right now, 0 to 1. */
+    internal fun voiceLevel(onResult: (Double) -> Unit) {
+        whileOpen<Unit>(Unit) { pc ->
+            pc.getStats(RTCStatsCollectorCallback { report ->
+                val inbound = report.statsMap.values.filter { it.type == "inbound-rtp" && it.members["kind"] == "audio" }
+                onResult(inbound.maxOfOrNull { (it.members["audioLevel"] as? Number)?.toDouble() ?: 0.0 } ?: 0.0)
+            })
+        }
+    }
+
     internal fun audioBytes(onResult: (sent: Long, received: Long) -> Unit) {
         whileOpen<Unit>(Unit) { pc ->
             pc.getStats(RTCStatsCollectorCallback { report ->
@@ -498,10 +527,7 @@ class WebRtcEngine(
         peerConnection = null
         localAudioTrack = null
         audioSource = null
-        factory.dispose()
-        // Ours to release: the factory only borrowed it.
-        audioDeviceModule.release()
-        eglBase.release()
+        if (ownsAudio) audio.dispose()
     }
 
     companion object {
@@ -512,8 +538,8 @@ class WebRtcEngine(
         private val DEFAULT_FRAME_KDF_SALT = "ChatControll-frame-v1".toByteArray(Charsets.UTF_8)
 
         /** The phone has its own echo canceller and noise suppressor (Android audio effects). */
-        private val phoneHasEchoCanceler: Boolean by lazy { JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported() }
-        private val phoneHasNoiseSuppressor: Boolean by lazy { JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported() }
+        internal val phoneHasEchoCanceler: Boolean by lazy { JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported() }
+        internal val phoneHasNoiseSuppressor: Boolean by lazy { JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported() }
         @Volatile private var initialized = false
 
         internal fun initOnce(context: Context) {

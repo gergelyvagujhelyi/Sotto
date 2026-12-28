@@ -176,6 +176,79 @@ async def test_full_signal_buffer_still_takes_an_ice_restart():
     assert types[-1] == "call_ice_restart"
 
 
+async def test_group_call_signals_give_way_to_a_call_and_a_hangup():
+    """A phone out of reach during a group call still gets the call that comes meanwhile."""
+    import json
+
+    for last in ("call_offer", "group_ring", "call_hangup"):
+        mgr = WebSocketManager()
+        for i in range(wsm._MAX_PENDING_GROUP_SIGNALS_PER_USER + 5):
+            await mgr.relay_call_signal("alice", "bob", "group_call", "g1", f"s{i}")
+        await mgr.relay_call_signal("elsa", "bob", last, "c2", "x")
+        kept = [json.loads(p) for _, p in mgr._pending_call_signals["bob"]]
+        assert len(kept) == wsm._MAX_PENDING_GROUP_SIGNALS_PER_USER + 1
+        assert kept[-1]["type"] == last
+        # The newest of the group call stays, the oldest goes.
+        assert kept[0]["encrypted_payload"] == "s5"
+        assert kept[-2]["encrypted_payload"] == f"s{wsm._MAX_PENDING_GROUP_SIGNALS_PER_USER + 4}"
+        assert mgr._pending_signal_bytes == sum(len(p) for _, p in mgr._pending_call_signals["bob"])
+
+
+async def test_group_call_signals_never_cost_a_waiting_call_its_candidates():
+    import json
+
+    limit = wsm._MAX_PENDING_GROUP_SIGNALS_PER_USER
+    mgr = WebSocketManager()
+    for i in range(limit):
+        await mgr.relay_call_signal("alice", "bob", "group_call", "g1", f"s{i}")
+    await mgr.relay_call_signal("elsa", "bob", "call_offer", "c2", "offer")
+    for i in range(6):
+        await mgr.relay_call_signal("elsa", "bob", "call_ice_candidate", "c2", f"ice{i}")
+    for i in range(limit):
+        await mgr.relay_call_signal("alice", "bob", "group_call", "g1", f"later{i}")
+    types = [json.loads(p)["type"] for _, p in mgr._pending_call_signals["bob"]]
+    assert types.count("call_offer") == 1 and types.count("call_ice_candidate") == 6
+    assert types.count("group_call") == limit
+    # A delivery that broke off puts everything back, within the same bounds.
+    signals = mgr._pending_call_signals.pop("bob")
+    mgr._pending_signal_bytes = 0
+    await mgr._requeue_signals("bob", signals)
+    assert mgr._pending_call_signals["bob"] == signals
+    assert mgr._pending_signal_bytes == sum(len(p) for _, p in mgr._pending_call_signals["bob"])
+
+
+async def test_ringing_a_large_group_leaves_the_callers_share_for_other_calls():
+    mgr = WebSocketManager()
+    signal = "x" * 6500
+    for i in range(31):
+        await mgr.relay_call_signal("alice", f"m{i}", "group_ring", "g1", signal)
+    for n in range(12):
+        for i in range(31):
+            await mgr.relay_call_signal("alice", f"m{i}", "group_call", "g1", f"{n}{signal}")
+    # News is no longer kept, but a second ring and an ordinary call are.
+    await mgr.relay_call_signal("alice", "m0", "group_ring", "g2", signal)
+    await mgr.relay_call_signal("alice", "elsa", "call_offer", "c1", signal)
+    assert mgr._offer_kept("m0", "alice", "g2")
+    assert mgr._offer_kept("elsa", "alice", "c1")
+
+
+async def test_calling_a_large_group_off_leaves_the_callers_share_for_other_calls():
+    mgr = WebSocketManager()
+    signature = "x" * 4700
+    for call in range(4):
+        for i in range(31):
+            await mgr.relay_call_signal("alice", f"m{i}", "group_ring", f"g{call}", "ring")
+            await mgr.relay_call_signal("alice", f"m{i}", "call_hangup", f"g{call}", "", pqc_signature=signature)
+    kept = [json.loads(p)["type"] for _, p in mgr._pending_call_signals["m30"]]
+    assert kept.count("call_hangup") == 4
+    await mgr.relay_call_signal("alice", "elsa", "call_offer", "c1", "x" * 10_000)
+    assert mgr._offer_kept("elsa", "alice", "c1")
+    # The end of any other call still counts as before.
+    before = sum(n for _, n in mgr._buffered_by_sender["alice"])
+    await mgr.relay_call_signal("alice", "elsa", "call_hangup", "c1", "", pqc_signature=signature)
+    assert sum(n for _, n in mgr._buffered_by_sender["alice"]) > before
+
+
 class BreaksAfter:
     """Socket that takes [ok] messages, then fails every send."""
 

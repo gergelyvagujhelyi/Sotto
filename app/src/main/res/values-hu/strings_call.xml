@@ -166,4 +166,18 @@
     <string name="call_history_declined">Elutasított hívás</string>
     <string name="call_history_missed">Nem fogadott hívás</string>
     <string name="call_uncover">A gombokhoz tedd szabaddá a telefon tetejét, vagy tartsd ezt lenyomva</string>
+    <!-- Group calls -->
+    <string name="call_group_ringing">%1$s hívja a csoportot</string>
+    <string name="call_group_start">Csoport hívása</string>
+    <string name="call_group_ongoing">Hívás folyamatban</string>
+    <string name="call_group_join">Csatlakozás a híváshoz</string>
+    <string name="call_group_join_short">Belépés</string>
+    <string name="call_group_full">A hívás betelt</string>
+    <string name="call_group_full_short">Betelt</string>
+    <string name="call_group_leave">Kilépés</string>
+    <string name="call_group_alone">Csak te vagy itt. Ha senki sem tér vissza, a hívás hamarosan véget ér.</string>
+    <plurals name="call_group_ringing_count">
+        <item quantity="one">Még %1$d embernél kicseng…</item>
+        <item quantity="other">Még %1$d embernél kicseng…</item>
+    </plurals>
 </resources>

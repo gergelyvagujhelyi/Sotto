@@ -111,6 +111,9 @@ services:
       # Message sends per account: a burst of MESSAGE_BURST, refilled at MESSAGE_RATE_PER_MINUTE.
       MESSAGE_BURST: ${MESSAGE_BURST:-160}
       MESSAGE_RATE_PER_MINUTE: ${MESSAGE_RATE_PER_MINUTE:-240}
+      # Requests per address and minute: sign-ups and share codes, and key lookups by user id.
+      IP_RATE_LIMIT: ${IP_RATE_LIMIT:-30}
+      KEY_LOOKUP_RATE_LIMIT: ${KEY_LOOKUP_RATE_LIMIT:-300}
       # Accept each auth token once (refuse replays). Only with every phone on 0.7.3+:
       # older apps sometimes sent identical tokens. Off unless .env turns it on.
       AUTH_SINGLE_USE_TOKENS: ${AUTH_SINGLE_USE_TOKENS:-false}
