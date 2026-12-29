@@ -4,6 +4,10 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.10.3 — 2026-12-29
+
+- **The screen goes off at your ear** — In a call, the screen stayed on while you held the phone to your face, so a cheek could press Mute or End. Now it goes off there and comes back when you move the phone away. Only while the call plays on the phone's earpiece: on the loudspeaker or a headset the screen stays as it was.
+
 ## 0.10.2 — 2026-12-28
 
 - **A member's own QR code works at sign-up** (#251) — Setting up Sotto, you could scan only the code under Settings > Invite someone. The other person's own QR code (New chat > QR code > My code, or in Settings) was refused, though it looked like the right one. Now it works too, on the relay the app is built for: the relay makes a one-time invite of theirs from it, and they become your first contact, verified in person. Setup then ends on your own code, for them to scan back. It has to be on their screen, as a code more than a minute old lets nobody in, and it counts towards their invites. Their phone needs no update, but the text by the code now says that someone can join your relay with it. For any other relay, setup says to ask for an invite.
