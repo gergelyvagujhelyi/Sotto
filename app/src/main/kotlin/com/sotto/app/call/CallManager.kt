@@ -52,8 +52,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
@@ -124,6 +126,11 @@ class CallManager @Inject constructor(
         // the whole call so audio keeps working with the screen off.
         scope.launch {
             _callState.collect { reflectInSystemUi(it) }
+        }
+        // The screen goes off at the ear, so a cheek can't press the call's buttons.
+        scope.launch {
+            val screenLock = EarScreenLock(context)
+            _callState.map { screenOffAtEar(it) }.distinctUntilChanged().collect { screenLock.set(it) }
         }
         // What the app owed when it ended last time (a hangup it had no time to send), and what
         // failed to go out since: tried as the app starts, and again whenever the relay socket
@@ -1004,6 +1011,9 @@ class CallManager @Inject constructor(
                 }
 
                 if (link !== callLink) return@launch
+                // At once, not after the answer's way to the relay: the phone goes to the ear now,
+                // and the screen goes off there only once the call's route is known (EarScreenLock).
+                requestAudioFocusIfActive(state.callId)
                 // The offer comes first: whether it proposes a direct call decides how ours starts.
                 val sdpJson = decryptPayload(state.peerId, state.callId, offerPayload)
                 val sdpPayload = json.decodeFromString<SdpPayload>(sdpJson)
@@ -1050,8 +1060,6 @@ class CallManager @Inject constructor(
                     }
                 }
                 finishInitialExchange(callLink)
-
-                requestAudioFocusIfActive(state.callId)
             } catch (e: Exception) {
                 if (link !== callLink) return@launch
                 logError("Failed to accept call: ${e::class.simpleName}: ${e.message}", e)
@@ -3439,8 +3447,8 @@ class CallManager @Inject constructor(
 
     /**
      * The call whose audio is held: the caller takes it when the call starts and again on the
-     * answer (kept as it is), and an ended call keeps it while its end tone plays. A new call
-     * takes it over from that one, fresh.
+     * answer (kept as it is), the one called takes it on accepting, and an ended call keeps it
+     * while its end tone plays. A new call takes it over from that one, fresh.
      */
     private var focusCallId: String? = null
 
