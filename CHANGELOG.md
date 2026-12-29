@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.10.3 — 2026-12-29
+
 - **The screen goes off at your ear** — In a call, the screen stayed on while you held the phone to your face, so a cheek could press Mute or End. Now it goes off there and comes back when you move the phone away. Only while the call plays on the phone's earpiece: on the loudspeaker or a headset the screen stays as it was.
 
 ## 0.10.2 — 2026-12-28
