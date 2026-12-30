@@ -1,7 +1,15 @@
 package com.sotto.app.ui.chat
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
 import android.util.LruCache
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -99,8 +107,10 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -115,13 +125,18 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.sotto.app.R
 import com.sotto.app.domain.model.MediaKind
 import com.sotto.app.domain.model.Message
+import com.sotto.app.media.PhotoSaver
 import com.sotto.app.media.VoicePlayer
 import com.sotto.app.ui.components.LocalBubbleGestures
 import com.sotto.app.ui.components.receiveImages
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -516,6 +531,14 @@ private val movingAsked = java.util.Collections.synchronizedSet(HashSet<String>(
 private val Message.hdHere: Boolean
     get() = media?.hd == true && (isOutgoing || media.fileState == com.sotto.app.domain.model.FileState.READY)
 
+/** What to say when a photo with a full-size copy is saved without it: of a GIF, that leaves a still. */
+private val Message.savedWithoutHdText: Int?
+    get() = when {
+        media?.hd != true -> null
+        media.moving -> R.string.chat_gif_saved_still
+        else -> R.string.chat_photo_saved_normal
+    }
+
 /**
  * [message]'s moving picture, playing; null when it isn't one, or it isn't here yet. Fetches a small
  * one: only on Wi-Fi (also once the phone is back on it), or on any network when the user opened it:
@@ -682,12 +705,12 @@ private fun AlbumTile(message: Message, modifier: Modifier) {
  * Photos full screen: the one tapped, and for an album its other photos a swipe away, in the
  * album's order, with "2 / 5" at the top. Pinch or double-tap to zoom, drag to move a zoomed
  * photo (a swipe moves to the next photo only while the shown one isn't zoomed), Back or ← to
- * close.
+ * close, and a button at the top right that saves the shown photo to the phone.
  * [photos] are the album's (or just the tapped one); [onShown] hears which one is shown, so
- * the viewer comes back on it after a rotation.
+ * the viewer comes back on it after a rotation. [onSave] is [rememberPhotoSaver]'s.
  */
 @Composable
-fun PhotoViewer(photos: List<Message>, startId: String, onShown: (String) -> Unit, onDismiss: () -> Unit) {
+fun PhotoViewer(photos: List<Message>, startId: String, onShown: (String) -> Unit, onSave: (Message) -> Unit, onDismiss: () -> Unit) {
     // [startId] follows the photo shown (onShown); this one is what the user tapped in the chat.
     val tappedId = rememberSaveable { startId }
     val opened = rememberSaveable { mutableStateOf(true) }
@@ -712,6 +735,16 @@ fun PhotoViewer(photos: List<Message>, startId: String, onShown: (String) -> Uni
             ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.chat_photo_close), tint = Color.White)
             }
+            photos.getOrNull(pager.currentPage)?.takeIf { start >= 0 }?.let { photo ->
+                IconButton(
+                    onClick = { onSave(photo) },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp),
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = stringResource(R.string.chat_photo_save), tint = Color.White)
+                }
+            }
             if (ids.size > 1) {
                 val number = pager.currentPage + 1
                 val description = stringResource(R.string.chat_photo_number, number, ids.size)
@@ -724,6 +757,112 @@ fun PhotoViewer(photos: List<Message>, startId: String, onShown: (String) -> Uni
                         .padding(top = 20.dp)
                         .semantics { contentDescription = description },
                 )
+            }
+        }
+    }
+}
+
+/** A photo read for saving; [lessText]: what to say when it's less than the user may expect, a string resource. */
+private class PhotoToSave(val bytes: ByteArray, val lessText: Int?)
+
+/** Asks where to save a file of this type and name. The exact type keeps a second one's name a picture's: "x (1).jpg". */
+private class PickPhotoPlace : ActivityResultContract<Pair<String, String>, Uri?>() {
+    private val create = ActivityResultContracts.CreateDocument("image/*")
+    override fun createIntent(context: Context, input: Pair<String, String>): Intent =
+        create.createIntent(context, input.second).setType(input.first)
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? = create.parseResult(resultCode, intent)
+}
+
+/**
+ * Saves a photo outside Sotto as the viewer shows it: the HD copy once it's on this phone, the
+ * normal one until then. To the gallery; before Android 10 that needs access to all the phone's
+ * files, so there the user picks the place instead. Says how it went in a toast, as the viewer
+ * covers the chat's messages and may be closed by then. For the chat screen, not the viewer: that
+ * one goes with its message, maybe while a place is being picked.
+ */
+@Composable
+internal fun rememberPhotoSaver(host: ChatMedia): (Message) -> Unit {
+    val context = LocalContext.current.applicationContext
+    val res = LocalResources.current
+    val scope = rememberCoroutineScope()
+    // Being saved, by message id: a second tap on one does nothing, another photo waits its turn.
+    val saving = remember { HashSet<String>() }
+    val turn = remember { Mutex() }
+    // The photo a place is being picked for. It's read again once the place is picked: one that was
+    // unsent or disappeared meanwhile isn't saved. (Android may also restart the app meanwhile.)
+    var pickingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickingHd by rememberSaveable { mutableStateOf(false) }
+    var pickingLessText by rememberSaveable { mutableStateOf<Int?>(null) }
+
+    // [hd]: the full-size copy is here; [lessText]: what to say when it's saved without that one.
+    suspend fun read(messageId: String, hd: Boolean, lessText: Int?): PhotoToSave? = withContext(Dispatchers.Default) {
+        runCatching {
+            // As in the viewer, one that isn't a picture gives way to the normal copy.
+            val full = if (hd) host.loadHd(messageId)?.takeIf { PhotoSaver.pictureMime(it) != null } else null
+            if (full != null) PhotoToSave(full, lessText = null) else host.load(messageId)?.let { PhotoToSave(it, lessText) }
+        }.getOrNull()
+    }
+
+    fun say(saved: Boolean, photo: PhotoToSave?, savedText: Int) {
+        val text = if (saved) photo?.lessText ?: savedText else R.string.chat_error_photo_not_saved
+        Toast.makeText(context, res.getString(text), Toast.LENGTH_SHORT).show()
+    }
+
+    // Started at once and finished even if the chat is closed meanwhile.
+    fun toTheEnd(block: suspend () -> Unit) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { withContext(NonCancellable) { block() } }
+    }
+
+    val picker = rememberLauncherForActivityResult(PickPhotoPlace()) { target ->
+        val id = pickingId
+        pickingId = null
+        if (target != null && id != null) {
+            toTheEnd {
+                val photo = read(id, pickingHd, pickingLessText)
+                say(PhotoSaver.toPicked(context, photo?.bytes, target), photo, R.string.chat_file_saved)
+            }
+        }
+    }
+
+    fun pickPlace(message: Message) {
+        if (pickingId != null || !saving.add(message.id)) return
+        scope.launch {
+            try {
+                val hd = message.hdHere
+                val lessText = message.savedWithoutHdText
+                val photo = read(message.id, hd, lessText)
+                val mime = photo?.let { PhotoSaver.pictureMime(it.bytes) }
+                if (mime == null) {
+                    say(false, photo, R.string.chat_file_saved)
+                } else if (pickingId == null) {
+                    pickingId = message.id
+                    pickingHd = hd
+                    pickingLessText = lessText
+                    try {
+                        picker.launch(mime to PhotoSaver.fileName(mime, message.timestamp.toEpochMilliseconds()))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        pickingId = null
+                        say(false, photo, R.string.chat_file_saved)
+                    }
+                }
+            } finally {
+                saving.remove(message.id)
+            }
+        }
+    }
+
+    return { message ->
+        if (Build.VERSION.SDK_INT < 29) {
+            pickPlace(message)
+        } else if (saving.add(message.id)) {
+            toTheEnd {
+                turn.withLock {
+                    val photo = read(message.id, message.hdHere, message.savedWithoutHdText)
+                    val saved = photo != null &&
+                        PhotoSaver.toGallery(context.contentResolver, photo.bytes, message.timestamp.toEpochMilliseconds())
+                    saving.remove(message.id)
+                    say(saved, photo, R.string.chat_photo_saved)
+                }
             }
         }
     }

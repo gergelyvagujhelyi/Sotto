@@ -187,6 +187,10 @@
     <string name="chat_photo_hd_description">HD fénykép</string>
     <string name="chat_photo_open">Fénykép megnyitása</string>
     <string name="chat_photo_close">Fénykép bezárása</string>
+    <string name="chat_photo_save">Mentés a telefonra</string>
+    <string name="chat_photo_saved">Mentve ide: Pictures/Sotto</string>
+    <string name="chat_photo_saved_normal">Normál minőségben mentve, nem HD-ben.</string>
+    <string name="chat_gif_saved_still">Állóképként mentve: a mozgó GIF nincs meg ezen a telefonon.</string>
     <string name="chat_hd_download">HD letöltése · %1$s</string>
     <string name="chat_hd_downloading">HD letöltése…</string>
     <string name="chat_hd_downloading_percent">HD letöltése: %1$d%%</string>
@@ -277,6 +281,7 @@
     <string name="chat_error_file_not_here">Ez a fájl nincs meg ezen a telefonon.</string>
     <string name="chat_error_download_failed">Nem sikerült letölteni a fájlt. Próbáld újra.</string>
     <string name="chat_error_file_not_saved">Nem sikerült menteni a fájlt.</string>
+    <string name="chat_error_photo_not_saved">Nem sikerült menteni a fényképet.</string>
     <string name="chat_error_photo_unreadable">Nem sikerült megnyitni a képet.</string>
     <string name="chat_error_hd_failed">Nem sikerült HD-másolatot készíteni, ezért a fénykép normál minőségben megy el.</string>
     <string name="chat_error_gif_too_big">Ez a GIF túl nagy ahhoz, hogy mozogva menjen el, ezért állóképként megy.</string>
