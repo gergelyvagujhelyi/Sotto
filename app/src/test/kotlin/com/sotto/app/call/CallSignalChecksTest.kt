@@ -334,6 +334,20 @@ class CallSignalChecksTest {
         assertEquals(UNVERIFIED, made.awaitCall(CallStatus.RINGING)?.peerId)
     }
 
+    /** Calling accepts them, so their crossing offer finds them accepted: that call stays relayed. */
+    @Test
+    fun `calls that cross go direct only with someone accepted before`() {
+        sixtenAdded = true
+        for (before in listOf(false, true)) {
+            val made = callManager()
+            runBlocking(mainThread) { made.offerSentForTest(OUR_CALL, UNVERIFIED, "Sixten", trusted = before) }
+            made.handleIncomingSignal(signal("call_offer", callId = "0", from = UNVERIFIED))
+            assertEquals("0", runBlocking { withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.status == CallStatus.RINGING && it.callId == "0" } } }?.callId)
+            assertEquals(before, runBlocking(mainThread) { made.peerTrustedForTest() })
+            made.rejectCall()
+        }
+    }
+
     /** Time for what must not happen to happen. */
     private fun settle() {
         Thread.sleep(200)

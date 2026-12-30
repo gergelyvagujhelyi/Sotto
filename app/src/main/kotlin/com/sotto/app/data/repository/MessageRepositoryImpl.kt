@@ -1894,7 +1894,7 @@ class MessageRepositoryImpl @Inject constructor(
 
         // The name the sender chose, not chat text: apply it and store no message.
         if (ProfilePayload.isProfile(plaintextStr)) {
-            applyReceivedProfile(dto.senderId, plaintextStr, dto.timestamp)
+            applyReceivedProfile(dto.senderId, plaintextStr, dto.timestamp, KnownBefore(contact = true, request = before.request))
             receivedIds.add(dto.messageId)
             return
         }
@@ -2069,7 +2069,7 @@ class MessageRepositoryImpl @Inject constructor(
      * is the first we hear from them, they just added the user: their message request is
      * created now, under that name, with a notification.
      */
-    private suspend fun applyReceivedProfile(senderId: String, plaintext: String, timestamp: Long) {
+    private suspend fun applyReceivedProfile(senderId: String, plaintext: String, timestamp: Long, before: KnownBefore) {
         val name = ProfilePayload.decodeName(plaintext) ?: return
         val firstContact = conversationDao.getByContactId(senderId) == null
         contactNames.setProfileName(senderId, name)
@@ -2080,7 +2080,7 @@ class MessageRepositoryImpl @Inject constructor(
         // its notification.
         arrivals.take take@{
             // Rejected, removed or blocked since: no new request.
-            if (sentAway(senderId)) return@take
+            if (sentAway(senderId, before)) return@take
             val (conversationId, madeHere) = obtainConversation(senderId)
             // Notified when this made their chat (a request, or a verified contact's chat back),
             // or it is a request still. Not a chat made accepted meanwhile (the user added them

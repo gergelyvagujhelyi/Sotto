@@ -251,6 +251,16 @@ class DeleteWhileReceivingTest {
         nothingLeft()
 
         chat = chat(approved = false)
+        // Their name, with the request rejected while it is being decrypted.
+        coEvery { cryptoEngine.decrypt(any(), any()) } coAnswers {
+            chats.rejectMessageRequest("conv")
+            com.sotto.app.domain.model.ProfilePayload.encode("Linnea").toByteArray()
+        }
+        coEvery { apiService.fetchPendingMessages() } returns listOf(incoming("m1"))
+        repo.fetchPendingAndWait()
+        nothingLeft()
+
+        chat = chat(approved = false)
         val other = CompletableDeferred<Unit>()
         launch { arrivals.take { other.await() } }
         runCurrent()

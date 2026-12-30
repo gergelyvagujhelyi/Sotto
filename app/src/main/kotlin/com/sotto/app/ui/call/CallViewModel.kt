@@ -3,24 +3,18 @@ package com.sotto.app.ui.call
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
 import com.sotto.app.call.CallManager
 import com.sotto.app.domain.model.CallState
 import com.sotto.app.ui.text.UiText
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @HiltViewModel
 class CallViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
     private val callManager: CallManager,
-    private val conversations: com.sotto.app.domain.repository.ConversationRepository,
-    private val sendMyName: com.sotto.app.domain.usecase.SendMyNameUseCase,
+    private val acceptByCalling: com.sotto.app.domain.usecase.AcceptByCallingUseCase,
 ) : ViewModel() {
 
     val callState: StateFlow<CallState?> = callManager.callState
@@ -79,26 +73,7 @@ class CallViewModel @Inject constructor(
         // A finished call may still show its end screen: the call button calls again anyway.
         if (current != null && !current.status.isOver) return
         if (group) callManager.startGroupCall(pendingContactId, pendingDisplayName)
-        else callManager.initiateCall(pendingContactId, pendingDisplayName, onOffering = ::acceptByCalling)
-    }
-
-    /**
-     * The user calls them, which accepts a message request, or someone known only from a group:
-     * otherwise their call back wouldn't ring (#255). Done whole, also when the screen goes.
-     */
-    private fun acceptByCalling() {
-        viewModelScope.launch {
-            withContext(NonCancellable) {
-                try {
-                    if (conversations.isChosen(pendingContactId) || conversations.observeBlocked(pendingContactId).first()) return@withContext
-                    conversations.getOrCreateConversation(pendingContactId)
-                    sendMyName(pendingContactId)
-                } catch (e: Exception) {
-                    // The call goes on; they stay a request.
-                    com.sotto.app.util.Diag.i("CallViewModel", "Couldn't accept who is called: ${e::class.simpleName}")
-                }
-            }
-        }
+        else callManager.initiateCall(pendingContactId, pendingDisplayName, onOffering = { acceptByCalling(pendingContactId) })
     }
 
     private companion object {

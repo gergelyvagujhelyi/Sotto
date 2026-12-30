@@ -238,7 +238,7 @@ class CallManager @Inject constructor(
          * the offer. A call over without one never rang there, and that phone is told (#126).
          */
         var peerReached = false
-        /** Callee: the caller was a contact before this call, one the user added or accepted. */
+        /** The peer was a contact before this call, one the user added or accepted. */
         var peerTrusted = false
         /** Caller: the offer proposed a direct call. */
         var directOffered = false
@@ -420,9 +420,9 @@ class CallManager @Inject constructor(
     fun clearCallError() { _callError.value = null }
 
     /**
-     * [onOffering]: the call is on its way, and whether it may go direct is decided. Accepting
-     * [peerId] because the user calls them comes after that: a direct call is only for someone
-     * accepted before it.
+     * [onOffering]: the call's offer goes out now. Accepting [peerId] because the user calls them
+     * waits for that: a call that never went out accepts nobody, and a direct call, decided
+     * before, is only for someone accepted before it.
      */
     fun initiateCall(peerId: String, peerDisplayName: String, onOffering: () -> Unit = {}) {
         // A call that just ended may still be on its end screen: calling back works anyway.
@@ -450,8 +450,8 @@ class CallManager @Inject constructor(
             try {
                 // Not to someone known only from a group, even with a chat that a missed call made (#246).
                 val trusted = isTrustedContact(peerId) && contactDao.getByUserId(peerId)?.groupOnly == false
+                callLink.peerTrusted = trusted
                 callLink.directOffered = offerDirect(directCallsOn(), trusted)
-                onOffering()
                 callLink.qualityOffered = qualityLevel(highQualityCallsOn())
                 logDebug("Setting up WebRTC for outgoing call")
                 val engine = setupWebRtc(callLink, peerId, direct = callLink.directOffered)
@@ -481,6 +481,7 @@ class CallManager @Inject constructor(
                 // Set before the send: a hangup while it is on its way waits for how it went.
                 val offerOut = CompletableDeferred<Boolean>().also { callLink.offerOut = it }
                 var result: Boolean? = null
+                onOffering()
                 try {
                     result = sendSignal(peerId, "call_offer", callId, json.encodeToString(offer))
                 } finally {
@@ -534,11 +535,15 @@ class CallManager @Inject constructor(
 
     /** Start a test call with its offer out and return its ICE callback (no native WebRTC on the JVM). */
     @androidx.annotation.VisibleForTesting
-    internal fun offerSentForTest(callId: String, peerId: String, peerDisplayName: String): (PeerConnection.IceConnectionState) -> Unit {
+    internal fun offerSentForTest(callId: String, peerId: String, peerDisplayName: String, trusted: Boolean = false): (PeerConnection.IceConnectionState) -> Unit {
         val callLink = startOutgoing(callId, peerId, peerDisplayName)
+        callLink.peerTrusted = trusted
         callLink.offerOut = CompletableDeferred(true)
         return { onIceConnectionState(callLink, it) }
     }
+
+    /** Whether the current call's peer may get a direct call. */
+    internal fun peerTrustedForTest(): Boolean? = link?.peerTrusted
 
     /** Whether the phone has a network that reaches the internet; a call needs one to start. */
     private fun hasInternet(): Boolean {
@@ -803,7 +808,10 @@ class CallManager @Inject constructor(
                             // Busy (answered outside the mutex), or both called at once and
                             // the peer drops theirs for ours: nothing to do for this offer.
                         } else {
+                            // Calling them accepted them: for a direct call it counts what they were before.
+                            var trustedBefore = true
                             if (verdict == OfferVerdict.TAKE_THEIRS) {
+                                trustedBefore = link?.peerTrusted == true
                                 // Both called at once and ours gives way: it ends without a
                                 // trace (no "call failed"), and this one rings instead.
                                 val ours = _callState.value!!
@@ -817,7 +825,7 @@ class CallManager @Inject constructor(
                             // Up to 0.10.3 a missed call gave a group's stranger a chat that counts
                             // as accepted (#246): still nobody the user chose.
                             val chosen = trustedCaller && !verifiedContact.groupOnly
-                            link = CallLink(signal.callId, isCaller = false).also { it.peerTrusted = chosen }
+                            link = CallLink(signal.callId, isCaller = false).also { it.peerTrusted = chosen && trustedBefore }
                             _callState.value = CallState(
                                 callId = signal.callId,
                                 peerId = signal.senderId,

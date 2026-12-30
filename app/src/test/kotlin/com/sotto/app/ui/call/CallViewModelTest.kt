@@ -5,18 +5,12 @@ import com.sotto.app.call.CallManager
 import com.sotto.app.domain.model.CallDirection
 import com.sotto.app.domain.model.CallState
 import com.sotto.app.domain.model.CallStatus
-import io.mockk.coEvery
-import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import io.mockk.verify
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -24,7 +18,6 @@ import org.junit.Before
 import org.junit.Test
 
 /** The call screen dials only when it was opened to start a call, and only once. */
-@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class CallViewModelTest {
 
     private val callState = MutableStateFlow<CallState?>(null)
@@ -35,29 +28,21 @@ class CallViewModelTest {
         every { initiateCall(any(), any(), any()) } answers { if (offering) thirdArg<() -> Unit>()() }
     }
 
-    private val conversations = mockk<com.sotto.app.domain.repository.ConversationRepository>(relaxed = true) {
-        coEvery { isChosen(any()) } returns true
-        every { observeBlocked(any()) } returns MutableStateFlow(false)
-    }
-    private val sendMyName = mockk<com.sotto.app.domain.usecase.SendMyNameUseCase>(relaxed = true)
+    private val acceptByCalling = mockk<com.sotto.app.domain.usecase.AcceptByCallingUseCase>(relaxed = true)
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
         mockkStatic(android.net.Uri::class)
         every { android.net.Uri.decode(any()) } answers { firstArg() }
     }
 
     @After
-    fun tearDown() {
-        Dispatchers.resetMain()
-        unmockkStatic(android.net.Uri::class)
-    }
+    fun tearDown() = unmockkStatic(android.net.Uri::class)
 
     private fun screen(dial: Boolean?, saved: Map<String, Any?> = emptyMap()): CallViewModel {
         val args = mutableMapOf<String, Any?>("contactId" to "peer", "displayName" to "Astrid")
         if (dial != null) args["dial"] = dial
-        return CallViewModel(SavedStateHandle(args + saved), callManager, conversations, sendMyName)
+        return CallViewModel(SavedStateHandle(args + saved), callManager, acceptByCalling)
     }
 
     private fun call(status: CallStatus, direction: CallDirection = CallDirection.OUTGOING) =
@@ -70,33 +55,20 @@ class CallViewModelTest {
     }
 
     @Test
-    fun `calling someone not accepted accepts them and sends the user's name`() {
-        coEvery { conversations.isChosen("peer") } returns false
-        screen(dial = true).onMicPermissionGranted()
-        coVerify(exactly = 1) { conversations.getOrCreateConversation("peer") }
-        verify(exactly = 1) { sendMyName("peer") }
-    }
-
-    @Test
-    fun `calling someone blocked, or without getting as far as an offer, accepts nobody`() {
-        coEvery { conversations.isChosen("peer") } returns false
+    fun `calling accepts who is called, but not without getting as far as an offer`() {
         offering = false
         screen(dial = true).onMicPermissionGranted()
+        verify(exactly = 0) { acceptByCalling(any()) }
         offering = true
-        every { conversations.observeBlocked("peer") } returns MutableStateFlow(true)
         screen(dial = true).onMicPermissionGranted()
-        coVerify(exactly = 0) { conversations.getOrCreateConversation(any()) }
-        verify(exactly = 0) { sendMyName(any()) }
+        verify(exactly = 1) { acceptByCalling("peer") }
     }
 
     @Test
-    fun `calling a contact, or tapping Call during another call, accepts nobody`() {
-        screen(dial = true).onMicPermissionGranted()
-        coEvery { conversations.isChosen("peer") } returns false
+    fun `tapping Call during another call accepts nobody`() {
         callState.value = call(CallStatus.CONNECTED)
         screen(dial = true).onMicPermissionGranted()
-        coVerify(exactly = 0) { conversations.getOrCreateConversation(any()) }
-        verify(exactly = 0) { sendMyName(any()) }
+        verify(exactly = 0) { acceptByCalling(any()) }
     }
 
     @Test
