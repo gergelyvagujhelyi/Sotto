@@ -315,7 +315,7 @@ class CallSignalChecksTest {
         made.handleIncomingSignal(signal("call_offer", callId = "~", from = UNVERIFIED))
         settle()
         assertEquals(OUR_CALL, made.callState.value?.callId)
-        coVerify(exactly = 0) { messages.noteUnacceptedCall(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { messages.noteUnacceptedCall(any(), any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -352,6 +352,17 @@ class CallSignalChecksTest {
     }
 
     @Test
+    fun `calling back someone who has hung up declines nothing`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", from = UNVERIFIED))
+        coVerify(timeout = WAIT_MS, exactly = 1) { messages.noteUnacceptedCall(UNVERIFIED, CALL, any(), null) }
+        made.handleIncomingSignal(signal("call_hangup", from = UNVERIFIED))
+        settle()
+        runBlocking(mainThread) { made.endUnacceptedCallOf(UNVERIFIED) }
+        io.mockk.verify(exactly = 0) { owed.owe(any()) }
+    }
+
+    @Test
     fun `our call giving way to theirs still accepts them`() {
         var accepted = 0
         val made = callManager()
@@ -384,7 +395,7 @@ class CallSignalChecksTest {
                 assertEquals(null, made.callState.value)
             }
         }
-        coVerify(exactly = 0) { messages.noteUnacceptedCall(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { messages.noteUnacceptedCall(any(), any(), any(), any(), any(), any()) }
     }
 
     /** Calling accepts them, so their crossing offer finds them accepted: that call stays relayed. */

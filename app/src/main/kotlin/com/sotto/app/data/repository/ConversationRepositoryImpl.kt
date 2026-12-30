@@ -177,7 +177,7 @@ class ConversationRepositoryImpl @Inject constructor(
         if (groupDao.sharesActiveGroup(contactId)) {
             // A group's member stays stored, for the group only: without their keys, the user's
             // messages there no longer reach them. They're in no contacts list.
-            if (!contact.groupOnly) contactDao.upsert(contact.copy(groupOnly = true))
+            contactDao.setGroupOnly(contactId)
             owedNames.remove(contactId)
         } else {
             // Otherwise the stranger stays in the contacts list and keeps receiving

@@ -22,6 +22,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import kotlinx.coroutines.CompletableDeferred
@@ -100,6 +101,7 @@ class DeleteWhileReceivingTest {
         coEvery { contactDao.getByUserId("peer") } answers { contact }
         coEvery { contactDao.upsert(any()) } answers { contact = firstArg() }
         coEvery { contactDao.delete("peer") } answers { contact = null }
+        coEvery { contactDao.setGroupOnly("peer") } answers { contact = contact?.copy(groupOnly = true) }
         coEvery { blockedUserDao.isBlocked("peer") } answers { blocked }
         coEvery { blockedUserDao.block(any()) } answers { blocked = true }
         coEvery { conversationDao.getByContactId("peer") } answers { chat }
@@ -262,6 +264,25 @@ class DeleteWhileReceivingTest {
 
         assertEquals(null, chat)
         assertEquals(true, contact?.groupOnly)
+    }
+
+    @Test
+    fun `a call whose request was rejected before it could be noted doesn't bring it back`() = runTest {
+        contact = contact!!.copy(groupOnly = true)
+        repo.noteUnacceptedCall("peer", "c1", at = 1_000L, hadRequest = true)
+        assertEquals(null, chat)
+        assertTrue(rows.isEmpty())
+    }
+
+    @Test
+    fun `a call isn't taken for a scan of the live QR code, a message may be`() = runTest {
+        mockkObject(com.sotto.app.ui.contacts.LiveQrWatch)
+        called()
+        io.mockk.verify(exactly = 0) { com.sotto.app.ui.contacts.LiveQrWatch.newRequest(any(), any(), any()) }
+        chats.rejectMessageRequest(chat!!.id)
+        contact = ContactEntity("peer", "Astrid", ByteArray(32), ByteArray(32))
+        receive("Hej")
+        io.mockk.verify(exactly = 1) { com.sotto.app.ui.contacts.LiveQrWatch.newRequest(any(), any(), any()) }
     }
 
     @Test

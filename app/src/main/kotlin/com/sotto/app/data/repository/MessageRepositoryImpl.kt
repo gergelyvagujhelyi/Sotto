@@ -2108,16 +2108,18 @@ class MessageRepositoryImpl @Inject constructor(
         at: Long,
         stranger: com.sotto.app.data.local.entity.ContactEntity?,
         notify: Boolean,
+        hadRequest: Boolean,
     ) {
         // [stranger] had no contact to remove; they may have written meanwhile, and have one now.
-        val before = KnownBefore(contact = stranger == null, request = conversationDao.getByContactId(callerId)?.isApproved == false)
+        val before = KnownBefore(contact = stranger == null, request = hadRequest || conversationDao.getByContactId(callerId)?.isApproved == false)
         // In one turn with Accept, Reject and Block (ArrivalTurn), as a message of theirs.
         arrivals.take take@{
             if (sentAway(callerId, before)) return@take
             if (stranger != null && contactDao.getByUserId(callerId) == null) contactDao.upsert(stranger)
             val id = "call-$callId"
             if (messageDao.getById(id) != null) return@take
-            val conversationId = getOrCreateConversationId(callerId)
+            // A call isn't a scan of the user's live QR code.
+            val conversationId = obtainConversation(callerId, mayBeScan = false).first
             messageDao.insert(MessageEntity(
                 id = id,
                 conversationId = conversationId,
@@ -2270,7 +2272,7 @@ class MessageRepositoryImpl @Inject constructor(
     private suspend fun getOrCreateConversationId(contactId: String): String = obtainConversation(contactId).first
 
     /** [getOrCreateConversationId], and whether this call made the chat. */
-    private suspend fun obtainConversation(contactId: String): Pair<String, Boolean> {
+    private suspend fun obtainConversation(contactId: String, mayBeScan: Boolean = true): Pair<String, Boolean> {
         val existing = conversationDao.getByContactId(contactId)
         if (existing != null) {
             showOwedKeyChange(contactId)
@@ -2298,7 +2300,7 @@ class MessageRepositoryImpl @Inject constructor(
         showOwedKeyChange(contactId)
         // A new request just after our live QR code was on screen: likely whoever scanned it.
         // Open it (only that; it's still a request to accept or not).
-        if (stored == id && contact?.verified != true) {
+        if (mayBeScan && stored == id && contact?.verified != true) {
             com.sotto.app.ui.contacts.LiveQrWatch.newRequest(stored, contactId)
         }
         return stored to (stored == id)

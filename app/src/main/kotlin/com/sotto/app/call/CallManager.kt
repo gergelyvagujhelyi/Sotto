@@ -620,6 +620,7 @@ class CallManager @Inject constructor(
             // so network requests don't block ICE candidate / hangup processing.
             var verifiedContact: com.sotto.app.data.local.entity.ContactEntity
             var needsPersist = false
+            var hadRequest = false
             var trustedCaller = false
             try {
                 val localUserId = keyManager.getUserId() ?: return@launch
@@ -629,6 +630,9 @@ class CallManager @Inject constructor(
                     logWarn("Rejecting unsigned call signal from ${signal.senderId.take(8)}")
                     notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
                     return@launch
+                }
+                if (signal.signalType == "call_offer") {
+                    hadRequest = conversationDao.getByContactId(signal.senderId)?.isApproved == false
                 }
                 var contact = contactDao.getByUserId(signal.senderId)
                 if (contact == null) {
@@ -965,6 +969,7 @@ class CallManager @Inject constructor(
                         }
                     }
                     "call_hangup", "call_reject", "call_busy" -> {
+                        if (unacceptedCalls[signal.senderId]?.first == signal.callId) unacceptedCalls.remove(signal.senderId)
                         val state = _callState.value
                         if (state == null || signal.senderId != state.peerId || signal.callId != state.callId) {
                             if (signal.signalType == "call_hangup" && state?.group != null && state.callId == signal.callId) {
@@ -1009,7 +1014,10 @@ class CallManager @Inject constructor(
                             // Checked and recorded under one lock: two deliveries of it can't both pass.
                             missedCallLock.withLock {
                                 if (messageDao.getById("call-${missedCallToRecord!!.callId}") == null) {
-                                    recordCallEvent(missedCallToRecord!!, CallStatus.ENDED, stranger = verifiedContact.takeIf { needsPersist })
+                                    recordCallEvent(
+                                        missedCallToRecord!!, CallStatus.ENDED,
+                                        stranger = verifiedContact.takeIf { needsPersist }, hadRequest = hadRequest,
+                                    )
                                 }
                             }
                             // For them it rings and nobody picks up.
@@ -1706,6 +1714,7 @@ class CallManager @Inject constructor(
         endStatus: CallStatus,
         at: Long? = null,
         stranger: com.sotto.app.data.local.entity.ContactEntity? = null,
+        hadRequest: Boolean = false,
     ) {
         if (callState.group != null) return recordGroupCall(callState, callState.group, endStatus)
         try {
@@ -1718,15 +1727,20 @@ class CallManager @Inject constructor(
                 messages.get().noteUnacceptedCall(
                     peerId, callState.callId, at ?: System.currentTimeMillis(), stranger,
                     notify = notifiesMissedCall(MessageState.CALL_MISSED, endStatus),
+                    hadRequest = hadRequest,
                 )
                 return
             }
 
             // Don't create orphaned conversations for contacts not in the DB
-            if (contactDao.getByUserId(peerId) == null) {
+            val peer = contactDao.getByUserId(peerId)
+            if (peer == null) {
                 logDebug("Skipping call event recording — contact ${peerId.take(8)} not persisted")
                 return
             }
+            // Nor a chat, which counts as accepted, for someone known only from a group: calling
+            // them makes both once the call is out. Without one it never was, or the user rejected them.
+            if (peer.groupOnly && conversationDao.getByContactId(peerId) == null) return
 
             val isOutgoing = callState.direction == CallDirection.OUTGOING
             val wasConnected = callState.connectedAt != null
