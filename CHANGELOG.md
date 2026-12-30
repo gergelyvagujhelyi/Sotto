@@ -5,7 +5,6 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 ## Unreleased
 
 - **Save a photo to your phone** — Open a photo or GIF and tap the download button at the top right: it goes to Pictures/Sotto, where your gallery shows it. On Android 8 and 9 you pick the place instead, so Sotto never asks for access to your files. An HD photo is saved in full size once its HD copy is downloaded, in normal quality before that; a GIF that isn't downloaded yet is saved as a still picture. Sotto says so in both cases. The saved copy is outside Sotto: it isn't encrypted by Sotto, other apps can see it, and it stays when the message disappears or is unsent.
-- **Opening a chat no longer crashes on a storage error** (#273) — If the phone couldn't clear a chat's unread count as you opened it, Sotto closed. Now the chat opens, and the count is cleared the next time.
 
 ## 0.10.3 — 2026-12-29
 
