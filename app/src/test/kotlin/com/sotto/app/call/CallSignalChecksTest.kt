@@ -166,6 +166,7 @@ class CallSignalChecksTest {
                 strangerStored
             }
             coEvery { getByUserId(GROUP_MEMBER) } returns caller.copy(userId = GROUP_MEMBER, displayName = "Linnea", groupOnly = true)
+            coEvery { upsert(any()) } answers { firstArg<ContactEntity>().let { if (it.userId == STRANGER) strangerStored = it } }
             coEvery { getByUserId(NO_CHAT) } answers {
                 contactFails?.let { throw it }
                 caller.copy(userId = NO_CHAT, displayName = "Elin", groupOnly = true)
@@ -211,6 +212,7 @@ class CallSignalChecksTest {
                     lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true,
                 )
                 coEvery { getByContactId(NO_CHAT) } answers { madeChat }
+                coEvery { getByContactId(STRANGER) } answers { madeChat }
                 coEvery { getOrInsert(any()) } returns CHAT
                 coEvery { getByIdOnce(any()) } returns null
             },
@@ -413,6 +415,39 @@ class CallSignalChecksTest {
         made.handleIncomingSignal(signal("call_offer", from = STRANGER))
         io.mockk.verify(timeout = WAIT_MS, exactly = 1) { deliveryLog.callNotRung(com.sotto.app.connection.CallNotRung.ERROR, any(), any()) }
     }
+
+    /** A first message that can't be read makes a request without a contact. */
+    @Test
+    fun `someone accepted whose keys were never stored rings, but not direct`() {
+        strangerKeys()
+        madeChat = com.sotto.app.data.local.entity.ConversationEntity(
+            id = "chat", contactId = STRANGER, contactDisplayName = "Maja", lastMessagePreview = null,
+            lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true,
+        )
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", from = STRANGER))
+        assertEquals(STRANGER, made.awaitCall(CallStatus.RINGING)?.peerId)
+        assertEquals(false, runBlocking(mainThread) { made.peerTrustedForTest() })
+        assertEquals(STRANGER, strangerStored?.userId)
+    }
+
+    @Test
+    fun `calls that cross with someone whose keys aren't stored store them`() {
+        strangerKeys()
+        val made = callManager()
+        runBlocking(mainThread) { made.offerSentForTest(OUR_CALL, STRANGER, "Maja") }
+        made.handleIncomingSignal(signal("call_offer", callId = "0", from = STRANGER))
+        runBlocking { withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.callId == "0" } } }
+        settle()
+        assertEquals(STRANGER, strangerStored?.userId)
+        assertEquals(false, strangerStored?.verified)
+    }
+
+    private fun strangerKeys() = strangerLookup.complete(
+        com.sotto.app.crypto.KeyCheck.Unknown(
+            com.sotto.app.crypto.VerifiedKeys(STRANGER, byteArrayOf(1), byteArrayOf(2), byteArrayOf(4), byteArrayOf(3)),
+        ),
+    )
 
     /** The relay picks the keys looked up: they don't count once the user has the real ones. */
     @Test

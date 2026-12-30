@@ -621,6 +621,8 @@ class CallManager @Inject constructor(
             var verifiedContact: com.sotto.app.data.local.entity.ContactEntity
             var needsPersist = false
             var hadRequest = false
+            // Accepted, but their keys are stored only now, from the relay: rings, never direct.
+            var keysNew = false
             var trustedCaller = false
             try {
                 val localUserId = keyManager.getUserId() ?: return@launch
@@ -786,6 +788,15 @@ class CallManager @Inject constructor(
                         verifiedContact = stored
                         needsPersist = false
                     }
+                    // A request can be there without a contact (a first message that couldn't be
+                    // read), and so can the chat the user made of it.
+                    if (needsPersist && signal.signalType == "call_offer" &&
+                        conversationDao.getByContactId(signal.senderId)?.isApproved == true
+                    ) {
+                        contactDao.upsert(verifiedContact)
+                        needsPersist = false
+                        keysNew = true
+                    }
                 }
                 // The checks can take a while (a key lookup): the user may have added or accepted them meanwhile.
                 if (signal.signalType == "call_offer" && !trustedCaller) trustedCaller = isTrustedContact(signal.senderId)
@@ -890,7 +901,7 @@ class CallManager @Inject constructor(
                             val displayName = verifiedContact.displayName
                             // Up to 0.10.3 a missed call gave a group's stranger a chat that counts
                             // as accepted (#246): still nobody the user chose.
-                            val chosen = trustedCaller && !verifiedContact.groupOnly
+                            val chosen = trustedCaller && !verifiedContact.groupOnly && !keysNew
                             link = CallLink(signal.callId, isCaller = false).also { it.peerTrusted = chosen && trustedBefore }
                             _callState.value = CallState(
                                 callId = signal.callId,
@@ -1031,6 +1042,9 @@ class CallManager @Inject constructor(
                             // For them it rings and nobody picks up. Blocked meanwhile: no sign of us.
                             if (unaccepted && !blockedUserDao.isBlocked(signal.senderId)) sendSignal(signal.senderId, "call_ringing", signal.callId, "")
                         } else if (_callState.value?.callId == signal.callId) {
+                            // The user was calling them too: with their keys stored, the call can be
+                            // verified and goes in the history.
+                            if (needsPersist && contactDao.getByUserId(signal.senderId) == null) contactDao.upsert(verifiedContact)
                             // Sending can suspend past acceptance. Never replace the connect timer.
                             if (_callState.value?.status == CallStatus.RINGING) startCalleeRingingTimeout(signal.callId)
                             sendSignal(signal.senderId, "call_ringing", signal.callId, "")
