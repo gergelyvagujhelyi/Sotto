@@ -73,7 +73,7 @@ class CallViewModel @Inject constructor(
         // A finished call may still show its end screen: the call button calls again anyway.
         if (current != null && !current.status.isOver) return
         if (group) callManager.startGroupCall(pendingContactId, pendingDisplayName)
-        else callManager.initiateCall(pendingContactId, pendingDisplayName, onOffering = { acceptByCalling(pendingContactId) })
+        else callManager.initiateCall(pendingContactId, pendingDisplayName, onOffering = acceptByCalling(pendingContactId))
     }
 
     private companion object {

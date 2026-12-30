@@ -28,7 +28,10 @@ class CallViewModelTest {
         every { initiateCall(any(), any(), any()) } answers { if (offering) thirdArg<() -> Unit>()() }
     }
 
-    private val acceptByCalling = mockk<com.sotto.app.domain.usecase.AcceptByCallingUseCase>(relaxed = true)
+    private val accepted = mutableListOf<String>()
+    private val acceptByCalling = mockk<com.sotto.app.domain.usecase.AcceptByCallingUseCase> {
+        every { this@mockk(any()) } answers { { accepted += firstArg<String>() } }
+    }
 
     @Before
     fun setUp() {
@@ -58,17 +61,17 @@ class CallViewModelTest {
     fun `calling accepts who is called, but not without getting as far as an offer`() {
         offering = false
         screen(dial = true).onMicPermissionGranted()
-        verify(exactly = 0) { acceptByCalling(any()) }
+        assertTrue(accepted.isEmpty())
         offering = true
         screen(dial = true).onMicPermissionGranted()
-        verify(exactly = 1) { acceptByCalling("peer") }
+        assertTrue(accepted == listOf("peer"))
     }
 
     @Test
     fun `tapping Call during another call accepts nobody`() {
         callState.value = call(CallStatus.CONNECTED)
         screen(dial = true).onMicPermissionGranted()
-        verify(exactly = 0) { acceptByCalling(any()) }
+        assertTrue(accepted.isEmpty())
     }
 
     @Test

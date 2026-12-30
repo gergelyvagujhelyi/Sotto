@@ -238,8 +238,8 @@ class CallManager @Inject constructor(
          * the offer. A call over without one never rang there, and that phone is told (#126).
          */
         var peerReached = false
-        /** The peer was a contact before this call, one the user added or accepted. */
-        var peerTrusted = false
+        /** The peer was a contact before this call, one the user added or accepted; null until looked at. */
+        var peerTrusted: Boolean? = null
         /** Caller: [initiateCall]'s, until it has run: the user called them, which accepts them. */
         var onOffering: (() -> Unit)? = null
         /** Caller: the offer proposed a direct call. */
@@ -567,7 +567,7 @@ class CallManager @Inject constructor(
 
     /** Start a test call with its offer out and return its ICE callback (no native WebRTC on the JVM). */
     @androidx.annotation.VisibleForTesting
-    internal fun offerSentForTest(callId: String, peerId: String, peerDisplayName: String, trusted: Boolean = false, onOffering: () -> Unit = {}): (PeerConnection.IceConnectionState) -> Unit {
+    internal fun offerSentForTest(callId: String, peerId: String, peerDisplayName: String, trusted: Boolean? = false, onOffering: () -> Unit = {}): (PeerConnection.IceConnectionState) -> Unit {
         val callLink = startOutgoing(callId, peerId, peerDisplayName)
         callLink.peerTrusted = trusted
         callLink.onOffering = onOffering
@@ -875,7 +875,8 @@ class CallManager @Inject constructor(
                             // Calling them accepted them: for a direct call it counts what they were before.
                             var trustedBefore = true
                             if (verdict == OfferVerdict.TAKE_THEIRS) {
-                                trustedBefore = link?.peerTrusted == true
+                                // Not looked at yet: nobody was accepted by our call yet either.
+                                trustedBefore = link?.peerTrusted != false
                                 link?.offering()
                                 // Both called at once and ours gives way: it ends without a
                                 // trace (no "call failed"), and this one rings instead.
@@ -1027,8 +1028,8 @@ class CallManager @Inject constructor(
                                     )
                                 }
                             }
-                            // For them it rings and nobody picks up.
-                            if (unaccepted) sendSignal(signal.senderId, "call_ringing", signal.callId, "")
+                            // For them it rings and nobody picks up. Blocked meanwhile: no sign of us.
+                            if (unaccepted && !blockedUserDao.isBlocked(signal.senderId)) sendSignal(signal.senderId, "call_ringing", signal.callId, "")
                         } else if (_callState.value?.callId == signal.callId) {
                             // Sending can suspend past acceptance. Never replace the connect timer.
                             if (_callState.value?.status == CallStatus.RINGING) startCalleeRingingTimeout(signal.callId)
@@ -1097,7 +1098,7 @@ class CallManager @Inject constructor(
                 logDebug("Decoded offer SDP (${sdpPayload.sdp.length} chars)")
                 val offered = sdpPayload.requireFresh()
                 callLink.peerCaps = sdpPayload.caps
-                val agreeDirect = answerDirect(directCallsOn(), callLink.peerTrusted, sdpPayload.direct == 1)
+                val agreeDirect = answerDirect(directCallsOn(), callLink.peerTrusted == true, sdpPayload.direct == 1)
                 if (sdpPayload.direct == 1) logInfo("Direct call proposed: ${if (agreeDirect) "agreed" else "declined, using the relay"}")
 
                 logDebug("Setting up WebRTC...")
@@ -1746,11 +1747,11 @@ class CallManager @Inject constructor(
                 logDebug("Skipping call event recording — contact ${peerId.take(8)} not persisted")
                 return
             }
-            // Nor a chat, which counts as accepted, for someone known only from a group: calling
+            // Nor a chat, which counts as accepted, for someone the user hasn't accepted: calling
             // them makes both once the call is out, which may be just now. Without one it never was,
             // or the user rejected them.
-            if (peer.groupOnly && conversationDao.getByContactId(peerId) == null) {
-                if (offerOut?.await() != true) return
+            if ((!peer.verified || peer.groupOnly) && conversationDao.getByContactId(peerId) == null) {
+                if (callState.direction == CallDirection.OUTGOING && offerOut?.await() != true) return
                 kotlinx.coroutines.withTimeoutOrNull(CHAT_WAIT_MS) {
                     while (conversationDao.getByContactId(peerId) == null) kotlinx.coroutines.delay(50)
                 } ?: return

@@ -1,5 +1,6 @@
 package com.sotto.app.domain.usecase
 
+import com.sotto.app.domain.model.Conversation
 import com.sotto.app.domain.repository.ConversationRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -18,10 +19,27 @@ class AcceptByCallingTest {
     private val conversations = mockk<ConversationRepository>(relaxed = true)
     private val sendMyName = mockk<SendMyNameUseCase>(relaxed = true)
 
-    private fun called(chosen: Boolean, blocked: Boolean) {
+    private fun called(chosen: Boolean, blocked: Boolean, request: Boolean = true, meanwhile: () -> Unit = {}) {
+        requests(request)
         coEvery { conversations.isChosen("peer") } returns chosen
         every { conversations.observeBlocked("peer") } returns flowOf(blocked)
-        AcceptByCallingUseCase(conversations, sendMyName, UnconfinedTestDispatcher())("peer")
+        val out = AcceptByCallingUseCase(conversations, sendMyName, UnconfinedTestDispatcher())("peer")
+        meanwhile()
+        out()
+    }
+
+    private fun requests(there: Boolean) {
+        val request = Conversation("conv", "peer", "Astrid", null, null, 0, true, isApproved = false)
+        every { conversations.getMessageRequests() } returns flowOf(listOfNotNull(request.takeIf { there }))
+    }
+
+    @Test
+    fun `not someone whose request the user rejected before the call was out`() {
+        called(chosen = false, blocked = false) { requests(false) }
+        coVerify(exactly = 0) { conversations.getOrCreateConversation(any()) }
+        // Someone without a request, as from a group, is accepted.
+        called(chosen = false, blocked = false, request = false)
+        coVerify(exactly = 1) { conversations.getOrCreateConversation("peer") }
     }
 
     @Test

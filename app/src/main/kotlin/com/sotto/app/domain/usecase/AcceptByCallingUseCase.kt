@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -27,17 +28,28 @@ class AcceptByCallingUseCase internal constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
 
-    operator fun invoke(contactId: String) {
-        scope.launch {
-            try {
-                // Someone blocked isn't "chosen" either: they stay blocked, and get no name.
-                if (conversations.isChosen(contactId) || conversations.observeBlocked(contactId).first()) return@launch
-                conversations.getOrCreateConversation(contactId)
-                sendMyName(contactId)
-            } catch (e: Exception) {
-                // The call goes on; they stay a request.
-                Diag.i("AcceptByCalling", "Couldn't accept who is called: ${e::class.simpleName}")
+    /**
+     * The user is calling [contactId]: what to do once the call is out, which accepts them. Not if
+     * their request, there now, is gone by then: the user hung up and rejected it.
+     */
+    operator fun invoke(contactId: String): () -> Unit {
+        val hadRequest = scope.async { hasRequest(contactId) }
+        return {
+            scope.launch {
+                try {
+                    // Someone blocked isn't "chosen" either: they stay blocked, and get no name.
+                    if (conversations.isChosen(contactId) || conversations.observeBlocked(contactId).first()) return@launch
+                    if (hadRequest.await() && !hasRequest(contactId)) return@launch
+                    conversations.getOrCreateConversation(contactId)
+                    sendMyName(contactId)
+                } catch (e: Exception) {
+                    // The call goes on; they stay a request.
+                    Diag.i("AcceptByCalling", "Couldn't accept who is called: ${e::class.simpleName}")
+                }
             }
         }
     }
+
+    private suspend fun hasRequest(contactId: String): Boolean =
+        conversations.getMessageRequests().first().any { it.contactId == contactId }
 }

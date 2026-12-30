@@ -2133,12 +2133,15 @@ class MessageRepositoryImpl @Inject constructor(
                 expiresAt = null,
                 isOutgoing = false,
             ))
-            conversationDao.updatePreviewIfLatest(conversationId, context.getString(R.string.chat_preview_tried_to_call), at)
+            // Accepted while the call was being checked: a missed call like any other.
+            val accepted = conversationDao.getByIdOnce(conversationId)?.isApproved == true
+            val preview = if (accepted) R.string.call_history_missed else R.string.chat_preview_tried_to_call
+            conversationDao.updatePreviewIfLatest(conversationId, context.getString(preview), at)
             if (notify) notificationManager.showMissedCallNotification(
                 callerId = callerId,
                 callerName = contactDao.getByUserId(callerId)?.displayName ?: callerId.take(8),
                 conversationId = conversationId,
-                unaccepted = true,
+                unaccepted = !accepted,
             )
         }
     }

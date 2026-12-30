@@ -286,6 +286,13 @@ class DeleteWhileReceivingTest {
     }
 
     @Test
+    fun `a call noted just after the user accepted them is an ordinary missed call`() = runTest {
+        chat = chat(approved = true)
+        called()
+        coVerify(exactly = 1) { notifications.showMissedCallNotification(any(), any(), any(), unaccepted = false) }
+    }
+
+    @Test
     fun `a call the user declined is noted without a notification`() = runTest {
         repo.noteUnacceptedCall("peer", "c1", at = 1_000L, stranger = null, notify = false)
         assertEquals(false, chat?.isApproved)
