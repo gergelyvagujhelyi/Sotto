@@ -283,9 +283,9 @@
     <string name="settings_section_keys">Keys</string>
     <string name="settings_rotating_keys">Making new keys…</string>
     <string name="settings_rotate_keys">Get new keys</string>
-    <string name="settings_rotate_keys_subtitle">New keys and a new share code; every contact has to accept them</string>
+    <string name="settings_rotate_keys_subtitle">New keys and a new share code; your contacts see the change</string>
     <string name="settings_rotate_title">Get new keys?</string>
-    <string name="settings_rotate_text">You get new keys and a new share code. Every contact sees that your keys changed and has to accept them before your chats go on. Only needed if you think someone got hold of your keys.</string>
+    <string name="settings_rotate_text">You get new keys and a new share code. Every contact sees that your keys changed. Their phones take up the new ones by themselves, but they have to tap once before they can write to you again. Only needed if you think someone got hold of your keys. If someone did, verify each other in person again afterwards.</string>
     <string name="settings_rotate_confirm">Get new keys</string>
     <string name="settings_rotate_failed_title">Couldn\'t make new keys</string>
     <string name="settings_rotate_failed_network">Couldn\'t reach the relay. Check your connection and try again.</string>

@@ -51,10 +51,10 @@
 
     <!-- Banners and the composer -->
     <string name="chat_account_deleted">Fiók törölve</string>
-    <string name="chat_reestablishing">Az új kulcsok elfogadása…</string>
+    <string name="chat_reestablishing">Váltás az új kulcsokra…</string>
     <string name="chat_keys_rotated">Megváltoztak a kulcsai</string>
     <string name="chat_keys_rotated_named">%1$s kulcsai megváltoztak</string>
-    <string name="chat_keys_rotated_body">Koppints, hogy elfogadd az új kulcsokat, és folytasd a beszélgetést.</string>
+    <string name="chat_keys_rotated_body">Koppints egyszer, hogy az új kulcsokkal folytasd a beszélgetést.</string>
     <string name="chat_blocked_title">Letiltottad ezt az ismerőst</string>
     <string name="chat_blocked_body">Az üzenetei és a hívásai nem jutnak el hozzád.</string>
     <string name="chat_request_title">Üzenetkérés</string>
@@ -273,7 +273,7 @@
     <string name="chat_error_send_file">Nem sikerült elküldeni a fájlt</string>
     <string name="chat_error_send_reaction">Nem sikerült elküldeni a reakciót. Ellenőrizd a kapcsolatot, és próbáld újra.</string>
     <string name="chat_error_retry">Nem sikerült újra elküldeni. Ellenőrizd a kapcsolatot.</string>
-    <string name="chat_error_reestablish">Nem sikerült elfogadni az új kulcsokat. Próbáld újra.</string>
+    <string name="chat_error_reestablish">Nem sikerült átváltani az új kulcsokra. Próbáld újra.</string>
     <string name="chat_error_file_max_size">A fájl legfeljebb %1$d MB lehet.</string>
     <string name="chat_error_relay_no_files">Ez a szerver nem fogad fájlokat.</string>
     <string name="chat_error_monthly_limit">Ebben a hónapban elérted a szerver küldési keretét.</string>
