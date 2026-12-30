@@ -495,10 +495,10 @@ class CallManager @Inject constructor(
                 try {
                     result = sendSignal(peerId, "call_offer", callId, json.encodeToString(offer))
                 } finally {
-                    offerOut.complete(result != null)
+                    // Out, as the relay says or their phone does (the response can get lost).
+                    offerOut.complete(result != null || callLink.peerReached)
                 }
-                // Out, as the relay says or their phone does (the response can get lost).
-                if (result != null || callLink.peerReached) callLink.offering()
+                if (offerOut.await()) callLink.offering()
                 // The answer can beat the HTTP response (even a lost response). Its connect
                 // deadline must never be replaced by the no-answer timer.
                 if (link !== callLink || _callState.value?.answered == true) return@launch
