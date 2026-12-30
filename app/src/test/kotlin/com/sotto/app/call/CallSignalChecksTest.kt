@@ -83,6 +83,8 @@ class CallSignalChecksTest {
     private val strangerLookup = kotlinx.coroutines.CompletableDeferred<com.sotto.app.crypto.KeyCheck>()
     private val strangerAsked = CountDownLatch(1)
     private var manager: CallManager? = null
+    /** The user added Sixten ([UNVERIFIED]). */
+    @Volatile private var sixtenAdded = false
     /** Where the notice of a call that didn't ring goes. */
     private val messages = mockk<MessageRepository>(relaxed = true)
     /** The chats' messages as the database holds them, by id: what the call history has. */
@@ -155,7 +157,7 @@ class CallSignalChecksTest {
             coEvery { getByUserId(OTHER_CALLER) } returns caller.copy(userId = OTHER_CALLER, displayName = "Björn", verified = true)
             coEvery { getByUserId(STRANGER) } returns null
             coEvery { getByUserId(GROUP_MEMBER) } returns caller.copy(userId = GROUP_MEMBER, displayName = "Linnea", groupOnly = true)
-            coEvery { getByUserId(UNVERIFIED) } returns caller.copy(userId = UNVERIFIED, displayName = "Sixten", verified = false)
+            coEvery { getByUserId(UNVERIFIED) } answers { caller.copy(userId = UNVERIFIED, displayName = "Sixten", verified = sixtenAdded) }
         }
         val signatures = mockk<CryptoEngine>(relaxed = true) {
             coEvery { verify(any(), any(), any()) } answers {
@@ -312,6 +314,24 @@ class CallSignalChecksTest {
         settle()
         assertEquals(OUR_CALL, made.callState.value?.callId)
         coVerify(exactly = 0) { messages.noteUnacceptedCall(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `someone added while an earlier signal is still being checked rings`() {
+        val offerChecked = CountDownLatch(1)
+        ed25519 = { signature ->
+            if (signature == "first") {
+                // Sixten's offer has been looked at, and waits for its turn: now the user adds him.
+                offerChecked.await(WAIT_MS, TimeUnit.MILLISECONDS)
+                Thread.sleep(200)
+                sixtenAdded = true
+            } else offerChecked.countDown()
+            true
+        }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_hangup", callId = REDIAL, signature = "first"))
+        made.handleIncomingSignal(signal("call_offer", from = UNVERIFIED))
+        assertEquals(UNVERIFIED, made.awaitCall(CallStatus.RINGING)?.peerId)
     }
 
     /** Time for what must not happen to happen. */

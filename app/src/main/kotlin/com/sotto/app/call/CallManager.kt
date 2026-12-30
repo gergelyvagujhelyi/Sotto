@@ -419,7 +419,12 @@ class CallManager @Inject constructor(
 
     fun clearCallError() { _callError.value = null }
 
-    fun initiateCall(peerId: String, peerDisplayName: String) {
+    /**
+     * [onOffering]: the call is on its way, and whether it may go direct is decided. Accepting
+     * [peerId] because the user calls them comes after that: a direct call is only for someone
+     * accepted before it.
+     */
+    fun initiateCall(peerId: String, peerDisplayName: String, onOffering: () -> Unit = {}) {
         // A call that just ended may still be on its end screen: calling back works anyway.
         if (_callState.value?.status?.isOver == false) {
             _callError.value = UiText.res(R.string.call_already_in_call)
@@ -443,7 +448,10 @@ class CallManager @Inject constructor(
             requestAudioFocusIfActive(callId)
             loopToneIfActive(callId, CallTone.CALLING)
             try {
-                callLink.directOffered = offerDirect(directCallsOn(), isTrustedContact(peerId))
+                // Not to someone known only from a group, even with a chat that a missed call made (#246).
+                val trusted = isTrustedContact(peerId) && contactDao.getByUserId(peerId)?.groupOnly == false
+                callLink.directOffered = offerDirect(directCallsOn(), trusted)
+                onOffering()
                 callLink.qualityOffered = qualityLevel(highQualityCallsOn())
                 logDebug("Setting up WebRTC for outgoing call")
                 val engine = setupWebRtc(callLink, peerId, direct = callLink.directOffered)
@@ -721,6 +729,8 @@ class CallManager @Inject constructor(
             // next call, are checked alongside it and may be done first. (One that gave its place
             // up for a lookup still waits for those before it; the ones after it don't wait.)
             previousTurn?.join()
+            // The checks can take a while (a key lookup): the user may have added or accepted them meanwhile.
+            if (signal.signalType == "call_offer" && !trustedCaller) trustedCaller = isTrustedContact(signal.senderId)
 
             // --- Replay check + lightweight validation under the mutex (no I/O).
             var earlyCandidatesForOffer: List<CallSignalDto> = emptyList()

@@ -10,6 +10,7 @@ import com.sotto.app.ui.text.UiText
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -78,10 +79,7 @@ class CallViewModel @Inject constructor(
         // A finished call may still show its end screen: the call button calls again anyway.
         if (current != null && !current.status.isOver) return
         if (group) callManager.startGroupCall(pendingContactId, pendingDisplayName)
-        else {
-            callManager.initiateCall(pendingContactId, pendingDisplayName)
-            acceptByCalling()
-        }
+        else callManager.initiateCall(pendingContactId, pendingDisplayName, onOffering = ::acceptByCalling)
     }
 
     /**
@@ -92,7 +90,7 @@ class CallViewModel @Inject constructor(
         viewModelScope.launch {
             withContext(NonCancellable) {
                 try {
-                    if (conversations.isChosen(pendingContactId)) return@withContext
+                    if (conversations.isChosen(pendingContactId) || conversations.observeBlocked(pendingContactId).first()) return@withContext
                     conversations.getOrCreateConversation(pendingContactId)
                     sendMyName(pendingContactId)
                 } catch (e: Exception) {

@@ -28,12 +28,16 @@ import org.junit.Test
 class CallViewModelTest {
 
     private val callState = MutableStateFlow<CallState?>(null)
+    /** Whether a call gets as far as its offer. */
+    private var offering = true
     private val callManager = mockk<CallManager>(relaxed = true) {
         every { callState } returns this@CallViewModelTest.callState
+        every { initiateCall(any(), any(), any()) } answers { if (offering) thirdArg<() -> Unit>()() }
     }
 
     private val conversations = mockk<com.sotto.app.domain.repository.ConversationRepository>(relaxed = true) {
         coEvery { isChosen(any()) } returns true
+        every { observeBlocked(any()) } returns MutableStateFlow(false)
     }
     private val sendMyName = mockk<com.sotto.app.domain.usecase.SendMyNameUseCase>(relaxed = true)
 
@@ -62,7 +66,7 @@ class CallViewModelTest {
     @Test
     fun `the call button dials`() {
         screen(dial = true).onMicPermissionGranted()
-        verify(exactly = 1) { callManager.initiateCall("peer", "Astrid") }
+        verify(exactly = 1) { callManager.initiateCall("peer", "Astrid", any()) }
     }
 
     @Test
@@ -71,6 +75,18 @@ class CallViewModelTest {
         screen(dial = true).onMicPermissionGranted()
         coVerify(exactly = 1) { conversations.getOrCreateConversation("peer") }
         verify(exactly = 1) { sendMyName("peer") }
+    }
+
+    @Test
+    fun `calling someone blocked, or without getting as far as an offer, accepts nobody`() {
+        coEvery { conversations.isChosen("peer") } returns false
+        offering = false
+        screen(dial = true).onMicPermissionGranted()
+        offering = true
+        every { conversations.observeBlocked("peer") } returns MutableStateFlow(true)
+        screen(dial = true).onMicPermissionGranted()
+        coVerify(exactly = 0) { conversations.getOrCreateConversation(any()) }
+        verify(exactly = 0) { sendMyName(any()) }
     }
 
     @Test
@@ -89,27 +105,27 @@ class CallViewModelTest {
         vm.onMicPermissionGranted()
         callState.value = null // that call ended
         vm.onMicPermissionGranted() // the screen was rebuilt (a rotation, a return to the app)
-        verify(exactly = 1) { callManager.initiateCall(any(), any()) }
+        verify(exactly = 1) { callManager.initiateCall(any(), any(), any()) }
     }
 
     @Test
     fun `the call button calls back from a call's end screen`() {
         callState.value = call(CallStatus.ENDED)
         screen(dial = true).onMicPermissionGranted()
-        verify(exactly = 1) { callManager.initiateCall("peer", "Astrid") }
+        verify(exactly = 1) { callManager.initiateCall("peer", "Astrid", any()) }
     }
 
     @Test
     fun `also from the end of a call that came in, but never while one still rings`() {
         callState.value = call(CallStatus.ENDED, CallDirection.INCOMING)
         screen(dial = true).onMicPermissionGranted()
-        verify(exactly = 1) { callManager.initiateCall("peer", "Astrid") }
+        verify(exactly = 1) { callManager.initiateCall("peer", "Astrid", any()) }
 
         callState.value = call(CallStatus.RINGING, CallDirection.INCOMING)
         val vm = screen(dial = true)
         callState.value = null
         vm.onMicPermissionGranted()
-        verify(exactly = 1) { callManager.initiateCall(any(), any()) }
+        verify(exactly = 1) { callManager.initiateCall(any(), any(), any()) }
     }
 
     @Test
@@ -119,7 +135,7 @@ class CallViewModelTest {
         vm.onMicPermissionGranted() // shows the call that's going on
         callState.value = null // ended from the notification; the screen is rebuilt on return
         vm.onMicPermissionGranted()
-        verify(exactly = 0) { callManager.initiateCall(any(), any()) }
+        verify(exactly = 0) { callManager.initiateCall(any(), any(), any()) }
     }
 
     @Test
@@ -131,14 +147,14 @@ class CallViewModelTest {
         vm.onMicPermissionGranted()
         callState.value = null
         vm.onMicPermissionGranted()
-        verify(exactly = 0) { callManager.initiateCall(any(), any()) }
+        verify(exactly = 0) { callManager.initiateCall(any(), any(), any()) }
     }
 
     @Test
     fun `a screen opened from the call bar just as the call ends never dials`() {
         callState.value = call(CallStatus.PEER_GONE)
         screen(dial = false).onMicPermissionGranted()
-        verify(exactly = 0) { callManager.initiateCall(any(), any()) }
+        verify(exactly = 0) { callManager.initiateCall(any(), any(), any()) }
     }
 
     @Test
@@ -147,7 +163,7 @@ class CallViewModelTest {
         val vm = screen(dial = false)
         callState.value = null
         vm.onMicPermissionGranted()
-        verify(exactly = 0) { callManager.initiateCall(any(), any()) }
+        verify(exactly = 0) { callManager.initiateCall(any(), any(), any()) }
     }
 
     @Test
@@ -157,20 +173,20 @@ class CallViewModelTest {
         val vm = screen(dial = true)
         callState.value = null
         vm.onMicPermissionGranted()
-        verify(exactly = 0) { callManager.initiateCall(any(), any()) }
+        verify(exactly = 0) { callManager.initiateCall(any(), any(), any()) }
     }
 
     @Test
     fun `a call screen restored after Android stopped Sotto never dials again`() {
         // Process death: Navigation restores the route and what the screen saved.
         screen(dial = true, saved = mapOf("call_screen_started" to true)).onMicPermissionGranted()
-        verify(exactly = 0) { callManager.initiateCall(any(), any()) }
+        verify(exactly = 0) { callManager.initiateCall(any(), any(), any()) }
     }
 
     @Test
     fun `a screen opened without saying it may dial never dials`() {
         screen(dial = null).onMicPermissionGranted()
-        verify(exactly = 0) { callManager.initiateCall(any(), any()) }
+        verify(exactly = 0) { callManager.initiateCall(any(), any(), any()) }
     }
 
     @Test
