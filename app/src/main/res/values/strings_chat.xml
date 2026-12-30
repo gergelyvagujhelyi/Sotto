@@ -49,10 +49,10 @@
 
     <!-- Banners and the composer -->
     <string name="chat_account_deleted">Account deleted</string>
-    <string name="chat_reestablishing">Accepting the new keys…</string>
+    <string name="chat_reestablishing">Switching to the new keys…</string>
     <string name="chat_keys_rotated">Their keys changed</string>
     <string name="chat_keys_rotated_named">%1$s has new keys</string>
-    <string name="chat_keys_rotated_body">Tap to accept the new keys and go on writing.</string>
+    <string name="chat_keys_rotated_body">Tap once to go on writing with the new keys.</string>
     <string name="chat_blocked_title">You blocked this contact</string>
     <string name="chat_blocked_body">Their messages and calls are not delivered.</string>
     <string name="chat_request_title">Message request</string>
@@ -283,7 +283,7 @@
     <string name="chat_error_send_file">Couldn\'t send the file</string>
     <string name="chat_error_send_reaction">Couldn\'t send the reaction. Check your connection and try again.</string>
     <string name="chat_error_retry">Couldn\'t send it again. Check your connection.</string>
-    <string name="chat_error_reestablish">Couldn\'t accept the new keys. Try again.</string>
+    <string name="chat_error_reestablish">Couldn\'t switch to the new keys. Try again.</string>
     <string name="chat_error_file_max_size">Files can be up to %1$d MB.</string>
     <string name="chat_error_relay_no_files">This relay doesn\'t take files.</string>
     <string name="chat_error_monthly_limit">You\'ve sent as much as this relay allows this month.</string>

@@ -249,9 +249,9 @@
     <string name="settings_section_keys">Kulcsok</string>
     <string name="settings_rotating_keys">Új kulcsok készülnek…</string>
     <string name="settings_rotate_keys">Új kulcsok</string>
-    <string name="settings_rotate_keys_subtitle">Új kulcsok és új megosztási kód; minden ismerősödnek el kell fogadnia őket</string>
+    <string name="settings_rotate_keys_subtitle">Új kulcsok és új megosztási kód; az ismerőseid látják a változást</string>
     <string name="settings_rotate_title">Új kulcsokat készítesz?</string>
-    <string name="settings_rotate_text">Új kulcsokat és új megosztási kódot kapsz. Minden ismerősöd látja, hogy megváltoztak a kulcsaid, és el kell fogadnia őket, mielőtt folytatódnának a beszélgetések. Csak akkor kell, ha úgy gondolod, hogy a kulcsaid illetéktelen kezekbe kerülhettek.</string>
+    <string name="settings_rotate_text">Új kulcsokat és új megosztási kódot kapsz. Minden ismerősöd látja, hogy megváltoztak a kulcsaid. A telefonjuk magától átveszi az újakat, de koppintaniuk kell egyet, mielőtt újra írhatnak neked. Csak akkor kell, ha úgy gondolod, hogy a kulcsaid illetéktelen kezekbe kerülhettek. Ha így történt, utána ellenőrizzétek egymást újra személyesen.</string>
     <string name="settings_rotate_confirm">Új kulcsok</string>
     <string name="settings_rotate_failed_title">Nem sikerült új kulcsokat készíteni</string>
     <string name="settings_rotate_failed_network">A szerver nem érhető el. Ellenőrizd a kapcsolatot, és próbáld újra.</string>
