@@ -40,6 +40,8 @@
     <string name="settings_sound_groups">Group sound</string>
     <string name="settings_sound_calls">Call ringtone</string>
     <string name="settings_notifications_off_subtitle">Messages come without a sign, and a call shows nothing to answer it with. Tap to turn notifications on.</string>
+    <string name="settings_notifications_calls_off_subtitle">A call shows nothing to answer it with. Tap to turn its notifications on.</string>
+    <string name="settings_notifications_messages_off_subtitle">Messages come without a sign. Tap to turn their notifications on.</string>
     <!-- Subtitle of a sound row when no sound is chosen -->
     <string name="settings_sound_none">None</string>
     <!-- Subtitle of a sound row whose sound's name can't be read -->
@@ -74,6 +76,9 @@
     <string name="diag_notifications">Notifications</string>
     <string name="diag_allowed">Allowed</string>
     <string name="diag_not_allowed">Not allowed</string>
+    <string name="diag_allowed_not_calls">Allowed, but not for calls</string>
+    <string name="diag_allowed_not_messages">Allowed, but not for messages</string>
+    <string name="diag_allowed_not_calls_messages">Allowed, but not for calls or messages</string>
     <!-- How long opening the encrypted database took when Sotto last started; its value is "12 ms" or diag_database_derived -->
     <string name="diag_database">Database opened (this start of Sotto)</string>
     <!-- Why Android last ended Sotto's process (ApplicationExitInfo): a reason, then when -->

@@ -111,6 +111,17 @@ private fun roundUp(ms: Long): Long {
     return ms.coerceAtMost(Long.MAX_VALUE - unit).let { (it + unit - 1) / unit * unit }
 }
 
+/** Whether Android shows Sotto's notifications, and which kind it doesn't. */
+internal fun notificationsValue(off: Set<com.sotto.app.connection.NotificationsOff>): UiText = UiText.res(
+    when {
+        off.isEmpty() -> com.sotto.app.R.string.diag_allowed
+        com.sotto.app.connection.NotificationsOff.ALL in off -> com.sotto.app.R.string.diag_not_allowed
+        off.size > 1 -> com.sotto.app.R.string.diag_allowed_not_calls_messages
+        com.sotto.app.connection.NotificationsOff.CALLS in off -> com.sotto.app.R.string.diag_allowed_not_calls
+        else -> com.sotto.app.R.string.diag_allowed_not_messages
+    },
+)
+
 /** Why the last call that reached this phone didn't ring, and when ([at], written out). */
 private fun callNotRungValue(reason: com.sotto.app.connection.CallNotRung, skewMs: Long, at: String): UiText = when (reason) {
     com.sotto.app.connection.CallNotRung.CLOCK -> UiText.res(

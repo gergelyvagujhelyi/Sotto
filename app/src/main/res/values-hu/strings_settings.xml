@@ -37,6 +37,8 @@
     <string name="settings_sound_groups">Csoporthang</string>
     <string name="settings_sound_calls">Hívás csengőhangja</string>
     <string name="settings_notifications_off_subtitle">Az üzenetek jelzés nélkül érkeznek, a hívásokat pedig nincs mivel felvenni. Koppints az értesítések bekapcsolásához.</string>
+    <string name="settings_notifications_calls_off_subtitle">A hívásokat nincs mivel felvenni. Koppints az értesítéseik bekapcsolásához.</string>
+    <string name="settings_notifications_messages_off_subtitle">Az üzenetek jelzés nélkül érkeznek. Koppints az értesítéseik bekapcsolásához.</string>
     <string name="settings_sound_none">Nincs</string>
     <string name="settings_sound_unknown">Egyéni hang</string>
     <string name="settings_sound_no_picker">Ezen a telefonon nincs hangválasztó</string>
@@ -69,6 +71,9 @@
     <string name="diag_notifications">Értesítések</string>
     <string name="diag_allowed">Engedélyezve</string>
     <string name="diag_not_allowed">Nincs engedélyezve</string>
+    <string name="diag_allowed_not_calls">Engedélyezve, de a hívásoknál nem</string>
+    <string name="diag_allowed_not_messages">Engedélyezve, de az üzeneteknél nem</string>
+    <string name="diag_allowed_not_calls_messages">Engedélyezve, de a hívásoknál és az üzeneteknél nem</string>
     <string name="diag_database">Adatbázis megnyitása (a Sotto mostani indulásakor)</string>
     <string name="diag_app_stopped">A Sotto leállt</string>
     <string name="diag_app_stopped_value">%1$s, %2$s</string>

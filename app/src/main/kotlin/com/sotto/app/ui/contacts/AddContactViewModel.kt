@@ -102,6 +102,9 @@ class AddContactViewModel @Inject constructor(
             try {
                 // Who was a contact before: whatever this adds that wasn't is taken back on failure.
                 val before = identityRepository.getContacts().first().map { it.userId }.toSet()
+                // Accepted by this scan: they get the user's name, also when their request was waiting
+                // or they were known only from a group (#263).
+                val wasAccepted = conversationRepository.isChosen(code.userId)
                 val contact = addContact(shareCode).getOrThrow()
                 val added = contact.userId !in before
                 if (contact.userId != code.userId) {
@@ -120,7 +123,7 @@ class AddContactViewModel @Inject constructor(
                 when (result) {
                     com.sotto.app.crypto.InPersonResult.Verified -> {
                         val conversationId = conversationRepository.getOrCreateConversation(contact.userId)
-                        if (added) sendMyName(contact.userId)
+                        if (!wasAccepted) sendMyName(contact.userId)
                         _state.value = AddContactState.Success(
                             contact.copy(verifiedInPerson = true),
                             conversationId,
@@ -136,7 +139,7 @@ class AddContactViewModel @Inject constructor(
                         // person: a picture of their code, an older Sotto, or no connection to check
                         // a key change. Added like a share code, as not verified.
                         val conversationId = conversationRepository.getOrCreateConversation(contact.userId)
-                        if (added) sendMyName(contact.userId)
+                        if (!wasAccepted) sendMyName(contact.userId)
                         _state.value = AddContactState.Success(contact, conversationId)
                     }
                     else -> {

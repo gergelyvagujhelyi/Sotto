@@ -45,6 +45,7 @@ class AddContactViewModelTest {
         every { identities.getContacts() } returns flowOf(emptyList())
         coEvery { identities.getIdentity() } returns identity
         coEvery { identities.getMyName() } returns "Me"
+        coEvery { conversations.isChosen(any()) } returns false
     }
 
     /** The view models a test made: see [tearDown]. */
@@ -96,6 +97,36 @@ class AddContactViewModelTest {
         assertEquals("conv-1", state.conversationId)
         assertEquals(true, state.contact.verifiedInPerson)
         coVerify(exactly = 1) { sendMyName(theirCode.userId) }
+    }
+
+    /** They scanned the user first, so they are a contact already, with a request (#263). */
+    private fun scanBack(accepted: Boolean, result: com.sotto.app.crypto.InPersonResult) {
+        every { identities.getContacts() } returns flowOf(listOf(them))
+        var chosen = accepted
+        coEvery { conversations.isChosen(theirCode.userId) } answers { chosen }
+        // Adding them by their code makes them chosen: asked after it, the answer would be no use.
+        coEvery { addContact(theirShareCode) } answers { chosen = true; Result.success(them) }
+        coEvery { verifier.verify(theirCode.userId, theirCode, any(), any()) } returns result
+        coEvery { conversations.getOrCreateConversation(theirCode.userId) } returns "conv-1"
+        viewModel().addInPerson(theirCode, viaQr = true, scannedBack = true)
+    }
+
+    @Test
+    fun `scanning back someone whose request waits sends them the user's name, once`() {
+        scanBack(accepted = false, com.sotto.app.crypto.InPersonResult.Verified)
+        coVerify(exactly = 1) { sendMyName(theirCode.userId) }
+    }
+
+    @Test
+    fun `a waiting request accepted by a code that isn't live sends the name too`() {
+        scanBack(accepted = false, com.sotto.app.crypto.InPersonResult.NotLive)
+        coVerify(exactly = 1) { sendMyName(theirCode.userId) }
+    }
+
+    @Test
+    fun `scanning someone accepted already doesn't send the name again`() {
+        scanBack(accepted = true, com.sotto.app.crypto.InPersonResult.Verified)
+        coVerify(exactly = 0) { sendMyName(any()) }
     }
 
     @Test
