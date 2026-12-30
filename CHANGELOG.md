@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+## 0.10.4 — 2026-12-30
+
 - **Sotto says when only its call or message notifications are off** (#266) — Android can turn off one kind of an app's notifications. With all of Sotto's off, a card in the chat list and a row in Settings > Sounds said so, but with only calls or only messages off nothing did: messages came without a sign, or a call rang with nothing on the screen to answer it. Now both say which kind is off and open Android's page for it, and Diagnostics names it too. "Not now" counts for that kind until it has been on again. Group messages turned off are left alone, as that is likely on purpose.
 - **Scanning someone back sends them your name** (#263) — When someone scanned your QR code and you scanned theirs back, their phone kept showing the start of your user id instead of your name. Your name now goes to them whenever the scan, or holding the phones together, is what accepts them.
 - **Save a photo to your phone** — Open a photo or GIF and tap the download button at the top right: it goes to Pictures/Sotto, where your gallery shows it. On Android 8 and 9 you pick the place instead, so Sotto never asks for access to your files. An HD photo is saved in full size once its HD copy is downloaded, in normal quality before that; a GIF that isn't downloaded yet is saved as a still picture. Sotto says so in both cases. The saved copy is outside Sotto: it isn't encrypted by Sotto, other apps can see it, and it stays when the message disappears or is unsent.
