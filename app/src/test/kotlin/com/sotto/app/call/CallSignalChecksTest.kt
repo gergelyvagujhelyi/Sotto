@@ -85,6 +85,10 @@ class CallSignalChecksTest {
     private var manager: CallManager? = null
     /** The user added Sixten ([UNVERIFIED]). */
     @Volatile private var sixtenAdded = false
+    /** The chat with [NO_CHAT], a group's member, once calling them made it. */
+    @Volatile private var madeChat: com.sotto.app.data.local.entity.ConversationEntity? = null
+    /** What reading [NO_CHAT] or [STRANGER] from the database throws. */
+    @Volatile private var contactFails: Exception? = null
     /** [STRANGER] as the user stored them since. */
     @Volatile private var strangerStored: ContactEntity? = null
     /** Where the notice of a call that didn't ring goes. */
@@ -157,8 +161,15 @@ class CallSignalChecksTest {
         val contacts = mockk<ContactDao>(relaxed = true) {
             coEvery { getByUserId(CALLER) } returns caller
             coEvery { getByUserId(OTHER_CALLER) } returns caller.copy(userId = OTHER_CALLER, displayName = "Björn", verified = true)
-            coEvery { getByUserId(STRANGER) } answers { strangerStored }
+            coEvery { getByUserId(STRANGER) } answers {
+                contactFails?.let { throw it }
+                strangerStored
+            }
             coEvery { getByUserId(GROUP_MEMBER) } returns caller.copy(userId = GROUP_MEMBER, displayName = "Linnea", groupOnly = true)
+            coEvery { getByUserId(NO_CHAT) } answers {
+                contactFails?.let { throw it }
+                caller.copy(userId = NO_CHAT, displayName = "Elin", groupOnly = true)
+            }
             coEvery { getByUserId(UNVERIFIED) } answers { caller.copy(userId = UNVERIFIED, displayName = "Sixten", verified = sixtenAdded) }
         }
         val signatures = mockk<CryptoEngine>(relaxed = true) {
@@ -199,6 +210,7 @@ class CallSignalChecksTest {
                     id = "group-chat", contactId = GROUP_MEMBER, contactDisplayName = "Linnea", lastMessagePreview = null,
                     lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true,
                 )
+                coEvery { getByContactId(NO_CHAT) } answers { madeChat }
                 coEvery { getOrInsert(any()) } returns CHAT
                 coEvery { getByIdOnce(any()) } returns null
             },
@@ -370,6 +382,36 @@ class CallSignalChecksTest {
         made.handleIncomingSignal(signal("call_offer", callId = "0", from = UNVERIFIED))
         runBlocking { withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.callId == "0" } } }
         assertEquals(1, runBlocking(mainThread) { accepted })
+    }
+
+    @Test
+    fun `a call to a group's member ended before their chat was made goes in it all the same`() {
+        val made = callManager()
+        runBlocking(mainThread) { made.offerSentForTest(OUR_CALL, NO_CHAT, "Elin") }
+        made.hangup()
+        Thread.sleep(200)
+        coVerify(exactly = 0) { messageDao.insert(any()) }
+        madeChat = com.sotto.app.data.local.entity.ConversationEntity(
+            id = "elin-chat", contactId = NO_CHAT, contactDisplayName = "Elin", lastMessagePreview = null,
+            lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true,
+        )
+        coVerify(timeout = WAIT_MS, exactly = 1) { messageDao.insert(match { it.id == "call-$OUR_CALL" }) }
+    }
+
+    @Test
+    fun `a database error while a caller is looked at again is noted, and doesn't end the app`() {
+        strangerLookup.complete(
+            com.sotto.app.crypto.KeyCheck.Unknown(
+                com.sotto.app.crypto.VerifiedKeys(STRANGER, byteArrayOf(1), byteArrayOf(2), byteArrayOf(4), byteArrayOf(3)),
+            ),
+        )
+        ed25519 = {
+            contactFails = IllegalStateException("closed")
+            true
+        }
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", from = STRANGER))
+        io.mockk.verify(timeout = WAIT_MS, exactly = 1) { deliveryLog.callNotRung(com.sotto.app.connection.CallNotRung.ERROR, any(), any()) }
     }
 
     /** The relay picks the keys looked up: they don't count once the user has the real ones. */
@@ -1014,6 +1056,7 @@ class CallSignalChecksTest {
         const val OTHER_CALLER = "other-caller"
         /** Not a contact: their keys are looked up on the relay. */
         const val STRANGER = "stranger"
+        const val NO_CHAT = "no-chat"
         /** Known only from a group they share with the user (ContactEntity.groupOnly). */
         const val GROUP_MEMBER = "group-member"
         /** A contact not verified, with no chat on the phone (it was deleted). */

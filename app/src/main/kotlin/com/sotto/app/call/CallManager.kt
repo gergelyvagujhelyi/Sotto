@@ -771,23 +771,30 @@ class CallManager @Inject constructor(
             // next call, are checked alongside it and may be done first. (One that gave its place
             // up for a lookup still waits for those before it; the ones after it don't wait.)
             previousTurn?.join()
-            if (needsPersist) {
-                // Stored since their keys were looked up (the user added them, say): only a call
-                // signed with those keys is theirs. The relay chose the ones looked up.
-                contactDao.getByUserId(signal.senderId)?.let { stored ->
-                    if (!stored.publicSigningKey.contentEquals(verifiedContact.publicSigningKey) ||
-                        !stored.pqcSigningKey.contentEquals(verifiedContact.pqcSigningKey)
-                    ) {
-                        logWarn("Rejecting call signal from ${signal.senderId.take(8)}: not signed with the keys stored meanwhile")
-                        notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
-                        return@launch
+            try {
+                if (needsPersist) {
+                    // Stored since their keys were looked up (the user added them, say): only a call
+                    // signed with those keys is theirs. The relay chose the ones looked up.
+                    contactDao.getByUserId(signal.senderId)?.let { stored ->
+                        if (!stored.publicSigningKey.contentEquals(verifiedContact.publicSigningKey) ||
+                            !stored.pqcSigningKey.contentEquals(verifiedContact.pqcSigningKey)
+                        ) {
+                            logWarn("Rejecting call signal from ${signal.senderId.take(8)}: not signed with the keys stored meanwhile")
+                            notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
+                            return@launch
+                        }
+                        verifiedContact = stored
+                        needsPersist = false
                     }
-                    verifiedContact = stored
-                    needsPersist = false
                 }
+                // The checks can take a while (a key lookup): the user may have added or accepted them meanwhile.
+                if (signal.signalType == "call_offer" && !trustedCaller) trustedCaller = isTrustedContact(signal.senderId)
+            } catch (e: Exception) {
+                ensureActive() // This handling was cancelled: no note. (A timeout inside it is an ERROR.)
+                logError("Failed to look at the caller again: ${signal.signalType}", e)
+                notRung(com.sotto.app.connection.CallNotRung.ERROR)
+                return@launch
             }
-            // The checks can take a while (a key lookup): the user may have added or accepted them meanwhile.
-            if (signal.signalType == "call_offer" && !trustedCaller) trustedCaller = isTrustedContact(signal.senderId)
 
             // --- Replay check + lightweight validation under the mutex (no I/O).
             var earlyCandidatesForOffer: List<CallSignalDto> = emptyList()
@@ -1682,7 +1689,7 @@ class CallManager @Inject constructor(
             callsBeingRecorded += endingState.callId
             scope.launch {
                 try {
-                    recordCallEvent(endingState, status)
+                    recordCallEvent(endingState, status, offerOut = offerOut)
                 } finally {
                     callsBeingRecorded -= endingState.callId
                 }
@@ -1715,6 +1722,7 @@ class CallManager @Inject constructor(
         at: Long? = null,
         stranger: com.sotto.app.data.local.entity.ContactEntity? = null,
         hadRequest: Boolean = false,
+        offerOut: kotlinx.coroutines.Deferred<Boolean>? = null,
     ) {
         if (callState.group != null) return recordGroupCall(callState, callState.group, endStatus)
         try {
@@ -1739,8 +1747,14 @@ class CallManager @Inject constructor(
                 return
             }
             // Nor a chat, which counts as accepted, for someone known only from a group: calling
-            // them makes both once the call is out. Without one it never was, or the user rejected them.
-            if (peer.groupOnly && conversationDao.getByContactId(peerId) == null) return
+            // them makes both once the call is out, which may be just now. Without one it never was,
+            // or the user rejected them.
+            if (peer.groupOnly && conversationDao.getByContactId(peerId) == null) {
+                if (offerOut?.await() != true) return
+                kotlinx.coroutines.withTimeoutOrNull(CHAT_WAIT_MS) {
+                    while (conversationDao.getByContactId(peerId) == null) kotlinx.coroutines.delay(50)
+                } ?: return
+            }
 
             val isOutgoing = callState.direction == CallDirection.OUTGOING
             val wasConnected = callState.connectedAt != null
@@ -3653,6 +3667,9 @@ class CallManager @Inject constructor(
 
         /** How long calling someone back waits for the decline of their own call to go out. */
         private const val DECLINE_WAIT_MS = 3_000L
+
+        /** How long the history of a call that has gone out waits for the chat that calling them makes. */
+        private const val CHAT_WAIT_MS = 5_000L
         /** Early ICE candidates older than this are useless (offer never came). */
         private const val EARLY_SIGNAL_TTL_MS = 60_000L
         private const val SIGNAL_SEND_RETRIES = 3
