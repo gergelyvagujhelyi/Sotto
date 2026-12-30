@@ -22,6 +22,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import kotlinx.coroutines.CompletableDeferred
@@ -69,6 +70,9 @@ class DeleteWhileReceivingTest {
     private var blocked = false
     private val rows = mutableMapOf<String, MessageEntity>()
 
+    /** They're in a group with the user. */
+    private var inGroup = false
+
     private fun chat(approved: Boolean) = ConversationEntity(
         id = "conv", contactId = "peer", contactDisplayName = "Astrid", lastMessagePreview = null,
         lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true, isApproved = approved,
@@ -97,6 +101,7 @@ class DeleteWhileReceivingTest {
         coEvery { contactDao.getByUserId("peer") } answers { contact }
         coEvery { contactDao.upsert(any()) } answers { contact = firstArg() }
         coEvery { contactDao.delete("peer") } answers { contact = null }
+        coEvery { contactDao.setGroupOnly("peer") } answers { contact = contact?.copy(groupOnly = true) }
         coEvery { blockedUserDao.isBlocked("peer") } answers { blocked }
         coEvery { blockedUserDao.block(any()) } answers { blocked = true }
         coEvery { conversationDao.getByContactId("peer") } answers { chat }
@@ -144,6 +149,7 @@ class DeleteWhileReceivingTest {
             messages = dagger.Lazy { repo },
             arrivals = arrivals,
             owedNames = mockk(relaxed = true),
+            groupDao = mockk(relaxed = true) { coEvery { sharesActiveGroup("peer") } answers { inGroup } },
         )
     }
 
@@ -190,6 +196,215 @@ class DeleteWhileReceivingTest {
         coVerify(exactly = 0) { notifications.showMessageNotification(any(), any(), any(), any(), any(), any()) }
         // Taken all the same: the relay needn't send it again.
         coVerify { apiService.acknowledgeMessages(match { "m1" in it.messageIds }) }
+    }
+
+    private suspend fun called(callId: String = "c1", stranger: ContactEntity? = null) =
+        repo.noteUnacceptedCall("peer", callId, at = 1_000L, stranger = stranger)
+
+    @Test
+    fun `a stranger's call makes a request with a missed call in it, once per call`() = runTest {
+        val stranger = contact!!
+        contact = null
+        called(stranger = stranger)
+        called(stranger = stranger)
+
+        assertEquals(false, chat?.isApproved)
+        assertEquals("peer", contact?.userId)
+        assertEquals("CALL_MISSED", rows.values.single().state)
+        assertEquals(chat?.id, rows["call-c1"]?.conversationId)
+        coVerify(exactly = 1) { notifications.showMissedCallNotification("peer", "Astrid", chat!!.id, false, unaccepted = true) }
+
+        // Their next call goes in the same request, and Accept makes it a chat.
+        called("c2")
+        assertEquals(2, rows.size)
+        assertEquals(false, chat?.isApproved)
+    }
+
+    /** #246: it made an accepted chat. */
+    @Test
+    fun `a call from a group's stranger makes a request, not an accepted chat`() = runTest {
+        contact = contact!!.copy(groupOnly = true)
+        called()
+
+        assertEquals(false, chat?.isApproved)
+        assertEquals(true, contact?.groupOnly)
+    }
+
+    @Test
+    fun `accepting takes Tried to call you away`() = runTest {
+        called()
+        chats.approveConversation(chat!!.id)
+        io.mockk.verify(exactly = 1) { notifications.cancelMissedCalls("peer") }
+    }
+
+    /** Their keys are the group's too: without them the user's messages there no longer reach them. */
+    @Test
+    fun `rejecting a group's stranger keeps them for the group`() = runTest {
+        contact = contact!!.copy(groupOnly = true)
+        inGroup = true
+        called()
+        chats.rejectMessageRequest(chat!!.id)
+
+        assertEquals(null, chat)
+        assertEquals(true, contact?.groupOnly)
+
+        // The user has left the group: they're forgotten, like any stranger.
+        inGroup = false
+        called("c2")
+        chats.rejectMessageRequest(chat!!.id)
+        assertEquals(null, contact)
+    }
+
+    @Test
+    fun `rejecting someone who called before they shared a group keeps them for the group`() = runTest {
+        contact = null
+        called(stranger = ContactEntity("peer", "Astrid", ByteArray(32), ByteArray(32)))
+        inGroup = true
+        chats.rejectMessageRequest(chat!!.id)
+
+        assertEquals(null, chat)
+        assertEquals(true, contact?.groupOnly)
+    }
+
+    @Test
+    fun `a call whose request was rejected before it could be noted doesn't bring it back`() = runTest {
+        contact = contact!!.copy(groupOnly = true)
+        repo.noteUnacceptedCall("peer", "c1", at = 1_000L, hadRequest = true)
+        assertEquals(null, chat)
+        assertTrue(rows.isEmpty())
+    }
+
+    @Test
+    fun `a call isn't taken for a scan of the live QR code, a message may be`() = runTest {
+        mockkObject(com.sotto.app.ui.contacts.LiveQrWatch)
+        called()
+        io.mockk.verify(exactly = 0) { com.sotto.app.ui.contacts.LiveQrWatch.newRequest(any(), any(), any()) }
+        chats.rejectMessageRequest(chat!!.id)
+        contact = ContactEntity("peer", "Astrid", ByteArray(32), ByteArray(32))
+        receive("Hej")
+        io.mockk.verify(exactly = 1) { com.sotto.app.ui.contacts.LiveQrWatch.newRequest(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a call noted just after the user accepted them is an ordinary missed call`() = runTest {
+        chat = chat(approved = true)
+        called()
+        coVerify(exactly = 1) { notifications.showMissedCallNotification(any(), any(), any(), unaccepted = false) }
+    }
+
+    @Test
+    fun `a call going out accepts a request, and someone without a chat`() = runTest {
+        chat = chat(approved = false)
+        coEvery { conversationDao.approve(any()) } answers { chat = chat?.copy(isApproved = true) }
+        assertTrue(chats.acceptByCalling("peer", hadChat = true))
+        assertEquals(true, chat?.isApproved)
+        assertEquals("A contact already", false, chats.acceptByCalling("peer", hadChat = true))
+
+        chat = null
+        assertTrue(chats.acceptByCalling("peer", hadChat = false))
+        assertEquals(true, chat?.isApproved)
+
+        chat = chat(approved = false)
+        blocked = true
+        assertEquals(false, chats.acceptByCalling("peer", hadChat = true))
+        assertEquals(false, chat?.isApproved)
+    }
+
+    @Test
+    fun `only deleting the chat as the call goes out doesn't undo accepting, rejecting a group's member does`() = runTest {
+        chat = chat(approved = true)
+        chats.deleteConversation("conv")
+        assertTrue(chats.acceptByCalling("peer", hadChat = true))
+        assertEquals(true, chat?.isApproved)
+
+        inGroup = true
+        chat = chat(approved = false)
+        chats.rejectMessageRequest("conv")
+        assertEquals(true, contact?.groupOnly)
+        assertEquals(false, chats.acceptByCalling("peer", hadChat = true))
+        assertEquals(null, chat)
+    }
+
+    /** Reject is asked for first, and the call goes out while both wait for their turn. */
+    @Test
+    fun `someone rejected or removed as the call to them goes out stays so`() = runTest {
+        for (approved in listOf(false, true)) {
+            contact = ContactEntity("peer", "Astrid", ByteArray(32), ByteArray(32))
+            chat = chat(approved)
+            val other = CompletableDeferred<Unit>()
+            launch { arrivals.take { other.await() } }
+            runCurrent()
+            launch { if (approved) chats.removeContact("peer") else chats.rejectMessageRequest("conv") }
+            runCurrent()
+            var accepted: Boolean? = null
+            launch { accepted = chats.acceptByCalling("peer", hadChat = true) }
+            runCurrent()
+            other.complete(Unit)
+            runCurrent()
+            assertEquals(false, accepted)
+            assertEquals(null, chat)
+        }
+    }
+
+    @Test
+    fun `a call the user declined is noted without a notification`() = runTest {
+        repo.noteUnacceptedCall("peer", "c1", at = 1_000L, stranger = null, notify = false)
+        assertEquals(false, chat?.isApproved)
+        coVerify(exactly = 0) { notifications.showMissedCallNotification(any(), any(), any(), any()) }
+    }
+
+    /** Their contact stays for the group, so it's the request that tells. */
+    @Test
+    fun `a group's stranger's message or call on its way as their request is rejected doesn't bring it back`() = runTest {
+        contact = contact!!.copy(groupOnly = true)
+        inGroup = true
+        chat = chat(approved = false)
+        removedWhileReceiving("Hej") { chats.rejectMessageRequest("conv") }
+        nothingLeft()
+
+        chat = chat(approved = false)
+        // Their name, with the request rejected while it is being decrypted.
+        coEvery { cryptoEngine.decrypt(any(), any()) } coAnswers {
+            chats.rejectMessageRequest("conv")
+            com.sotto.app.domain.model.ProfilePayload.encode("Linnea").toByteArray()
+        }
+        coEvery { apiService.fetchPendingMessages() } returns listOf(incoming("m1"))
+        repo.fetchPendingAndWait()
+        nothingLeft()
+
+        chat = chat(approved = false)
+        val other = CompletableDeferred<Unit>()
+        launch { arrivals.take { other.await() } }
+        runCurrent()
+        launch { chats.rejectMessageRequest("conv") }
+        runCurrent()
+        launch { called() }
+        runCurrent()
+        other.complete(Unit)
+        runCurrent()
+        assertEquals(null, chat)
+        assertTrue(rows.isEmpty())
+    }
+
+    @Test
+    fun `a call noted as its request is rejected or blocked doesn't bring it back`() = runTest {
+        for (remove in listOf<suspend () -> Unit>({ chats.rejectMessageRequest("conv") }, { chats.blockUser("peer", "Astrid") })) {
+            contact = contact ?: ContactEntity("peer", "Astrid", ByteArray(32), ByteArray(32))
+            chat = chat(approved = false)
+            val other = CompletableDeferred<Unit>()
+            launch { arrivals.take { other.await() } }
+            runCurrent()
+            launch { remove() }
+            runCurrent()
+            launch { called() }
+            runCurrent()
+            other.complete(Unit)
+            runCurrent()
+            assertEquals(null, chat)
+            assertEquals(null, contact)
+            assertTrue(rows.isEmpty())
+        }
+        coVerify(exactly = 0) { notifications.showMissedCallNotification(any(), any(), any(), any(), any()) }
     }
 
     @Test

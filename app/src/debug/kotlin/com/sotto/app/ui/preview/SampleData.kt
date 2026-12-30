@@ -138,7 +138,6 @@ internal object SampleData {
         direction = CallDirection.OUTGOING,
         status = CallStatus.CONNECTING,
         relayUnavailable = true,
-        isNewContact = true,
     )
 
     private fun conversation(

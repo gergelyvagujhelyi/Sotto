@@ -526,6 +526,8 @@ class MessageRepositoryImpl @Inject constructor(
         val on = runCatching { settingsRepository.get().getPrivacySettings().first().directCalls }.getOrDefault(false)
         if (!on) return false
         val contact = contactDao.getByUserId(peer) ?: return false
+        // Known only from a group: a chat that a missed call made up to 0.10.3 isn't the user's yes (#246).
+        if (contact.groupOnly) return false
         return com.sotto.app.call.isTrustedPeer(true, contact.verified, conversationDao.getByContactId(peer)?.isApproved == true)
     }
 
@@ -1854,8 +1856,8 @@ class MessageRepositoryImpl @Inject constructor(
         }
 
         // A call of theirs that never rang here: it goes in the call history as missed. Not from
-        // someone who isn't a contact yet (a stranger's missed call leaves no trace, as when it
-        // rings): they don't become one through it.
+        // someone who isn't a contact yet: only a call that reaches this phone makes a stranger's
+        // message request ([noteUnacceptedCall]).
         if (MissedCallPayload.isMissedCall(plaintextStr)) {
             if (newSenderKeys == null) {
                 recordSessionPqcStatus(dto.senderId)
@@ -1892,7 +1894,7 @@ class MessageRepositoryImpl @Inject constructor(
 
         // The name the sender chose, not chat text: apply it and store no message.
         if (ProfilePayload.isProfile(plaintextStr)) {
-            applyReceivedProfile(dto.senderId, plaintextStr, dto.timestamp)
+            applyReceivedProfile(dto.senderId, plaintextStr, dto.timestamp, KnownBefore(contact = true, request = before.request))
             receivedIds.add(dto.messageId)
             return
         }
@@ -1928,7 +1930,7 @@ class MessageRepositoryImpl @Inject constructor(
             arrivals.take take@{
                 // Rejected, removed or blocked while this message was on its way here: it goes too,
                 // rather than bring them back.
-                if (sentAway(dto.senderId)) {
+                if (sentAway(dto.senderId, KnownBefore(contact = true, request = before.request))) {
                     receivedIds.add(dto.messageId)
                     return@take
                 }
@@ -2067,7 +2069,7 @@ class MessageRepositoryImpl @Inject constructor(
      * is the first we hear from them, they just added the user: their message request is
      * created now, under that name, with a notification.
      */
-    private suspend fun applyReceivedProfile(senderId: String, plaintext: String, timestamp: Long) {
+    private suspend fun applyReceivedProfile(senderId: String, plaintext: String, timestamp: Long, before: KnownBefore) {
         val name = ProfilePayload.decodeName(plaintext) ?: return
         val firstContact = conversationDao.getByContactId(senderId) == null
         contactNames.setProfileName(senderId, name)
@@ -2078,7 +2080,7 @@ class MessageRepositoryImpl @Inject constructor(
         // its notification.
         arrivals.take take@{
             // Rejected, removed or blocked since: no new request.
-            if (sentAway(senderId)) return@take
+            if (sentAway(senderId, before)) return@take
             val (conversationId, madeHere) = obtainConversation(senderId)
             // Notified when this made their chat (a request, or a verified contact's chat back),
             // or it is a request still. Not a chat made accepted meanwhile (the user added them
@@ -2097,6 +2099,50 @@ class MessageRepositoryImpl @Inject constructor(
                     conversationId = conversationId,
                 )
             }
+        }
+    }
+
+    override suspend fun noteUnacceptedCall(
+        callerId: String,
+        callId: String,
+        at: Long,
+        stranger: com.sotto.app.data.local.entity.ContactEntity?,
+        notify: Boolean,
+        hadRequest: Boolean,
+    ) {
+        // [stranger] had no contact to remove; they may have written meanwhile, and have one now.
+        val before = KnownBefore(contact = stranger == null, request = hadRequest || conversationDao.getByContactId(callerId)?.isApproved == false)
+        // In one turn with Accept, Reject and Block (ArrivalTurn), as a message of theirs.
+        arrivals.take take@{
+            if (sentAway(callerId, before)) return@take
+            if (stranger != null && contactDao.getByUserId(callerId) == null) contactDao.upsert(stranger)
+            val id = "call-$callId"
+            if (messageDao.getById(id) != null) return@take
+            // A call isn't a scan of the user's live QR code.
+            val conversationId = obtainConversation(callerId, mayBeScan = false).first
+            messageDao.insert(MessageEntity(
+                id = id,
+                conversationId = conversationId,
+                senderId = callerId,
+                recipientId = keyManager.getUserId() ?: "",
+                encryptedBody = ByteArray(0),
+                nonce = ByteArray(0),
+                plaintext = "0",
+                state = MessageState.CALL_MISSED.name,
+                timestamp = at,
+                expiresAt = null,
+                isOutgoing = false,
+            ))
+            // Accepted while the call was being checked: a missed call like any other.
+            val accepted = conversationDao.getByIdOnce(conversationId)?.isApproved == true
+            val preview = if (accepted) R.string.call_history_missed else R.string.chat_preview_tried_to_call
+            conversationDao.updatePreviewIfLatest(conversationId, context.getString(preview), at)
+            if (notify) notificationManager.showMissedCallNotification(
+                callerId = callerId,
+                callerName = contactDao.getByUserId(callerId)?.displayName ?: callerId.take(8),
+                conversationId = conversationId,
+                unaccepted = !accepted,
+            )
         }
     }
 
@@ -2217,17 +2263,19 @@ class MessageRepositoryImpl @Inject constructor(
      * About a sender who wasn't blocked [before]: whether the user blocked, rejected or removed them
      * meanwhile. Asked in a turn (ArrivalTurn) by whoever stores something of theirs, and before
      * something the app sends them by itself. Not when only
-     * their chat was deleted: what they write then starts a new one.
+     * their chat was deleted: what they write then starts a new one. A group's member stays a
+     * contact when their request is rejected, so for them it's the request that is gone.
      */
     private suspend fun sentAway(senderId: String, before: KnownBefore = KnownBefore(contact = true, request = false)): Boolean =
-        blockedUserDao.isBlocked(senderId) ||
-            contactDao.getByUserId(senderId) == null &&
-            (before.contact || before.request && conversationDao.getByContactId(senderId) == null)
+        blockedUserDao.isBlocked(senderId) || contactDao.getByUserId(senderId).let { contact ->
+            val requestGone = before.request && conversationDao.getByContactId(senderId) == null
+            if (contact == null) before.contact || requestGone else contact.groupOnly && requestGone
+        }
 
     private suspend fun getOrCreateConversationId(contactId: String): String = obtainConversation(contactId).first
 
     /** [getOrCreateConversationId], and whether this call made the chat. */
-    private suspend fun obtainConversation(contactId: String): Pair<String, Boolean> {
+    private suspend fun obtainConversation(contactId: String, mayBeScan: Boolean = true): Pair<String, Boolean> {
         val existing = conversationDao.getByContactId(contactId)
         if (existing != null) {
             showOwedKeyChange(contactId)
@@ -2255,7 +2303,7 @@ class MessageRepositoryImpl @Inject constructor(
         showOwedKeyChange(contactId)
         // A new request just after our live QR code was on screen: likely whoever scanned it.
         // Open it (only that; it's still a request to accept or not).
-        if (stored == id && contact?.verified != true) {
+        if (mayBeScan && stored == id && contact?.verified != true) {
             com.sotto.app.ui.contacts.LiveQrWatch.newRequest(stored, contactId)
         }
         return stored to (stored == id)

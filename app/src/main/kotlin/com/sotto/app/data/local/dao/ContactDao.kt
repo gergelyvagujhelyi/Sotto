@@ -44,6 +44,10 @@ interface ContactDao {
         pqcSigningKey: ByteArray, fingerprint: String, endorsedBy: String,
     ): Int
 
+    /** The user rejected them, but shares a group with them: only their keys are kept, for the group. */
+    @Query("UPDATE contacts SET groupOnly = 1 WHERE userId = :userId")
+    suspend fun setGroupOnly(userId: String)
+
     /** The user now knows them as a contact (added them, or accepted their request). */
     @Query("UPDATE contacts SET groupOnly = 0 WHERE userId = :userId")
     suspend fun clearGroupOnly(userId: String)

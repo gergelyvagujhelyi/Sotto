@@ -611,21 +611,24 @@ class ChatNotificationManager @Inject constructor(
         conversationId: String? = null,
         /** A group's call: [callerId] is the group's id and [callerName] its title. */
         isGroup: Boolean = false,
+        /** From someone the user hasn't accepted: it didn't ring, so it isn't said to be missed. */
+        unaccepted: Boolean = false,
     ) {
         if (!hasNotificationPermission()) return
 
         val settings = settingsRepository.getPrivacySettings().firstOrNull() ?: PrivacySettings()
 
-        val notificationId = (MISSED_CALL_PREFIX + callerId).hashCode() and Int.MAX_VALUE
+        val notificationId = missedCallIdOf(callerId)
         // One notification per caller: a call missed while it still shows counts on from it, so a
         // second missed call no longer replaces the first. Seeing it (opening it or the chat, or
         // swiping it away) starts the count again.
         val missed = (shownMissedCalls(notificationId) ?: 0) + 1
-        val (title, body) = when (settings.lockScreenPreview) {
+        val body = if (unaccepted) context.getString(R.string.chat_preview_tried_to_call) else missedCallsText(missed).resolve(context)
+        val title = when (settings.lockScreenPreview) {
             LockScreenPreviewMode.SHOW_ALL,
             LockScreenPreviewMode.SENDER_ONLY,
-            LockScreenPreviewMode.HIDE_BODY -> callerName to missedCallsText(missed).resolve(context)
-            LockScreenPreviewMode.HIDE_ALL -> "Sotto" to missedCallsText(missed).resolve(context)
+            LockScreenPreviewMode.HIDE_BODY -> callerName
+            LockScreenPreviewMode.HIDE_ALL -> "Sotto"
         }
 
         val visibility = when (settings.lockScreenPreview) {
@@ -817,12 +820,16 @@ class ChatNotificationManager @Inject constructor(
     }
 
 
-    fun cancelNotification(conversationId: String, contactId: String? = null) {
+    fun cancelNotification(conversationId: String, contactId: String? = null) =
+        cancel(setOfNotNull(notificationIdOf(conversationId), contactId?.let(::missedCallIdOf)))
+
+    /** The missed-call notification of [callerId] alone, or their "Tried to call you". */
+    fun cancelMissedCalls(callerId: String) = cancel(setOf(missedCallIdOf(callerId)))
+
+    private fun missedCallIdOf(callerId: String): Int = (MISSED_CALL_PREFIX + callerId).hashCode() and Int.MAX_VALUE
+
+    private fun cancel(ids: Set<Int>) {
         val compat = NotificationManagerCompat.from(context)
-        val ids = setOfNotNull(
-            notificationIdOf(conversationId),
-            contactId?.let { (MISSED_CALL_PREFIX + it).hashCode() and Int.MAX_VALUE },
-        )
         // As they show now, to know them again in what Android lists after they are cancelled.
         val gone = shown().orEmpty().filter { it.id in ids }
         ids.forEach {

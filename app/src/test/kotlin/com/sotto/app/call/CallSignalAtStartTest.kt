@@ -119,6 +119,7 @@ class CallSignalAtStartTest {
             publicIdentityKey = byteArrayOf(1),
             publicSigningKey = byteArrayOf(2),
             pqcSigningKey = byteArrayOf(3),
+            verified = true, // only someone the user added or accepted rings
         )
         val contacts = mockk<ContactDao>(relaxed = true) { coEvery { getByUserId(CALLER) } returns caller }
         val signatures = mockk<CryptoEngine>(relaxed = true) { coEvery { verify(any(), any(), any()) } returns true }
