@@ -310,6 +310,21 @@ class DeleteWhileReceivingTest {
         assertEquals(false, chat?.isApproved)
     }
 
+    @Test
+    fun `only deleting the chat as the call goes out doesn't undo accepting, rejecting a group's member does`() = runTest {
+        chat = chat(approved = true)
+        chats.deleteConversation("conv")
+        assertTrue(chats.acceptByCalling("peer", hadChat = true))
+        assertEquals(true, chat?.isApproved)
+
+        inGroup = true
+        chat = chat(approved = false)
+        chats.rejectMessageRequest("conv")
+        assertEquals(true, contact?.groupOnly)
+        assertEquals(false, chats.acceptByCalling("peer", hadChat = true))
+        assertEquals(null, chat)
+    }
+
     /** Reject is asked for first, and the call goes out while both wait for their turn. */
     @Test
     fun `someone rejected or removed as the call to them goes out stays so`() = runTest {

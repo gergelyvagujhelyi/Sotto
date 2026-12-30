@@ -88,7 +88,9 @@ class ConversationRepositoryImpl @Inject constructor(
             arrivals.take take@{
                 if (isChosen(contactId) || blockedUserDao.isBlocked(contactId)) return@take false
                 val chat = conversationDao.getByContactId(contactId)
-                if (chat == null && hadChat) return@take false
+                // Gone with the contact, or a group's member kept for the group only: rejected or
+                // removed. A deleted chat leaves the contact: the call makes it anew.
+                if (chat == null && hadChat && contactDao.getByUserId(contactId)?.groupOnly != false) return@take false
                 contactDao.clearGroupOnly(contactId)
                 acceptInTurn(chat?.id ?: insertAccepted(contactId))
                 true

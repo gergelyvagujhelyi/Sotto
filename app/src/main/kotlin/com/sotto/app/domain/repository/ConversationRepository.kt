@@ -14,8 +14,8 @@ interface ConversationRepository {
 
     /**
      * The user's call to [contactId] has gone out: that accepts them. True if it did; not for a
-     * contact, someone blocked, or someone whose chat or request, there when the user called
-     * ([hadChat]), is gone: the user rejected or removed them meanwhile.
+     * contact, someone blocked, or someone the user rejected or removed meanwhile: their chat or
+     * request, there when the user called ([hadChat]), is gone.
      */
     suspend fun acceptByCalling(contactId: String, hadChat: Boolean): Boolean
     suspend fun approveConversation(conversationId: String)
