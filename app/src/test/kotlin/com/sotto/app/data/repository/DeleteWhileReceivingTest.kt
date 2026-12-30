@@ -242,6 +242,28 @@ class DeleteWhileReceivingTest {
         assertEquals(true, contact?.groupOnly)
     }
 
+    /** Their contact stays for the group, so it's the request that tells. */
+    @Test
+    fun `a group's stranger's message or call on its way as their request is rejected doesn't bring it back`() = runTest {
+        contact = contact!!.copy(groupOnly = true)
+        chat = chat(approved = false)
+        removedWhileReceiving("Hej") { chats.rejectMessageRequest("conv") }
+        nothingLeft()
+
+        chat = chat(approved = false)
+        val other = CompletableDeferred<Unit>()
+        launch { arrivals.take { other.await() } }
+        runCurrent()
+        launch { chats.rejectMessageRequest("conv") }
+        runCurrent()
+        launch { called() }
+        runCurrent()
+        other.complete(Unit)
+        runCurrent()
+        assertEquals(null, chat)
+        assertTrue(rows.isEmpty())
+    }
+
     @Test
     fun `a call noted as its request is rejected or blocked doesn't bring it back`() = runTest {
         for (remove in listOf<suspend () -> Unit>({ chats.rejectMessageRequest("conv") }, { chats.blockUser("peer", "Astrid") })) {

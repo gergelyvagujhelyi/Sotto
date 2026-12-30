@@ -10,6 +10,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -81,6 +82,20 @@ class ChatDeleteTest {
 
         coVerify(exactly = 1) { conversations.removeContact("peer-1") }
         assertTrue(left)
+    }
+
+    @Test
+    fun `calling someone from their request accepts it, and calling a contact changes nothing`() {
+        chat(approved = false).let { vm ->
+            kotlinx.coroutines.runBlocking { vm.conversation.first { it != null } }
+            vm.acceptByCalling()
+        }
+        coVerify(exactly = 1) { conversations.approveConversation("conv-1") }
+        chat(approved = true).let { vm ->
+            kotlinx.coroutines.runBlocking { vm.conversation.first { it != null } }
+            vm.acceptByCalling()
+        }
+        coVerify(exactly = 1) { conversations.approveConversation("conv-1") }
     }
 
     @Test

@@ -284,6 +284,7 @@ fun ChatScreen(
     val mic = com.sotto.app.ui.call.rememberMicAsk {
         if (verifyAfterPermission) com.sotto.app.call.VerifyOnConnect.arm(viewModel.contactId)
         verifyAfterPermission = false
+        viewModel.acceptByCalling()
         onCallClick(viewModel.contactId, conversation?.contactDisplayName ?: res.getString(R.string.chat_unknown_contact))
     }
 

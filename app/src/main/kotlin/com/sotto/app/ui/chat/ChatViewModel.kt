@@ -157,6 +157,11 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    /** The user calls them: from a message request that accepts it, or their call back wouldn't ring (#255). */
+    fun acceptByCalling() {
+        if (conversation.value?.isApproved == false) acceptMessageRequest()
+    }
+
     private val _sendError = MutableStateFlow<UiText?>(null)
     val sendError: StateFlow<UiText?> = _sendError.asStateFlow()
 

@@ -526,6 +526,8 @@ class MessageRepositoryImpl @Inject constructor(
         val on = runCatching { settingsRepository.get().getPrivacySettings().first().directCalls }.getOrDefault(false)
         if (!on) return false
         val contact = contactDao.getByUserId(peer) ?: return false
+        // Known only from a group: a chat that a missed call made up to 0.10.3 isn't the user's yes (#246).
+        if (contact.groupOnly) return false
         return com.sotto.app.call.isTrustedPeer(true, contact.verified, conversationDao.getByContactId(peer)?.isApproved == true)
     }
 
@@ -1928,7 +1930,7 @@ class MessageRepositoryImpl @Inject constructor(
             arrivals.take take@{
                 // Rejected, removed or blocked while this message was on its way here: it goes too,
                 // rather than bring them back.
-                if (sentAway(dto.senderId)) {
+                if (sentAway(dto.senderId, KnownBefore(contact = true, request = before.request))) {
                     receivedIds.add(dto.messageId)
                     return@take
                 }
@@ -2106,10 +2108,11 @@ class MessageRepositoryImpl @Inject constructor(
         at: Long,
         stranger: com.sotto.app.data.local.entity.ContactEntity?,
     ) {
+        // [stranger] had no contact to remove; they may have written meanwhile, and have one now.
+        val before = KnownBefore(contact = stranger == null, request = conversationDao.getByContactId(callerId)?.isApproved == false)
         // In one turn with Accept, Reject and Block (ArrivalTurn), as a message of theirs.
         arrivals.take take@{
-            // [stranger] had no contact to remove; they may have written meanwhile, and have one now.
-            if (sentAway(callerId, KnownBefore(contact = stranger == null, request = false))) return@take
+            if (sentAway(callerId, before)) return@take
             if (stranger != null && contactDao.getByUserId(callerId) == null) contactDao.upsert(stranger)
             val id = "call-$callId"
             if (messageDao.getById(id) != null) return@take
@@ -2254,12 +2257,14 @@ class MessageRepositoryImpl @Inject constructor(
      * About a sender who wasn't blocked [before]: whether the user blocked, rejected or removed them
      * meanwhile. Asked in a turn (ArrivalTurn) by whoever stores something of theirs, and before
      * something the app sends them by itself. Not when only
-     * their chat was deleted: what they write then starts a new one.
+     * their chat was deleted: what they write then starts a new one. A group's member stays a
+     * contact when their request is rejected, so for them it's the request that is gone.
      */
     private suspend fun sentAway(senderId: String, before: KnownBefore = KnownBefore(contact = true, request = false)): Boolean =
-        blockedUserDao.isBlocked(senderId) ||
-            contactDao.getByUserId(senderId) == null &&
-            (before.contact || before.request && conversationDao.getByContactId(senderId) == null)
+        blockedUserDao.isBlocked(senderId) || contactDao.getByUserId(senderId).let { contact ->
+            val requestGone = before.request && conversationDao.getByContactId(senderId) == null
+            if (contact == null) before.contact || requestGone else contact.groupOnly && requestGone
+        }
 
     private suspend fun getOrCreateConversationId(contactId: String): String = obtainConversation(contactId).first
 
