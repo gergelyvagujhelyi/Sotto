@@ -7,7 +7,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,18 +29,14 @@ class AcceptByCallingUseCase internal constructor(
 
     /**
      * The user is calling [contactId]: what to do once the call is out, which accepts them. Not if
-     * their request, there now, is gone by then: the user hung up and rejected it.
+     * they are gone by then: the user hung up and rejected or removed them.
      */
     operator fun invoke(contactId: String): () -> Unit {
-        val hadRequest = scope.async { hasRequest(contactId) }
+        val hadChat = scope.async { conversations.hasChat(contactId) }
         return {
             scope.launch {
                 try {
-                    // Someone blocked isn't "chosen" either: they stay blocked, and get no name.
-                    if (conversations.isChosen(contactId) || conversations.observeBlocked(contactId).first()) return@launch
-                    if (hadRequest.await() && !hasRequest(contactId)) return@launch
-                    conversations.getOrCreateConversation(contactId)
-                    sendMyName(contactId)
+                    if (conversations.acceptByCalling(contactId, hadChat.await())) sendMyName(contactId)
                 } catch (e: Exception) {
                     // The call goes on; they stay a request.
                     Diag.i("AcceptByCalling", "Couldn't accept who is called: ${e::class.simpleName}")
@@ -49,7 +44,4 @@ class AcceptByCallingUseCase internal constructor(
             }
         }
     }
-
-    private suspend fun hasRequest(contactId: String): Boolean =
-        conversations.getMessageRequests().first().any { it.contactId == contactId }
 }

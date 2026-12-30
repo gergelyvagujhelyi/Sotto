@@ -293,6 +293,45 @@ class DeleteWhileReceivingTest {
     }
 
     @Test
+    fun `a call going out accepts a request, and someone without a chat`() = runTest {
+        chat = chat(approved = false)
+        coEvery { conversationDao.approve(any()) } answers { chat = chat?.copy(isApproved = true) }
+        assertTrue(chats.acceptByCalling("peer", hadChat = true))
+        assertEquals(true, chat?.isApproved)
+        assertEquals("A contact already", false, chats.acceptByCalling("peer", hadChat = true))
+
+        chat = null
+        assertTrue(chats.acceptByCalling("peer", hadChat = false))
+        assertEquals(true, chat?.isApproved)
+
+        chat = chat(approved = false)
+        blocked = true
+        assertEquals(false, chats.acceptByCalling("peer", hadChat = true))
+        assertEquals(false, chat?.isApproved)
+    }
+
+    /** Reject is asked for first, and the call goes out while both wait for their turn. */
+    @Test
+    fun `someone rejected or removed as the call to them goes out stays so`() = runTest {
+        for (approved in listOf(false, true)) {
+            contact = ContactEntity("peer", "Astrid", ByteArray(32), ByteArray(32))
+            chat = chat(approved)
+            val other = CompletableDeferred<Unit>()
+            launch { arrivals.take { other.await() } }
+            runCurrent()
+            launch { if (approved) chats.removeContact("peer") else chats.rejectMessageRequest("conv") }
+            runCurrent()
+            var accepted: Boolean? = null
+            launch { accepted = chats.acceptByCalling("peer", hadChat = true) }
+            runCurrent()
+            other.complete(Unit)
+            runCurrent()
+            assertEquals(false, accepted)
+            assertEquals(null, chat)
+        }
+    }
+
+    @Test
     fun `a call the user declined is noted without a notification`() = runTest {
         repo.noteUnacceptedCall("peer", "c1", at = 1_000L, stranger = null, notify = false)
         assertEquals(false, chat?.isApproved)

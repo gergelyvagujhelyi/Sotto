@@ -8,6 +8,16 @@ interface ConversationRepository {
     fun getMessageRequests(): Flow<List<Conversation>>
     fun getConversation(conversationId: String): Flow<Conversation?>
     suspend fun getOrCreateConversation(contactId: String): String
+
+    /** Whether there is a chat with [contactId], or a request of theirs. */
+    suspend fun hasChat(contactId: String): Boolean
+
+    /**
+     * The user's call to [contactId] has gone out: that accepts them. True if it did; not for a
+     * contact, someone blocked, or someone whose chat or request, there when the user called
+     * ([hadChat]), is gone: the user rejected or removed them meanwhile.
+     */
+    suspend fun acceptByCalling(contactId: String, hadChat: Boolean): Boolean
     suspend fun approveConversation(conversationId: String)
     /**
      * The chat [conversationId] was opened: nothing in it is unread, and its notifications go.

@@ -56,7 +56,17 @@ class ConversationRepositoryImpl @Inject constructor(
         }
 
         val id = UUID.randomUUID().toString()
-        val actualId = conversationDao.getOrInsert(
+        val actualId = insertAccepted(contactId, id)
+        messages.get().showOwedKeyChange(contactId)
+        // Another path (an incoming message request) created it first: the user
+        // added this contact, so approve it as above.
+        if (actualId != id) accept(actualId)
+        return actualId
+    }
+
+    /** Makes an accepted chat with [contactId] under [id]; returns the one that is there if another path was first. */
+    private suspend fun insertAccepted(contactId: String, id: String = UUID.randomUUID().toString()): String =
+        conversationDao.getOrInsert(
             ConversationEntity(
                 id = id,
                 contactId = contactId,
@@ -69,11 +79,23 @@ class ConversationRepositoryImpl @Inject constructor(
                 isApproved = true,
             )
         )
-        messages.get().showOwedKeyChange(contactId)
-        // Another path (an incoming message request) created it first: the user
-        // added this contact, so approve it as above.
-        if (actualId != id) accept(actualId)
-        return actualId
+
+    override suspend fun hasChat(contactId: String): Boolean = conversationDao.getByContactId(contactId) != null
+
+    // Looked at and accepted in one turn: a Reject comes before it and is seen, or after it and holds.
+    override suspend fun acceptByCalling(contactId: String, hadChat: Boolean): Boolean {
+        val accepted = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            arrivals.take take@{
+                if (isChosen(contactId) || blockedUserDao.isBlocked(contactId)) return@take false
+                val chat = conversationDao.getByContactId(contactId)
+                if (chat == null && hadChat) return@take false
+                contactDao.clearGroupOnly(contactId)
+                acceptInTurn(chat?.id ?: insertAccepted(contactId))
+                true
+            }
+        }
+        if (accepted) messages.get().showOwedKeyChange(contactId)
+        return accepted
     }
 
     override suspend fun approveConversation(conversationId: String) = accept(conversationId)
@@ -85,34 +107,37 @@ class ConversationRepositoryImpl @Inject constructor(
         // counted on top, and none is counted or notified between asking whether there is anything
         // to read and taking the notification away. Once begun it is done whole, also if its
         // caller goes meanwhile.
-        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { arrivals.take take@{
-            val chat = conversationDao.getByIdOnce(conversationId)
-            conversationDao.approve(conversationId)
-            chat ?: return@take
-            // Accepting their request makes a group member known only through a group a contact.
-            contactDao.clearGroupOnly(chat.contactId)
-            // It was no request (a chat made as accepted a moment ago): nothing of one to settle.
-            if (chat.isApproved) return@take
-            // Unread is what they wrote. A request from before 0.7.49 counted its "Wants to connect"
-            // too; every sweep lowers that, and this puts it right for one accepted before a sweep ran.
-            conversationDao.capUnreadToUnseen(conversationId)
-            // Whatever becomes of the notification, the request is accepted: no failure here is
-            // passed on to the caller, which has the user's name still to send. A cancellation
-            // too: nothing cancels this turn (NonCancellable), so one can only be a step's own
-            // (a timeout within it). Passed on, it stopped a caller that wasn't stopped, and the
-            // name wasn't sent. A caller that was stopped is stopped below.
-            try {
-                // "Tried to call you" is answered too; left, the next missed call would count on from it.
-                notificationManager.get().cancelMissedCalls(chat.contactId)
-            } catch (_: Exception) {
-            }
-            try {
-                settleRequestNotification(chat)
-            } catch (_: Exception) {
-            }
-        } }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { arrivals.take { acceptInTurn(conversationId) } }
         // A caller that was stopped is stopped here, as it would be at its next step.
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
+    }
+
+    /** [accept], in a turn. */
+    private suspend fun acceptInTurn(conversationId: String) {
+        val chat = conversationDao.getByIdOnce(conversationId)
+        conversationDao.approve(conversationId)
+        chat ?: return
+        // Accepting their request makes a group member known only through a group a contact.
+        contactDao.clearGroupOnly(chat.contactId)
+        // It was no request (a chat made as accepted a moment ago): nothing of one to settle.
+        if (chat.isApproved) return
+        // Unread is what they wrote. A request from before 0.7.49 counted its "Wants to connect"
+        // too; every sweep lowers that, and this puts it right for one accepted before a sweep ran.
+        conversationDao.capUnreadToUnseen(conversationId)
+        // Whatever becomes of the notification, the request is accepted: no failure here is
+        // passed on to the caller, which has the user's name still to send. A cancellation
+        // too: nothing cancels this turn (NonCancellable), so one can only be a step's own
+        // (a timeout within it). Passed on, it stopped a caller that wasn't stopped, and the
+        // name wasn't sent. [accept] stops a caller that was stopped.
+        try {
+            // "Tried to call you" is answered too; left, the next missed call would count on from it.
+            notificationManager.get().cancelMissedCalls(chat.contactId)
+        } catch (_: Exception) {
+        }
+        try {
+            settleRequestNotification(chat)
+        } catch (_: Exception) {
+        }
     }
 
     /**
