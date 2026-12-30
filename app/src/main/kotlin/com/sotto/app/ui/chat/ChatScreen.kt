@@ -633,6 +633,7 @@ fun ChatContent(
             awaitMayFetchByItself = awaitMayFetchByItself, onFetchByItself = onFetchByItself,
         )
     }
+    val savePhoto = rememberPhotoSaver(chatMedia)
     viewingPhoto?.let { id ->
         val shown = messages.firstOrNull { it.id == id }
         if (shown?.state?.isUnsent == true || (shown == null && messages.isNotEmpty())) {
@@ -650,7 +651,7 @@ fun ChatContent(
             }
             ProvideChatMedia(chatMedia) {
                 androidx.compose.runtime.key(shown?.album ?: id) {
-                    PhotoViewer(photos, id, onShown = { viewingPhoto = it }, onDismiss = { viewingPhoto = null })
+                    PhotoViewer(photos, id, onShown = { viewingPhoto = it }, onSave = savePhoto, onDismiss = { viewingPhoto = null })
                 }
             }
         }

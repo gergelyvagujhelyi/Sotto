@@ -196,6 +196,10 @@
     <string name="chat_photo_hd_description">HD photo</string>
     <string name="chat_photo_open">Open photo</string>
     <string name="chat_photo_close">Close photo</string>
+    <string name="chat_photo_save">Save to phone</string>
+    <string name="chat_photo_saved">Saved to Pictures/Sotto</string>
+    <string name="chat_photo_saved_normal">Saved in normal quality, not HD.</string>
+    <string name="chat_gif_saved_still">Saved as a still picture: the moving GIF isn\'t on this phone.</string>
     <string name="chat_hd_download">Download HD · %1$s</string>
     <string name="chat_hd_downloading">Downloading HD…</string>
     <string name="chat_hd_downloading_percent">Downloading HD %1$d%%</string>
@@ -287,6 +291,7 @@
     <string name="chat_error_file_not_here">This file isn\'t on this phone.</string>
     <string name="chat_error_download_failed">The file couldn\'t be downloaded. Try again.</string>
     <string name="chat_error_file_not_saved">The file couldn\'t be saved.</string>
+    <string name="chat_error_photo_not_saved">The photo couldn\'t be saved.</string>
     <string name="chat_error_photo_unreadable">That picture couldn\'t be opened.</string>
     <string name="chat_error_hd_failed">The HD copy couldn\'t be made; the photo goes in normal quality.</string>
     <string name="chat_error_gif_too_big">This GIF is too big to send moving, so it goes as a still picture.</string>
