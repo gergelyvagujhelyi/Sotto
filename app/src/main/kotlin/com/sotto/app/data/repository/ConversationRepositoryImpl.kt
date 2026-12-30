@@ -101,6 +101,11 @@ class ConversationRepositoryImpl @Inject constructor(
             // (a timeout within it). Passed on, it stopped a caller that wasn't stopped, and the
             // name wasn't sent. A caller that was stopped is stopped below.
             try {
+                // "Tried to call you" is answered too; left, the next missed call would count on from it.
+                notificationManager.get().cancelMissedCalls(chat.contactId)
+            } catch (_: Exception) {
+            }
+            try {
                 settleRequestNotification(chat)
             } catch (_: Exception) {
             }
@@ -167,7 +172,9 @@ class ConversationRepositoryImpl @Inject constructor(
         deleteChat(conversationId)
         val contactId = conversation?.contactId ?: return
         val contact = contactDao.getByUserId(contactId) ?: return
-        if (!contact.verified) {
+        // A group's member stays stored, as before their request: without their keys, the user's
+        // messages in the group no longer reach them. They're in no contacts list.
+        if (!contact.verified && !contact.groupOnly) {
             // Otherwise the stranger stays in the contacts list and keeps receiving
             // our key-rotation / account-deleted notices.
             contactDao.delete(contactId)

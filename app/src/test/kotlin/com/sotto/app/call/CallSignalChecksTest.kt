@@ -293,6 +293,27 @@ class CallSignalChecksTest {
         coVerify(exactly = 0) { api.sendCallSignal(match { it.signalType == "call_busy" }) }
     }
 
+    @Test
+    fun `calling someone from their request while they call too settles on their call`() {
+        val made = callManager()
+        runBlocking(mainThread) { made.offerSentForTest(OUR_CALL, UNVERIFIED, "Sixten") }
+        made.handleIncomingSignal(signal("call_offer", callId = "0", from = UNVERIFIED)) // the smaller id wins
+        val ringing = runBlocking { withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.callId == "0" } } }
+        assertEquals(CallStatus.RINGING, ringing?.status)
+        // Still not accepted: it can't fill the screen or go direct.
+        assertEquals(false, ringing?.fromTrusted)
+    }
+
+    @Test
+    fun `calling someone from their request while they call too settles on our call`() {
+        val made = callManager()
+        runBlocking(mainThread) { made.offerSentForTest(OUR_CALL, UNVERIFIED, "Sixten") }
+        made.handleIncomingSignal(signal("call_offer", callId = "~", from = UNVERIFIED))
+        settle()
+        assertEquals(OUR_CALL, made.callState.value?.callId)
+        coVerify(exactly = 0) { messages.noteUnacceptedCall(any(), any(), any(), any()) }
+    }
+
     /** Time for what must not happen to happen. */
     private fun settle() {
         Thread.sleep(200)

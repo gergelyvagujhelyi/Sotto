@@ -225,6 +225,24 @@ class DeleteWhileReceivingTest {
     }
 
     @Test
+    fun `accepting takes Tried to call you away`() = runTest {
+        called()
+        chats.approveConversation(chat!!.id)
+        io.mockk.verify(exactly = 1) { notifications.cancelMissedCalls("peer") }
+    }
+
+    /** Their keys are the group's too: without them the user's messages there no longer reach them. */
+    @Test
+    fun `rejecting a group's stranger keeps them for the group`() = runTest {
+        contact = contact!!.copy(groupOnly = true)
+        called()
+        chats.rejectMessageRequest(chat!!.id)
+
+        assertEquals(null, chat)
+        assertEquals(true, contact?.groupOnly)
+    }
+
+    @Test
     fun `a call noted as its request is rejected or blocked doesn't bring it back`() = runTest {
         for (remove in listOf<suspend () -> Unit>({ chats.rejectMessageRequest("conv") }, { chats.blockUser("peer", "Astrid") })) {
             contact = contact ?: ContactEntity("peer", "Astrid", ByteArray(32), ByteArray(32))

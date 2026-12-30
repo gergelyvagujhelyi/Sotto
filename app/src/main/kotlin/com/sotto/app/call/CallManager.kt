@@ -766,7 +766,11 @@ class CallManager @Inject constructor(
                         val endedEarly = callsEndedBeforeOffer.remove(earlyKey) != null
                         val toldMissed = callsToldMissed.remove(earlyKey) != null
                         val over = endedEarly || toldMissed || signal.ended
-                        if (over || !trustedCaller) {
+                        // Unless the user is calling them just now (they can, from the request):
+                        // then both phones must settle on one of the two calls, as below.
+                        val calledByUs = offerVerdict(_callState.value, signal.senderId, signal.callId)
+                            .let { it == OfferVerdict.TAKE_THEIRS || it == OfferVerdict.KEEP_OURS }
+                        if (over || !trustedCaller && !calledByUs) {
                             unaccepted = !over
                             logDebug(
                                 if (unaccepted) "Not ringing for someone the user hasn't accepted"
@@ -802,7 +806,7 @@ class CallManager @Inject constructor(
                             val displayName = verifiedContact.displayName
                             // Up to 0.10.3 a missed call gave a group's stranger a chat that counts
                             // as accepted (#246): still nobody the user chose.
-                            val chosen = !verifiedContact.groupOnly
+                            val chosen = trustedCaller && !verifiedContact.groupOnly
                             link = CallLink(signal.callId, isCaller = false).also { it.peerTrusted = chosen }
                             _callState.value = CallState(
                                 callId = signal.callId,
