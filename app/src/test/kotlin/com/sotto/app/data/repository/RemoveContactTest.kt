@@ -31,6 +31,7 @@ class RemoveContactTest {
         messages = dagger.Lazy { messages },
         arrivals = ArrivalTurn(),
         owedNames = owedNames,
+        groupDao = mockk(relaxed = true),
     )
 
     @Test

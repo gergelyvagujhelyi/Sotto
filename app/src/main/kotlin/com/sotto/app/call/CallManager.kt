@@ -240,6 +240,8 @@ class CallManager @Inject constructor(
         var peerReached = false
         /** The peer was a contact before this call, one the user added or accepted. */
         var peerTrusted = false
+        /** Caller: [initiateCall]'s, until it has run: the user called them, which accepts them. */
+        var onOffering: (() -> Unit)? = null
         /** Caller: the offer proposed a direct call. */
         var directOffered = false
         /** Caller: the sound level its offer asked for ([CallQuality]). */
@@ -395,6 +397,12 @@ class CallManager @Inject constructor(
      * notices at once mustn't push real early hangups out. Guarded by [signalMutex].
      */
     private val callsToldMissed = LinkedHashMap<String, Long>()
+
+    /**
+     * Calls that didn't ring here, as the user hasn't accepted the caller: per caller the newest
+     * one's id, and when it came. The caller still hears it ring. Guarded by [signalMutex].
+     */
+    private val unacceptedCalls = LinkedHashMap<String, Pair<String, Long>>()
     /** Calls that ended here and whose history entry is being written ([endCall]): a notice leaves them to it. */
     private val callsBeingRecorded: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /** When a contact's missing ML-DSA key was last looked up (sender id → ms), for call signals. */
@@ -420,7 +428,7 @@ class CallManager @Inject constructor(
     fun clearCallError() { _callError.value = null }
 
     /**
-     * [onOffering]: the call's offer goes out now. Accepting [peerId] because the user calls them
+     * [onOffering]: the call's offer goes out now, or gives way to theirs. Accepting [peerId] because the user calls them
      * waits for that: a call that never went out accepts nobody, and a direct call, decided
      * before, is only for someone accepted before it.
      */
@@ -435,6 +443,7 @@ class CallManager @Inject constructor(
         // relay can't change the time, and the callee rejects stale offers.
         val callId = "${UUID.randomUUID()}.${System.currentTimeMillis()}"
         val callLink = startOutgoing(callId, peerId, peerDisplayName)
+        callLink.onOffering = onOffering
 
         scope.launch {
             // Without internet the call can't start: say so, instead of a bare "Call failed".
@@ -463,6 +472,7 @@ class CallManager @Inject constructor(
                 callLink.freshKeys = freshKeys
                 logDebug("Creating SDP offer")
                 val sdp = engine.createOffer()
+                endUnacceptedCallOf(peerId)
                 if (_callState.value?.callId != callId || link !== callLink) {
                     // Ended while the offer was made: hung up, or it gave way to the peer's
                     // call when both called at once. Sent now, the peer would note a missed call.
@@ -481,7 +491,7 @@ class CallManager @Inject constructor(
                 // Set before the send: a hangup while it is on its way waits for how it went.
                 val offerOut = CompletableDeferred<Boolean>().also { callLink.offerOut = it }
                 var result: Boolean? = null
-                onOffering()
+                callLink.offering()
                 try {
                     result = sendSignal(peerId, "call_offer", callId, json.encodeToString(offer))
                 } finally {
@@ -516,6 +526,26 @@ class CallManager @Inject constructor(
         }
     }
 
+    private fun CallLink.offering() {
+        val accept = onOffering
+        onOffering = null
+        accept?.invoke()
+    }
+
+    /**
+     * The user calls [peerId] back, whose own call may still be going on without ringing here:
+     * it is declined first. Their phone would take our offer for both calling at once, and half
+     * the time wait for this phone to ring for theirs, whose offer is gone.
+     */
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun endUnacceptedCallOf(peerId: String) {
+        val (theirs, came) = signalMutex.withLock { unacceptedCalls.remove(peerId) } ?: return
+        if (System.currentTimeMillis() - came > RINGING_TIMEOUT_MS) return
+        val declined = sendEndSignal(peerId, "call_reject", theirs)
+        // On a bad connection the call goes out all the same; the decline is tried on.
+        kotlinx.coroutines.withTimeoutOrNull(DECLINE_WAIT_MS) { declined.join() }
+    }
+
     /** The call [initiateCall] starts, before anything has gone out for it. */
     private fun startOutgoing(callId: String, peerId: String, peerDisplayName: String): CallLink {
         // Reset the guard so endCall() works for this new call. A previous
@@ -535,9 +565,10 @@ class CallManager @Inject constructor(
 
     /** Start a test call with its offer out and return its ICE callback (no native WebRTC on the JVM). */
     @androidx.annotation.VisibleForTesting
-    internal fun offerSentForTest(callId: String, peerId: String, peerDisplayName: String, trusted: Boolean = false): (PeerConnection.IceConnectionState) -> Unit {
+    internal fun offerSentForTest(callId: String, peerId: String, peerDisplayName: String, trusted: Boolean = false, onOffering: () -> Unit = {}): (PeerConnection.IceConnectionState) -> Unit {
         val callLink = startOutgoing(callId, peerId, peerDisplayName)
         callLink.peerTrusted = trusted
+        callLink.onOffering = onOffering
         callLink.offerOut = CompletableDeferred(true)
         return { onIceConnectionState(callLink, it) }
     }
@@ -585,7 +616,7 @@ class CallManager @Inject constructor(
             }
             // --- Contact resolution + signature verification outside the mutex
             // so network requests don't block ICE candidate / hangup processing.
-            val verifiedContact: com.sotto.app.data.local.entity.ContactEntity
+            var verifiedContact: com.sotto.app.data.local.entity.ContactEntity
             var needsPersist = false
             var trustedCaller = false
             try {
@@ -734,6 +765,21 @@ class CallManager @Inject constructor(
             // next call, are checked alongside it and may be done first. (One that gave its place
             // up for a lookup still waits for those before it; the ones after it don't wait.)
             previousTurn?.join()
+            if (needsPersist) {
+                // Stored since their keys were looked up (the user added them, say): only a call
+                // signed with those keys is theirs. The relay chose the ones looked up.
+                contactDao.getByUserId(signal.senderId)?.let { stored ->
+                    if (!stored.publicSigningKey.contentEquals(verifiedContact.publicSigningKey) ||
+                        !stored.pqcSigningKey.contentEquals(verifiedContact.pqcSigningKey)
+                    ) {
+                        logWarn("Rejecting call signal from ${signal.senderId.take(8)}: not signed with the keys stored meanwhile")
+                        notRung(com.sotto.app.connection.CallNotRung.SIGNATURE)
+                        return@launch
+                    }
+                    verifiedContact = stored
+                    needsPersist = false
+                }
+            }
             // The checks can take a while (a key lookup): the user may have added or accepted them meanwhile.
             if (signal.signalType == "call_offer" && !trustedCaller) trustedCaller = isTrustedContact(signal.senderId)
 
@@ -787,6 +833,11 @@ class CallManager @Inject constructor(
                             .let { it == OfferVerdict.TAKE_THEIRS || it == OfferVerdict.KEEP_OURS }
                         if (over || !trustedCaller && !calledByUs) {
                             unaccepted = !over
+                            if (unaccepted) {
+                                unacceptedCalls.remove(signal.senderId)
+                                unacceptedCalls[signal.senderId] = signal.callId to now
+                                while (unacceptedCalls.size > MAX_EARLY_CALLS) unacceptedCalls.remove(unacceptedCalls.keys.first())
+                            }
                             logDebug(
                                 if (unaccepted) "Not ringing for someone the user hasn't accepted"
                                 else if (toldMissed && !endedEarly && !signal.ended) "Ignoring offer for a call its caller told us never rang here"
@@ -812,6 +863,7 @@ class CallManager @Inject constructor(
                             var trustedBefore = true
                             if (verdict == OfferVerdict.TAKE_THEIRS) {
                                 trustedBefore = link?.peerTrusted == true
+                                link?.offering()
                                 // Both called at once and ours gives way: it ends without a
                                 // trace (no "call failed"), and this one rings instead.
                                 val ours = _callState.value!!
@@ -1661,7 +1713,10 @@ class CallManager @Inject constructor(
             // A call the user didn't answer, from someone they haven't accepted: it goes in a message
             // request. An accepted chat would let their next call ring, and go direct (#246).
             if (callState.direction == CallDirection.INCOMING && !callState.answered && !isTrustedContact(peerId)) {
-                messages.get().noteUnacceptedCall(peerId, callState.callId, at ?: System.currentTimeMillis(), stranger)
+                messages.get().noteUnacceptedCall(
+                    peerId, callState.callId, at ?: System.currentTimeMillis(), stranger,
+                    notify = notifiesMissedCall(MessageState.CALL_MISSED, endStatus),
+                )
                 return
             }
 
@@ -3579,6 +3634,9 @@ class CallManager @Inject constructor(
         private const val MAX_SEEN_SIGNATURES = 2_600
         /** Calls for which early candidates / early hangups are remembered. */
         private const val MAX_EARLY_CALLS = 8
+
+        /** How long calling someone back waits for the decline of their own call to go out. */
+        private const val DECLINE_WAIT_MS = 3_000L
         /** Early ICE candidates older than this are useless (offer never came). */
         private const val EARLY_SIGNAL_TTL_MS = 60_000L
         private const val SIGNAL_SEND_RETRIES = 3

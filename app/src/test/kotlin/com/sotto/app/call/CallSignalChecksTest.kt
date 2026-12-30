@@ -85,6 +85,8 @@ class CallSignalChecksTest {
     private var manager: CallManager? = null
     /** The user added Sixten ([UNVERIFIED]). */
     @Volatile private var sixtenAdded = false
+    /** [STRANGER] as the user stored them since. */
+    @Volatile private var strangerStored: ContactEntity? = null
     /** Where the notice of a call that didn't ring goes. */
     private val messages = mockk<MessageRepository>(relaxed = true)
     /** The chats' messages as the database holds them, by id: what the call history has. */
@@ -155,7 +157,7 @@ class CallSignalChecksTest {
         val contacts = mockk<ContactDao>(relaxed = true) {
             coEvery { getByUserId(CALLER) } returns caller
             coEvery { getByUserId(OTHER_CALLER) } returns caller.copy(userId = OTHER_CALLER, displayName = "Björn", verified = true)
-            coEvery { getByUserId(STRANGER) } returns null
+            coEvery { getByUserId(STRANGER) } answers { strangerStored }
             coEvery { getByUserId(GROUP_MEMBER) } returns caller.copy(userId = GROUP_MEMBER, displayName = "Linnea", groupOnly = true)
             coEvery { getByUserId(UNVERIFIED) } answers { caller.copy(userId = UNVERIFIED, displayName = "Sixten", verified = sixtenAdded) }
         }
@@ -313,7 +315,7 @@ class CallSignalChecksTest {
         made.handleIncomingSignal(signal("call_offer", callId = "~", from = UNVERIFIED))
         settle()
         assertEquals(OUR_CALL, made.callState.value?.callId)
-        coVerify(exactly = 0) { messages.noteUnacceptedCall(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { messages.noteUnacceptedCall(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -332,6 +334,57 @@ class CallSignalChecksTest {
         made.handleIncomingSignal(signal("call_hangup", callId = REDIAL, signature = "first"))
         made.handleIncomingSignal(signal("call_offer", from = UNVERIFIED))
         assertEquals(UNVERIFIED, made.awaitCall(CallStatus.RINGING)?.peerId)
+    }
+
+    /** Their phone would wait for this one to ring for their call, whose offer is gone. */
+    @Test
+    fun `calling back someone whose call didn't ring declines that call first, once`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer", from = UNVERIFIED))
+        coVerify(timeout = WAIT_MS, exactly = 1) { messages.noteUnacceptedCall(UNVERIFIED, CALL, any(), null) }
+        runBlocking(mainThread) {
+            made.endUnacceptedCallOf(OTHER_CALLER)
+            made.endUnacceptedCallOf(UNVERIFIED)
+            made.endUnacceptedCallOf(UNVERIFIED)
+        }
+        io.mockk.verify(exactly = 1) { owed.owe(match { it.callId == CALL && it.peerId == UNVERIFIED && it.type == "call_reject" }) }
+        io.mockk.verify(exactly = 1) { owed.owe(any()) }
+    }
+
+    @Test
+    fun `our call giving way to theirs still accepts them`() {
+        var accepted = 0
+        val made = callManager()
+        runBlocking(mainThread) { made.offerSentForTest(OUR_CALL, UNVERIFIED, "Sixten", onOffering = { accepted++ }) }
+        made.handleIncomingSignal(signal("call_offer", callId = "0", from = UNVERIFIED))
+        runBlocking { withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.callId == "0" } } }
+        assertEquals(1, runBlocking(mainThread) { accepted })
+    }
+
+    /** The relay picks the keys looked up: they don't count once the user has the real ones. */
+    @Test
+    fun `a call from someone added while their keys were looked up rings only if signed with the keys added`() {
+        strangerLookup.complete(
+            com.sotto.app.crypto.KeyCheck.Unknown(
+                com.sotto.app.crypto.VerifiedKeys(STRANGER, byteArrayOf(1), byteArrayOf(2), byteArrayOf(4), byteArrayOf(3)),
+            ),
+        )
+        for (signingKey in listOf<Byte>(9, 2)) {
+            strangerStored = null
+            // Added while the signature is being checked, after the lookup.
+            ed25519 = {
+                strangerStored = ContactEntity(STRANGER, "Maja", byteArrayOf(1), byteArrayOf(signingKey), byteArrayOf(3), verified = true)
+                true
+            }
+            val made = callManager()
+            made.handleIncomingSignal(signal("call_offer", from = STRANGER))
+            if (signingKey == 2.toByte()) assertEquals(STRANGER, made.awaitCall(CallStatus.RINGING)?.peerId)
+            else {
+                settle()
+                assertEquals(null, made.callState.value)
+            }
+        }
+        coVerify(exactly = 0) { messages.noteUnacceptedCall(any(), any(), any(), any(), any()) }
     }
 
     /** Calling accepts them, so their crossing offer finds them accepted: that call stays relayed. */

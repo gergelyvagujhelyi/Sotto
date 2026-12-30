@@ -25,6 +25,7 @@ class ConversationRepositoryImpl @Inject constructor(
     /** Accepting a request, deleting, rejecting or blocking, and a received message take turns (#112, #154). */
     private val arrivals: ArrivalTurn,
     private val owedNames: OwedNames,
+    private val groupDao: com.sotto.app.data.local.dao.GroupDao,
 ) : ConversationRepository {
 
     override fun getConversations(): Flow<List<Conversation>> {
@@ -174,7 +175,11 @@ class ConversationRepositoryImpl @Inject constructor(
         val contact = contactDao.getByUserId(contactId) ?: return
         // A group's member stays stored, as before their request: without their keys, the user's
         // messages in the group no longer reach them. They're in no contacts list.
-        if (!contact.verified && !contact.groupOnly) {
+        if (!contact.verified && !contact.groupOnly && groupDao.sharesActiveGroup(contactId)) {
+            // They called or wrote before they shared a group with the user.
+            contactDao.upsert(contact.copy(groupOnly = true))
+            owedNames.remove(contactId)
+        } else if (!contact.verified && !contact.groupOnly) {
             // Otherwise the stranger stays in the contacts list and keeps receiving
             // our key-rotation / account-deleted notices.
             contactDao.delete(contactId)

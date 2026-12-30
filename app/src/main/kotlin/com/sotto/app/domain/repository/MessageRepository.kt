@@ -20,13 +20,14 @@ interface MessageRepository {
     /**
      * [callerId], whom the user hasn't accepted, called: noted in their message request, which is
      * made if there is none. [stranger]: their keys, when they aren't stored yet. Not for someone
-     * blocked or removed meanwhile; the same call is noted once.
+     * blocked or removed meanwhile; the same call is noted once. [notify]: not one the user declined.
      */
     suspend fun noteUnacceptedCall(
         callerId: String,
         callId: String,
         at: Long,
         stranger: com.sotto.app.data.local.entity.ContactEntity? = null,
+        notify: Boolean = true,
     )
 
     fun getMessages(conversationId: String): Flow<List<Message>>

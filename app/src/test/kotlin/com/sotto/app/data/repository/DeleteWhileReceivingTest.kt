@@ -69,6 +69,9 @@ class DeleteWhileReceivingTest {
     private var blocked = false
     private val rows = mutableMapOf<String, MessageEntity>()
 
+    /** They're in a group with the user. */
+    private var inGroup = false
+
     private fun chat(approved: Boolean) = ConversationEntity(
         id = "conv", contactId = "peer", contactDisplayName = "Astrid", lastMessagePreview = null,
         lastMessageTimestamp = null, unreadCount = 0, isEncrypted = true, isApproved = approved,
@@ -144,6 +147,7 @@ class DeleteWhileReceivingTest {
             messages = dagger.Lazy { repo },
             arrivals = arrivals,
             owedNames = mockk(relaxed = true),
+            groupDao = mockk(relaxed = true) { coEvery { sharesActiveGroup("peer") } answers { inGroup } },
         )
     }
 
@@ -240,6 +244,24 @@ class DeleteWhileReceivingTest {
 
         assertEquals(null, chat)
         assertEquals(true, contact?.groupOnly)
+    }
+
+    @Test
+    fun `rejecting someone who called before they shared a group keeps them for the group`() = runTest {
+        contact = null
+        called(stranger = ContactEntity("peer", "Astrid", ByteArray(32), ByteArray(32)))
+        inGroup = true
+        chats.rejectMessageRequest(chat!!.id)
+
+        assertEquals(null, chat)
+        assertEquals(true, contact?.groupOnly)
+    }
+
+    @Test
+    fun `a call the user declined is noted without a notification`() = runTest {
+        repo.noteUnacceptedCall("peer", "c1", at = 1_000L, stranger = null, notify = false)
+        assertEquals(false, chat?.isApproved)
+        coVerify(exactly = 0) { notifications.showMissedCallNotification(any(), any(), any(), any()) }
     }
 
     /** Their contact stays for the group, so it's the request that tells. */

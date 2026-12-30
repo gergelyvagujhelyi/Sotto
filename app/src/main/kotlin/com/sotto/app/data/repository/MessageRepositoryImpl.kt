@@ -2107,6 +2107,7 @@ class MessageRepositoryImpl @Inject constructor(
         callId: String,
         at: Long,
         stranger: com.sotto.app.data.local.entity.ContactEntity?,
+        notify: Boolean,
     ) {
         // [stranger] had no contact to remove; they may have written meanwhile, and have one now.
         val before = KnownBefore(contact = stranger == null, request = conversationDao.getByContactId(callerId)?.isApproved == false)
@@ -2131,7 +2132,7 @@ class MessageRepositoryImpl @Inject constructor(
                 isOutgoing = false,
             ))
             conversationDao.updatePreviewIfLatest(conversationId, context.getString(R.string.chat_preview_tried_to_call), at)
-            notificationManager.showMissedCallNotification(
+            if (notify) notificationManager.showMissedCallNotification(
                 callerId = callerId,
                 callerName = contactDao.getByUserId(callerId)?.displayName ?: callerId.take(8),
                 conversationId = conversationId,
