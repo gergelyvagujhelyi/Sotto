@@ -428,7 +428,7 @@ class CallManager @Inject constructor(
     fun clearCallError() { _callError.value = null }
 
     /**
-     * [onOffering]: the call's offer goes out now, or gives way to theirs. Accepting [peerId] because the user calls them
+     * [onOffering]: the call's offer has gone out, or gives way to theirs. Accepting [peerId] because the user calls them
      * waits for that: a call that never went out accepts nobody, and a direct call, decided
      * before, is only for someone accepted before it.
      */
@@ -472,7 +472,8 @@ class CallManager @Inject constructor(
                 callLink.freshKeys = freshKeys
                 logDebug("Creating SDP offer")
                 val sdp = engine.createOffer()
-                endUnacceptedCallOf(peerId)
+                // Not for a call hung up already: they'd see theirs declined, and no call come.
+                if (link === callLink) endUnacceptedCallOf(peerId)
                 if (_callState.value?.callId != callId || link !== callLink) {
                     // Ended while the offer was made: hung up, or it gave way to the peer's
                     // call when both called at once. Sent now, the peer would note a missed call.
@@ -491,12 +492,13 @@ class CallManager @Inject constructor(
                 // Set before the send: a hangup while it is on its way waits for how it went.
                 val offerOut = CompletableDeferred<Boolean>().also { callLink.offerOut = it }
                 var result: Boolean? = null
-                callLink.offering()
                 try {
                     result = sendSignal(peerId, "call_offer", callId, json.encodeToString(offer))
                 } finally {
                     offerOut.complete(result != null)
                 }
+                // Out, as the relay says or their phone does (the response can get lost).
+                if (result != null || callLink.peerReached) callLink.offering()
                 // The answer can beat the HTTP response (even a lost response). Its connect
                 // deadline must never be replaced by the no-answer timer.
                 if (link !== callLink || _callState.value?.answered == true) return@launch

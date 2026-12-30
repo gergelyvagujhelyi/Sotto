@@ -173,13 +173,13 @@ class ConversationRepositoryImpl @Inject constructor(
         deleteChat(conversationId)
         val contactId = conversation?.contactId ?: return
         val contact = contactDao.getByUserId(contactId) ?: return
-        // A group's member stays stored, as before their request: without their keys, the user's
-        // messages in the group no longer reach them. They're in no contacts list.
-        if (!contact.verified && !contact.groupOnly && groupDao.sharesActiveGroup(contactId)) {
-            // They called or wrote before they shared a group with the user.
-            contactDao.upsert(contact.copy(groupOnly = true))
+        if (contact.verified) return
+        if (groupDao.sharesActiveGroup(contactId)) {
+            // A group's member stays stored, for the group only: without their keys, the user's
+            // messages there no longer reach them. They're in no contacts list.
+            if (!contact.groupOnly) contactDao.upsert(contact.copy(groupOnly = true))
             owedNames.remove(contactId)
-        } else if (!contact.verified && !contact.groupOnly) {
+        } else {
             // Otherwise the stranger stays in the contacts list and keeps receiving
             // our key-rotation / account-deleted notices.
             contactDao.delete(contactId)

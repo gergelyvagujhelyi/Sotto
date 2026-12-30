@@ -239,11 +239,18 @@ class DeleteWhileReceivingTest {
     @Test
     fun `rejecting a group's stranger keeps them for the group`() = runTest {
         contact = contact!!.copy(groupOnly = true)
+        inGroup = true
         called()
         chats.rejectMessageRequest(chat!!.id)
 
         assertEquals(null, chat)
         assertEquals(true, contact?.groupOnly)
+
+        // The user has left the group: they're forgotten, like any stranger.
+        inGroup = false
+        called("c2")
+        chats.rejectMessageRequest(chat!!.id)
+        assertEquals(null, contact)
     }
 
     @Test
@@ -268,6 +275,7 @@ class DeleteWhileReceivingTest {
     @Test
     fun `a group's stranger's message or call on its way as their request is rejected doesn't bring it back`() = runTest {
         contact = contact!!.copy(groupOnly = true)
+        inGroup = true
         chat = chat(approved = false)
         removedWhileReceiving("Hej") { chats.rejectMessageRequest("conv") }
         nothingLeft()
