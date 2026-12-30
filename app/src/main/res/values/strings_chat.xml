@@ -182,6 +182,7 @@
     <string name="chat_media_file_named" translatable="false">📎 %1$s</string>
     <string name="chat_media_with_caption" translatable="false">%1$s: %2$s</string>
     <string name="chat_preview_wants_to_connect">Wants to connect</string>
+    <string name="chat_preview_tried_to_call">Tried to call you</string>
     <string name="chat_request_media_voice">A voice message was sent before you accepted this request, so it wasn\'t received. Ask them to send it again.</string>
     <string name="chat_request_media_photo">A photo was sent before you accepted this request, so it wasn\'t received. Ask them to send it again.</string>
     <string name="chat_request_media_file">A file was sent before you accepted this request, so it wasn\'t received. Ask them to send it again.</string>

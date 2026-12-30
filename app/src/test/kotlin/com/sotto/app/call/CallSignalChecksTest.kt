@@ -152,7 +152,7 @@ class CallSignalChecksTest {
         )
         val contacts = mockk<ContactDao>(relaxed = true) {
             coEvery { getByUserId(CALLER) } returns caller
-            coEvery { getByUserId(OTHER_CALLER) } returns caller.copy(userId = OTHER_CALLER, displayName = "Björn")
+            coEvery { getByUserId(OTHER_CALLER) } returns caller.copy(userId = OTHER_CALLER, displayName = "Björn", verified = true)
             coEvery { getByUserId(STRANGER) } returns null
             coEvery { getByUserId(GROUP_MEMBER) } returns caller.copy(userId = GROUP_MEMBER, displayName = "Linnea", groupOnly = true)
             coEvery { getByUserId(UNVERIFIED) } returns caller.copy(userId = UNVERIFIED, displayName = "Sixten", verified = false)
@@ -253,18 +253,55 @@ class CallSignalChecksTest {
     }
 
     @Test
-    fun `a call from someone who is only stored, not accepted, may not fill the screen`() {
+    fun `a call from someone who is only stored, not accepted, doesn't ring but is noted`() {
         // Sixten is on this phone (from a request or a group), but the user never accepted them.
         val made = callManager()
         made.handleIncomingSignal(signal("call_offer", from = UNVERIFIED))
-        val ringing = made.awaitCall(CallStatus.RINGING)
-        assertEquals(false, ringing?.isNewContact)
-        assertEquals(false, ringing?.fromTrusted)
+        coVerify(timeout = WAIT_MS, exactly = 1) { messages.noteUnacceptedCall(UNVERIFIED, CALL, any(), null) }
+        // For Sixten it rings and nobody picks up.
+        coVerify(timeout = WAIT_MS, exactly = 1) { api.sendCallSignal(match { it.signalType == "call_ringing" && it.callId == CALL }) }
+        assertNull(made.callState.value)
+        // No accepted chat comes of it (#246): the next call doesn't ring either.
+        made.handleIncomingSignal(signal("call_offer", callId = REDIAL, signature = "redial", from = UNVERIFIED))
+        coVerify(timeout = WAIT_MS, exactly = 1) { messages.noteUnacceptedCall(UNVERIFIED, REDIAL, any(), null) }
+        assertNull(made.callState.value)
+        coVerify(exactly = 0) { messageDao.insert(any()) }
+    }
+
+    @Test
+    fun `a call from someone not accepted that is over already is noted, and they are told nothing`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_hangup", from = UNVERIFIED))
+        made.handleIncomingSignal(signal("call_offer", from = UNVERIFIED))
+        coVerify(timeout = WAIT_MS, exactly = 1) { messages.noteUnacceptedCall(UNVERIFIED, CALL, any(), null) }
+        settle()
+        coVerify(exactly = 0) { api.sendCallSignal(any()) }
+        assertNull(made.callState.value)
+    }
+
+    @Test
+    fun `a call from someone not accepted during another call leaves that call alone, and isn't answered with busy`() {
+        val made = callManager()
+        made.handleIncomingSignal(signal("call_offer"))
+        assertNotNull(made.awaitCall(CallStatus.RINGING))
+        made.handleIncomingSignal(signal("call_offer", callId = REDIAL, signature = "sixten", from = UNVERIFIED))
+        coVerify(timeout = WAIT_MS, exactly = 1) { messages.noteUnacceptedCall(UNVERIFIED, REDIAL, any(), null) }
+        made.handleIncomingSignal(signal("call_hangup", callId = REDIAL, signature = "sixten's end", from = UNVERIFIED))
+        settle()
+        assertEquals(CALL, made.callState.value?.callId)
+        assertEquals(CallStatus.RINGING, made.callState.value?.status)
+        coVerify(exactly = 0) { api.sendCallSignal(match { it.signalType == "call_busy" }) }
+    }
+
+    /** Time for what must not happen to happen. */
+    private fun settle() {
+        Thread.sleep(200)
+        runBlocking(mainThread) {}
     }
 
     @Test
     fun `a call from someone known only from a group may not fill the screen, even with a chat`() {
-        // Linnea called before: the missed call gave her a chat.
+        // Linnea called before 0.10.4: the missed call gave her an accepted chat (#246).
         val made = callManager()
         made.handleIncomingSignal(signal("call_offer", from = GROUP_MEMBER))
         val ringing = made.awaitCall(CallStatus.RINGING)
@@ -363,7 +400,7 @@ class CallSignalChecksTest {
     }
 
     @Test
-    fun `a stranger's call whose keys were looked up still comes after an earlier hangup`() {
+    fun `a stranger's call doesn't ring but is noted, with their keys, and comes after an earlier hangup`() {
         strangerLookup.complete(
             com.sotto.app.crypto.KeyCheck.Unknown(
                 com.sotto.app.crypto.VerifiedKeys(STRANGER, byteArrayOf(1), byteArrayOf(2), byteArrayOf(4), byteArrayOf(3)),
@@ -381,10 +418,10 @@ class CallSignalChecksTest {
         made.handleIncomingSignal(signal("call_offer"))
         made.handleIncomingSignal(signal("call_hangup"))
         made.handleIncomingSignal(signal("call_offer", callId = REDIAL, signature = "stranger", from = STRANGER))
-        val ringing = runBlocking {
-            withTimeoutOrNull(WAIT_MS) { made.callState.first { it?.peerId == STRANGER && it.status == CallStatus.RINGING } }
+        coVerify(timeout = WAIT_MS, exactly = 1) {
+            messages.noteUnacceptedCall(STRANGER, REDIAL, any(), match { it?.userId == STRANGER && !it.verified })
         }
-        assertNotNull("The stranger's call should ring; the call is ${made.callState.value}", ringing)
+        assertEquals("The first call had ended", CallStatus.ENDED, made.callState.value?.status ?: CallStatus.ENDED)
     }
 
     @Test

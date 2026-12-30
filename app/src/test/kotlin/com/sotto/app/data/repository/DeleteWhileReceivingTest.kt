@@ -192,6 +192,59 @@ class DeleteWhileReceivingTest {
         coVerify { apiService.acknowledgeMessages(match { "m1" in it.messageIds }) }
     }
 
+    private suspend fun called(callId: String = "c1", stranger: ContactEntity? = null) =
+        repo.noteUnacceptedCall("peer", callId, at = 1_000L, stranger = stranger)
+
+    @Test
+    fun `a stranger's call makes a request with a missed call in it, once per call`() = runTest {
+        val stranger = contact!!
+        contact = null
+        called(stranger = stranger)
+        called(stranger = stranger)
+
+        assertEquals(false, chat?.isApproved)
+        assertEquals("peer", contact?.userId)
+        assertEquals("CALL_MISSED", rows.values.single().state)
+        assertEquals(chat?.id, rows["call-c1"]?.conversationId)
+        coVerify(exactly = 1) { notifications.showMissedCallNotification("peer", "Astrid", chat!!.id, false, unaccepted = true) }
+
+        // Their next call goes in the same request, and Accept makes it a chat.
+        called("c2")
+        assertEquals(2, rows.size)
+        assertEquals(false, chat?.isApproved)
+    }
+
+    /** #246: it made an accepted chat. */
+    @Test
+    fun `a call from a group's stranger makes a request, not an accepted chat`() = runTest {
+        contact = contact!!.copy(groupOnly = true)
+        called()
+
+        assertEquals(false, chat?.isApproved)
+        assertEquals(true, contact?.groupOnly)
+    }
+
+    @Test
+    fun `a call noted as its request is rejected or blocked doesn't bring it back`() = runTest {
+        for (remove in listOf<suspend () -> Unit>({ chats.rejectMessageRequest("conv") }, { chats.blockUser("peer", "Astrid") })) {
+            contact = contact ?: ContactEntity("peer", "Astrid", ByteArray(32), ByteArray(32))
+            chat = chat(approved = false)
+            val other = CompletableDeferred<Unit>()
+            launch { arrivals.take { other.await() } }
+            runCurrent()
+            launch { remove() }
+            runCurrent()
+            launch { called() }
+            runCurrent()
+            other.complete(Unit)
+            runCurrent()
+            assertEquals(null, chat)
+            assertEquals(null, contact)
+            assertTrue(rows.isEmpty())
+        }
+        coVerify(exactly = 0) { notifications.showMissedCallNotification(any(), any(), any(), any(), any()) }
+    }
+
     @Test
     fun `a message on its way as its request is rejected doesn't bring the request back`() = runTest {
         chat = chat(approved = false)

@@ -88,8 +88,6 @@ data class CallState(
     val audioRoute: AudioRoute? = null,
     /** True when no TURN relay server is available (STUN-only fallback). */
     val relayUnavailable: Boolean = false,
-    /** True when the caller is not a known contact (fetched on demand). */
-    val isNewContact: Boolean = false,
     /** An incoming call from a contact the user added or accepted, not a message request's or group's stranger. */
     val fromTrusted: Boolean = false,
     /** The call was answered locally or by the peer; media may still fail to connect. */

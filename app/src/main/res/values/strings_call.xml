@@ -4,7 +4,6 @@
     <!-- Call screen -->
     <string name="call_unknown_caller">Unknown</string>
     <string name="call_back_to_app">Back to the app; the call goes on</string>
-    <string name="call_unknown_contact">Unknown contact</string>
     <string name="call_cant_reach">Can\'t reach %1$s</string>
     <string name="call_cant_reach_other_phone">Can\'t reach the other phone</string>
     <string name="call_peer_unreachable_detail">Nothing is coming from their phone. The call ends after a minute if it doesn\'t come back.</string>

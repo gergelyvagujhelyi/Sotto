@@ -586,24 +586,19 @@ class CallManager @Inject constructor(
                 }
                 var contact = contactDao.getByUserId(signal.senderId)
                 if (contact == null) {
-                    // Check if we already fetched this contact for a pending call
-                    // — avoids redundant network fetches for ICE candidates.
-                    contact = _pendingNewContact?.takeIf { it.userId == signal.senderId }
+                    // Unknown sender — fetch their key bundle from the server
+                    // for signature verification. Do NOT persist yet — only
+                    // save after the signature is verified to prevent an
+                    // attacker from polluting the contacts table.
+                    logDebug("Contact not found locally for ${signal.senderId.take(8)}, fetching from server")
+                    passTurn()
+                    contact = fetchContactBundle(signal.senderId)
                     if (contact == null) {
-                        // Unknown sender — fetch their key bundle from the server
-                        // for signature verification. Do NOT persist yet — only
-                        // save after the signature is verified to prevent an
-                        // attacker from polluting the contacts table.
-                        logDebug("Contact not found locally for ${signal.senderId.take(8)}, fetching from server")
-                        passTurn()
-                        contact = fetchContactBundle(signal.senderId)
-                        if (contact == null) {
-                            logWarn("Rejecting call signal from unknown contact ${signal.senderId.take(8)} — server lookup failed")
-                            notRung(com.sotto.app.connection.CallNotRung.NO_KEYS)
-                            return@launch
-                        }
-                        logDebug("Fetched key bundle for ${signal.senderId.take(8)}")
+                        logWarn("Rejecting call signal from unknown contact ${signal.senderId.take(8)} — server lookup failed")
+                        notRung(com.sotto.app.connection.CallNotRung.NO_KEYS)
+                        return@launch
                     }
+                    logDebug("Fetched key bundle for ${signal.senderId.take(8)}")
                     needsPersist = true
                 }
                 val sigPayload = lengthPrefixed(signal.senderId.toByteArray(Charsets.UTF_8)) +
@@ -707,7 +702,7 @@ class CallManager @Inject constructor(
                     return@launch
                 }
                 if (signal.signalType == "call_offer") {
-                    // Decided now: accepting the call adds an unknown caller to the contacts.
+                    // Only someone the user added or accepted rings (#255).
                     trustedCaller = isTrustedPeer(
                         existedBeforeCall = !needsPersist,
                         verified = contact.verified,
@@ -728,10 +723,10 @@ class CallManager @Inject constructor(
             previousTurn?.join()
 
             // --- Replay check + lightweight validation under the mutex (no I/O).
-            // All _pendingNewContact reads/writes are inside this lock so the
-            // pattern is safe regardless of dispatcher.
             var earlyCandidatesForOffer: List<CallSignalDto> = emptyList()
             var missedCallToRecord: CallState? = null
+            /** A call going on from someone the user hasn't accepted: it doesn't ring here, and they aren't told. */
+            var unaccepted = false
             var verdict = OfferVerdict.RING
             /** Our own outgoing call, dropped for the peer's when both called at once. */
             var droppedCallId: String? = null
@@ -770,9 +765,12 @@ class CallManager @Inject constructor(
                         // without ringing for it. Both marks go (either is enough).
                         val endedEarly = callsEndedBeforeOffer.remove(earlyKey) != null
                         val toldMissed = callsToldMissed.remove(earlyKey) != null
-                        if (endedEarly || toldMissed || signal.ended) {
+                        val over = endedEarly || toldMissed || signal.ended
+                        if (over || !trustedCaller) {
+                            unaccepted = !over
                             logDebug(
-                                if (toldMissed && !endedEarly && !signal.ended) "Ignoring offer for a call its caller told us never rang here"
+                                if (unaccepted) "Not ringing for someone the user hasn't accepted"
+                                else if (toldMissed && !endedEarly && !signal.ended) "Ignoring offer for a call its caller told us never rang here"
                                 else "Ignoring offer for a call the caller already hung up",
                             )
                             earlyIceCandidates.remove(earlyKey)
@@ -802,21 +800,17 @@ class CallManager @Inject constructor(
                             // Reset the guard for this new inbound call
                             endCallGuard.set(false)
                             val displayName = verifiedContact.displayName
-                            // Only the caller of the call that is now ringing may become a
-                            // contact (on accept). Other strangers' signals must not.
-                            _pendingNewContact = if (needsPersist) verifiedContact else null
-                            val isNew = needsPersist
-                            link = CallLink(signal.callId, isCaller = false).also { it.peerTrusted = trustedCaller }
+                            // Up to 0.10.3 a missed call gave a group's stranger a chat that counts
+                            // as accepted (#246): still nobody the user chose.
+                            val chosen = !verifiedContact.groupOnly
+                            link = CallLink(signal.callId, isCaller = false).also { it.peerTrusted = chosen }
                             _callState.value = CallState(
                                 callId = signal.callId,
                                 peerId = signal.senderId,
                                 peerDisplayName = displayName,
                                 direction = CallDirection.INCOMING,
                                 status = CallStatus.RINGING,
-                                isNewContact = isNew,
-                                // A missed call gives a group's stranger a chat that counts as
-                                // accepted (recordCallEvent): still nobody the user chose.
-                                fromTrusted = trustedCaller && !verifiedContact.groupOnly,
+                                fromTrusted = chosen,
                             )
                             _pendingOfferPayload = signal.encryptedPayload
                             earlyCandidatesForOffer = earlyIceCandidates.remove(earlyKey)?.second.orEmpty()
@@ -939,9 +933,11 @@ class CallManager @Inject constructor(
                             // Checked and recorded under one lock: two deliveries of it can't both pass.
                             missedCallLock.withLock {
                                 if (messageDao.getById("call-${missedCallToRecord!!.callId}") == null) {
-                                    recordCallEvent(missedCallToRecord!!, CallStatus.ENDED)
+                                    recordCallEvent(missedCallToRecord!!, CallStatus.ENDED, stranger = verifiedContact.takeIf { needsPersist })
                                 }
                             }
+                            // For them it rings and nobody picks up.
+                            if (unaccepted) sendSignal(signal.senderId, "call_ringing", signal.callId, "")
                         } else if (_callState.value?.callId == signal.callId) {
                             // Sending can suspend past acceptance. Never replace the connect timer.
                             if (_callState.value?.status == CallStatus.RINGING) startCalleeRingingTimeout(signal.callId)
@@ -988,20 +984,10 @@ class CallManager @Inject constructor(
         if (state.group != null) return groupCalls.accept()
         val callLink = link?.takeIf { it.callId == state.callId } ?: return
 
-        _callState.value = state.copy(status = CallStatus.CONNECTING, isNewContact = false, answered = true)
+        _callState.value = state.copy(status = CallStatus.CONNECTING, answered = true)
         startConnectTimeout(state.callId)
 
         scope.launch {
-            // Persist the new contact now that the user has approved the call.
-            // Access under signalMutex to synchronize with handleIncomingSignal().
-            signalMutex.withLock {
-                _pendingNewContact?.takeIf { it.userId == state.peerId }?.let { contact ->
-                    contactDao.upsert(contact)
-                    logDebug("Persisted new contact ${contact.userId.take(8)} on call accept")
-                    _pendingNewContact = null
-                }
-            }
-
             try {
                 val offerPayload = _pendingOfferPayload
                 if (offerPayload == null) {
@@ -1131,9 +1117,6 @@ class CallManager @Inject constructor(
     /** KEM ciphertext generated by the initiator — attached to the call_offer signal. */
     @Volatile
     private var _pendingOutboundKemCiphertext: String? = null
-    /** Contact fetched from the server for an unknown caller — persisted only on accept. */
-    @Volatile
-    private var _pendingNewContact: com.sotto.app.data.local.entity.ContactEntity? = null
 
     /**
      * Replace the call's timeout, but only while [callId] is still the current
@@ -1426,7 +1409,6 @@ class CallManager @Inject constructor(
     /** This call's verification, made on first use; null when the contact's keys aren't known. */
     private suspend fun verificationFor(state: CallState): CallVerification? {
         verification?.takeIf { it.callId == state.callId }?.let { return it }
-        if (state.isNewContact) return null
         val peerFp = contactDao.getByUserId(state.peerId)?.keyFingerprint ?: return null
         val myFp = withContext(Dispatchers.IO) { inPersonVerifier.myCode() }?.fingerprint ?: return null
         return CallVerification(
@@ -1484,7 +1466,7 @@ class CallManager @Inject constructor(
         false
     }
 
-    /** Caller side of [isTrustedPeer]: the callee is a contact the user added or accepted. */
+    /** [isTrustedPeer], as it is now: a contact the user added or accepted. */
     private suspend fun isTrustedContact(peerId: String): Boolean {
         val contact = contactDao.getByUserId(peerId) ?: return false
         return isTrustedPeer(
@@ -1580,21 +1562,6 @@ class CallManager @Inject constructor(
         _pendingOfferPayload = null
         _pendingInboundKemCiphertext = null
         _pendingOutboundKemCiphertext = null
-        // Clear _pendingNewContact under signalMutex to stay consistent with
-        // acceptCall() and handleIncomingSignal(). Launch a coroutine so we
-        // can properly acquire the suspending Mutex instead of using tryLock,
-        // which would race with signal handlers reading the field under lock.
-        // Snapshot the reference so a rapid back-to-back call that sets a NEW
-        // _pendingNewContact between now and when the coroutine runs is not
-        // accidentally clobbered.
-        val contactToClear = _pendingNewContact
-        scope.launch {
-            signalMutex.withLock {
-                if (_pendingNewContact === contactToClear) {
-                    _pendingNewContact = null
-                }
-            }
-        }
         _callSessionKeys.values.forEach { keys ->
             keys.sendKey.fill(0)
             keys.receiveKey.fill(0)
@@ -1656,16 +1623,27 @@ class CallManager @Inject constructor(
 
     /**
      * Insert a call event message into the conversation so calls appear
-     * in the chat history alongside text messages.
+     * in the chat history alongside text messages. [stranger]: the caller, when they aren't stored yet.
      */
-    private suspend fun recordCallEvent(callState: CallState, endStatus: CallStatus, at: Long? = null) {
+    private suspend fun recordCallEvent(
+        callState: CallState,
+        endStatus: CallStatus,
+        at: Long? = null,
+        stranger: com.sotto.app.data.local.entity.ContactEntity? = null,
+    ) {
         if (callState.group != null) return recordGroupCall(callState, callState.group, endStatus)
         try {
             val localUserId = keyManager.getUserId() ?: return
             val peerId = callState.peerId
 
+            // A call the user didn't answer, from someone they haven't accepted: it goes in a message
+            // request. An accepted chat would let their next call ring, and go direct (#246).
+            if (callState.direction == CallDirection.INCOMING && !callState.answered && !isTrustedContact(peerId)) {
+                messages.get().noteUnacceptedCall(peerId, callState.callId, at ?: System.currentTimeMillis(), stranger)
+                return
+            }
+
             // Don't create orphaned conversations for contacts not in the DB
-            // (e.g., declined/missed calls from unknown callers)
             if (contactDao.getByUserId(peerId) == null) {
                 logDebug("Skipping call event recording — contact ${peerId.take(8)} not persisted")
                 return
@@ -1745,7 +1723,7 @@ class CallManager @Inject constructor(
         // the message request).
         val caller = contactDao.getByUserId(callerId)?.takeIf { !it.groupOnly } ?: return
         // Nor does one not verified whose chat is gone: a chat with them comes back as a request,
-        // by their message (recordCallEvent would make it an accepted one).
+        // by their message, or a call that reaches this phone.
         if (!caller.verified && conversationDao.getByContactId(callerId) == null) return
         // In this order: a call that rang here is this phone's call, then being recorded as it
         // ended, then in the history.

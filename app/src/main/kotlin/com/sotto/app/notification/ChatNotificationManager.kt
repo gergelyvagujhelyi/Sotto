@@ -611,6 +611,8 @@ class ChatNotificationManager @Inject constructor(
         conversationId: String? = null,
         /** A group's call: [callerId] is the group's id and [callerName] its title. */
         isGroup: Boolean = false,
+        /** From someone the user hasn't accepted: it didn't ring, so it isn't said to be missed. */
+        unaccepted: Boolean = false,
     ) {
         if (!hasNotificationPermission()) return
 
@@ -621,11 +623,12 @@ class ChatNotificationManager @Inject constructor(
         // second missed call no longer replaces the first. Seeing it (opening it or the chat, or
         // swiping it away) starts the count again.
         val missed = (shownMissedCalls(notificationId) ?: 0) + 1
-        val (title, body) = when (settings.lockScreenPreview) {
+        val body = if (unaccepted) context.getString(R.string.chat_preview_tried_to_call) else missedCallsText(missed).resolve(context)
+        val title = when (settings.lockScreenPreview) {
             LockScreenPreviewMode.SHOW_ALL,
             LockScreenPreviewMode.SENDER_ONLY,
-            LockScreenPreviewMode.HIDE_BODY -> callerName to missedCallsText(missed).resolve(context)
-            LockScreenPreviewMode.HIDE_ALL -> "Sotto" to missedCallsText(missed).resolve(context)
+            LockScreenPreviewMode.HIDE_BODY -> callerName
+            LockScreenPreviewMode.HIDE_ALL -> "Sotto"
         }
 
         val visibility = when (settings.lockScreenPreview) {

@@ -1854,8 +1854,8 @@ class MessageRepositoryImpl @Inject constructor(
         }
 
         // A call of theirs that never rang here: it goes in the call history as missed. Not from
-        // someone who isn't a contact yet (a stranger's missed call leaves no trace, as when it
-        // rings): they don't become one through it.
+        // someone who isn't a contact yet: only a call that reaches this phone makes a stranger's
+        // message request ([noteUnacceptedCall]).
         if (MissedCallPayload.isMissedCall(plaintextStr)) {
             if (newSenderKeys == null) {
                 recordSessionPqcStatus(dto.senderId)
@@ -2097,6 +2097,43 @@ class MessageRepositoryImpl @Inject constructor(
                     conversationId = conversationId,
                 )
             }
+        }
+    }
+
+    override suspend fun noteUnacceptedCall(
+        callerId: String,
+        callId: String,
+        at: Long,
+        stranger: com.sotto.app.data.local.entity.ContactEntity?,
+    ) {
+        // In one turn with Accept, Reject and Block (ArrivalTurn), as a message of theirs.
+        arrivals.take take@{
+            // [stranger] had no contact to remove; they may have written meanwhile, and have one now.
+            if (sentAway(callerId, KnownBefore(contact = stranger == null, request = false))) return@take
+            if (stranger != null && contactDao.getByUserId(callerId) == null) contactDao.upsert(stranger)
+            val id = "call-$callId"
+            if (messageDao.getById(id) != null) return@take
+            val conversationId = getOrCreateConversationId(callerId)
+            messageDao.insert(MessageEntity(
+                id = id,
+                conversationId = conversationId,
+                senderId = callerId,
+                recipientId = keyManager.getUserId() ?: "",
+                encryptedBody = ByteArray(0),
+                nonce = ByteArray(0),
+                plaintext = "0",
+                state = MessageState.CALL_MISSED.name,
+                timestamp = at,
+                expiresAt = null,
+                isOutgoing = false,
+            ))
+            conversationDao.updatePreviewIfLatest(conversationId, context.getString(R.string.chat_preview_tried_to_call), at)
+            notificationManager.showMissedCallNotification(
+                callerId = callerId,
+                callerName = contactDao.getByUserId(callerId)?.displayName ?: callerId.take(8),
+                conversationId = conversationId,
+                unaccepted = true,
+            )
         }
     }
 

@@ -17,6 +17,18 @@ interface MessageRepository {
     /** The contact is removed: added again, they start without a line about earlier keys. */
     suspend fun forgetOwedKeyChange(peerId: String)
 
+    /**
+     * [callerId], whom the user hasn't accepted, called: noted in their message request, which is
+     * made if there is none. [stranger]: their keys, when they aren't stored yet. Not for someone
+     * blocked or removed meanwhile; the same call is noted once.
+     */
+    suspend fun noteUnacceptedCall(
+        callerId: String,
+        callId: String,
+        at: Long,
+        stranger: com.sotto.app.data.local.entity.ContactEntity? = null,
+    )
+
     fun getMessages(conversationId: String): Flow<List<Message>>
     /** Send [plaintext]; with [replyTo], as a reply to that message of this chat. */
     suspend fun sendMessage(conversationId: String, recipientId: String, plaintext: String, replyTo: Message? = null): Message

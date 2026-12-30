@@ -51,7 +51,6 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.SwapCalls
@@ -457,10 +456,6 @@ private fun CallDetails(callState: CallState?, name: String, compact: Boolean, o
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (callState?.isNewContact == true) {
-            Spacer(Modifier.height(10.dp))
-            InfoPill(text = stringResource(R.string.call_unknown_contact), icon = Icons.Rounded.PersonSearch, tint = colors.error)
-        }
         Spacer(Modifier.height(10.dp))
         if (status == CallStatus.CONNECTED) {
             val fallback = remember { System.currentTimeMillis() }
@@ -506,7 +501,7 @@ private fun CallDetails(callState: CallState?, name: String, compact: Boolean, o
         }
 
         // Verify by phone (ADR-31): a labelled pill, so it says what it's for.
-        if (status == CallStatus.CONNECTED && callState?.isNewContact == false && callState.group == null) {
+        if (status == CallStatus.CONNECTED && callState != null && callState.group == null) {
             Spacer(Modifier.height(14.dp))
             Row(
                 modifier = Modifier
