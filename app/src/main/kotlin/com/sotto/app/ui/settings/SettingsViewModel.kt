@@ -43,7 +43,7 @@ class SettingsViewModel @Inject constructor(
     private val deliveryLog: com.sotto.app.connection.DeliveryLog,
 ) : ViewModel() {
 
-    fun notificationsAllowed() = backgroundOffers.notificationsAllowed()
+    fun notificationsSeen(off: Set<com.sotto.app.connection.NotificationsOff>) = backgroundOffers.notificationsSeen(off)
 
     private val _connectionTest = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
     /** Settings > Diagnostics > Test the connection. */
@@ -126,7 +126,7 @@ class SettingsViewModel @Inject constructor(
     suspend fun diagnostics(
         googlePlay: Boolean,
         batteryRestricted: Boolean,
-        notificationsAllowed: Boolean,
+        notificationsOff: Set<com.sotto.app.connection.NotificationsOff>,
     ): List<DiagnosticsLine> {
         val settings = settingsRepository.getPrivacySettings().first()
         val unsent = try {
@@ -175,7 +175,7 @@ class SettingsViewModel @Inject constructor(
             ),
             line(R.string.diag_background_connection, onOff(settings.backgroundConnection)),
             line(R.string.diag_battery, UiText.res(if (batteryRestricted) R.string.diag_battery_restricted else R.string.diag_battery_unrestricted)),
-            line(R.string.diag_notifications, UiText.res(if (notificationsAllowed) R.string.diag_allowed else R.string.diag_not_allowed)),
+            line(R.string.diag_notifications, notificationsValue(notificationsOff)),
             databaseLine(com.sotto.app.di.DatabaseModule.opening),
             line(R.string.diag_unsent, UiText.Plain(unsent.toString())),
             line(

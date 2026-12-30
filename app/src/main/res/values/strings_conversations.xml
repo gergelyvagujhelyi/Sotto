@@ -12,6 +12,10 @@
     <!-- Card in the chat list, and a row in Settings, while Android shows no notifications from Sotto -->
     <string name="conversations_notifications_title">Notifications are off</string>
     <string name="conversations_notifications_body">Messages come without a sign, and a call can ring with nothing on the screen to answer it. Turn notifications on in Android\'s settings.</string>
+    <string name="conversations_notifications_calls_title">Call notifications are off</string>
+    <string name="conversations_notifications_calls_body">A call rings with nothing on the screen to answer it with. Turn on Incoming calls in Android\'s settings.</string>
+    <string name="conversations_notifications_messages_title">Message notifications are off</string>
+    <string name="conversations_notifications_messages_body">Messages come without a sign. Turn on Messages in Android\'s settings.</string>
     <string name="conversations_notifications_turn_on">Turn on</string>
     <!-- The card again, after Sotto noticed a message that waited long on the relay -->
     <plurals name="conversations_background_late_minutes">

@@ -5,7 +5,7 @@ import android.content.SharedPreferences
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -30,17 +30,31 @@ class BackgroundOfferStoreTest {
 
     @Test
     fun `Not now about notifications is kept until they are on again`() {
-        store().dismissNotifications()
+        store().dismissNotifications(NotificationsOff.ALL)
         val restarted = store()
-        assertTrue(restarted.state.value.notificationsDismissed)
-        restarted.notificationsAllowed()
-        assertFalse(restarted.state.value.notificationsDismissed)
-        assertFalse(store().state.value.notificationsDismissed)
+        assertEquals(setOf(NotificationsOff.ALL), restarted.state.value.notificationsDismissed)
+        restarted.notificationsSeen(emptySet())
+        assertEquals(emptySet<NotificationsOff>(), restarted.state.value.notificationsDismissed)
+        assertEquals(emptySet<NotificationsOff>(), store().state.value.notificationsDismissed)
+    }
+
+    @Test
+    fun `Not now about one kind says nothing about another, and is forgotten once that kind is on`() {
+        val store = store()
+        store.dismissNotifications(NotificationsOff.CALLS)
+        val both = setOf(NotificationsOff.CALLS, NotificationsOff.MESSAGES)
+        assertEquals(NotificationsOff.MESSAGES, notificationsCard(both, store.state.value))
+        // All of them off: that is said, and nothing is known of the calls' own switch.
+        store.notificationsSeen(setOf(NotificationsOff.ALL))
+        assertEquals(NotificationsOff.ALL, notificationsCard(setOf(NotificationsOff.ALL), store.state.value))
+        assertEquals(null, notificationsCard(setOf(NotificationsOff.CALLS), store().state.value))
+        store.notificationsSeen(setOf(NotificationsOff.MESSAGES))
+        assertEquals(NotificationsOff.CALLS, notificationsCard(both, store.state.value))
     }
 
     @Test
     fun `with notifications on and nothing to forget, nothing is written`() {
-        store().notificationsAllowed()
+        store().notificationsSeen(emptySet())
         verify(exactly = 0) { prefs.edit() }
     }
 }

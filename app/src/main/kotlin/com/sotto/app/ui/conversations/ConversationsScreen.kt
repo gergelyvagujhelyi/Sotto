@@ -58,6 +58,8 @@ import com.sotto.app.ui.components.CollapsingTitleTopBar
 import com.sotto.app.ui.components.ConversationItem
 import com.sotto.app.ui.components.EmptyState
 import com.sotto.app.ui.components.BackgroundActivity
+import com.sotto.app.connection.NotificationsOff
+import com.sotto.app.connection.notificationsCard
 import com.sotto.app.ui.components.Notifications
 import com.sotto.app.ui.components.AppCard
 import com.sotto.app.ui.components.TopBarIconButton
@@ -96,17 +98,17 @@ fun ConversationsScreen(
     val context = LocalContext.current
     val offerState by viewModel.backgroundOfferState.collectAsState()
     var restricted by remember { mutableStateOf(BackgroundActivity.isRestricted(context)) }
-    var notificationsOff by remember { mutableStateOf(!Notifications.allowed(context)) }
+    var notificationsOff by remember { mutableStateOf(Notifications.off(context)) }
     var now by remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
         restricted = BackgroundActivity.isRestricted(context)
-        notificationsOff = !Notifications.allowed(context)
+        notificationsOff = Notifications.off(context)
         now = System.currentTimeMillis()
         onPauseOrDispose { }
     }
     // Also when the "Not now" is read only after the screen showed.
     LaunchedEffect(notificationsOff, offerState.notificationsDismissed) {
-        if (!notificationsOff) viewModel.notificationsAllowed()
+        viewModel.notificationsSeen(notificationsOff)
     }
 
     ConversationsContent(
@@ -128,8 +130,8 @@ fun ConversationsScreen(
         backgroundOffer = if (offerState.known) com.sotto.app.connection.backgroundOffer(restricted, offerState, now) else null,
         onAllowBackground = { BackgroundActivity.requestUnrestricted(context) },
         onDismissBackgroundOffer = viewModel::dismissBackgroundOffer,
-        notificationsOff = notificationsOff && offerState.known && !offerState.notificationsDismissed,
-        onTurnOnNotifications = { Notifications.openSettings(context) },
+        notificationsOff = notificationsCard(notificationsOff, offerState),
+        onTurnOnNotifications = { Notifications.openSettings(context, it) },
         onDismissNotificationsOff = viewModel::dismissNotificationsOff,
         keysMisused = keysMisused,
         onDismissKeysMisused = viewModel::dismissKeysMisused,
@@ -176,9 +178,9 @@ fun ConversationsContent(
     onAllowBackground: () -> Unit = {},
     onDismissBackgroundOffer: () -> Unit = {},
     /** Android shows none of Sotto's notifications: say so. The background offer waits till that's settled. */
-    notificationsOff: Boolean = false,
-    onTurnOnNotifications: () -> Unit = {},
-    onDismissNotificationsOff: () -> Unit = {},
+    notificationsOff: NotificationsOff? = null,
+    onTurnOnNotifications: (NotificationsOff) -> Unit = {},
+    onDismissNotificationsOff: (NotificationsOff) -> Unit = {},
     /** Someone else may have the user's keys: say so, above everything else. */
     keysMisused: Boolean = false,
     onDismissKeysMisused: () -> Unit = {},
@@ -188,7 +190,7 @@ fun ConversationsContent(
     // The list keeps its first row in place when one comes in above it: the warning, or the card about notifications, would be out of sight.
     // Only from the very top (or right below the warning): a list scrolled further stays where it is.
     LaunchedEffect(keysMisused, notificationsOff) {
-        if ((keysMisused || notificationsOff) && listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) listState.scrollToItem(0)
+        if ((keysMisused || notificationsOff != null) && listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) listState.scrollToItem(0)
     }
     val fabExpanded by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
     val isEmpty = conversations.isEmpty() && messageRequests.isEmpty() && groups.isEmpty() && groupInvitations.isEmpty()
@@ -230,9 +232,9 @@ fun ConversationsContent(
                     if (keysMisused) {
                         KeysMisusedCard(onSettings, onDismissKeysMisused, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                     }
-                    if (notificationsOff) {
+                    if (notificationsOff != null) {
                         NotificationsOffCard(
-                            onTurnOnNotifications, onDismissNotificationsOff,
+                            notificationsOff, onTurnOnNotifications, onDismissNotificationsOff,
                             Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                         )
                     } else if (backgroundOffer != null) {
@@ -272,10 +274,10 @@ fun ConversationsContent(
                             )
                         }
                     }
-                    if (notificationsOff) {
+                    if (notificationsOff != null) {
                         item(key = "h:notifications") {
                             NotificationsOffCard(
-                                onTurnOnNotifications, onDismissNotificationsOff,
+                                notificationsOff, onTurnOnNotifications, onDismissNotificationsOff,
                                 Modifier.animateItem().padding(horizontal = 16.dp, vertical = 6.dp),
                             )
                         }
@@ -453,18 +455,35 @@ private fun BackgroundOfferCard(
     )
 }
 
-/** Android shows none of Sotto's notifications: messages come without a sign, and a call rings with nothing to answer it with. */
+/** Android shows none of Sotto's notifications, or none of one kind: messages come without a sign, and a call rings with nothing to answer it with. */
 @Composable
-private fun NotificationsOffCard(onTurnOn: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+private fun NotificationsOffCard(
+    off: NotificationsOff,
+    onTurnOn: (NotificationsOff) -> Unit,
+    onDismiss: (NotificationsOff) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     OfferCard(
         icon = Icons.Rounded.NotificationsOff,
-        title = stringResource(R.string.conversations_notifications_title),
-        body = stringResource(R.string.conversations_notifications_body),
+        title = stringResource(notificationsOffTitle(off)),
+        body = stringResource(
+            when (off) {
+                NotificationsOff.ALL -> R.string.conversations_notifications_body
+                NotificationsOff.CALLS -> R.string.conversations_notifications_calls_body
+                NotificationsOff.MESSAGES -> R.string.conversations_notifications_messages_body
+            },
+        ),
         allow = stringResource(R.string.conversations_notifications_turn_on),
-        onAllow = onTurnOn,
-        onDismiss = onDismiss,
+        onAllow = { onTurnOn(off) },
+        onDismiss = { onDismiss(off) },
         modifier = modifier,
     )
+}
+
+internal fun notificationsOffTitle(off: NotificationsOff): Int = when (off) {
+    NotificationsOff.ALL -> R.string.conversations_notifications_title
+    NotificationsOff.CALLS -> R.string.conversations_notifications_calls_title
+    NotificationsOff.MESSAGES -> R.string.conversations_notifications_messages_title
 }
 
 /** Something Android doesn't allow Sotto, and the way to allow it. */
