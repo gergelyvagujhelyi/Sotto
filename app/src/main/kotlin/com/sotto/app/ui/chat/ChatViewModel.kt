@@ -193,7 +193,14 @@ class ChatViewModel @Inject constructor(
         // Undispatched: the clear takes its turn with messages being counted before this returns,
         // so one counted after the chat is closed again waits for it (#119).
         viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-            conversationRepository.clearUnread(conversationId)
+            try {
+                conversationRepository.clearUnread(conversationId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The chat opens all the same; its count is cleared the next time (#273).
+                Log.w("ChatViewModel", "Clearing the unread count failed: ${e.message}")
+            }
         }
         markRead()
     }
