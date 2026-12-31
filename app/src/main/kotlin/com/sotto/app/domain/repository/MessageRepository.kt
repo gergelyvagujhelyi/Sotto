@@ -144,6 +144,9 @@ interface MessageRepository {
     suspend fun markSendFailed(messageId: String) {}
     suspend fun markDownloadFailed(messageId: String) {}
 
+    /** A file on this phone, for playing or saving it without a decrypted copy; null when it isn't here. */
+    suspend fun encryptedFile(messageId: String): com.sotto.app.data.media.EncryptedMedia? = null
+
     /** A decrypted copy of a file, in the cache, for another app to open; null when it isn't here. */
     suspend fun decryptFileForOpening(messageId: String): java.io.File?
 

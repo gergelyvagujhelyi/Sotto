@@ -227,6 +227,15 @@
     <string name="chat_attach_video">Video</string>
     <string name="chat_attach_file">File</string>
     <!-- A picked video before it's sent -->
+    <string name="chat_video_tap_to_play">Tap to play</string>
+    <string name="chat_video_controls">Show or hide the controls</string>
+    <string name="chat_video_close">Close video</string>
+    <string name="chat_video_position">Video position</string>
+    <string name="chat_video_open_with">Open in another app</string>
+    <string name="chat_video_cant_play">This video can\'t be played in Sotto.</string>
+    <string name="chat_video_saved">Saved to Movies/Sotto</string>
+    <string name="chat_error_video_not_saved">The video couldn\'t be saved.</string>
+    <string name="chat_video_saving">Saving…</string>
     <string name="chat_video_to_send">Video to send</string>
     <string name="chat_video_send">Send video</string>
     <string name="chat_video_compressed">Compressed</string>

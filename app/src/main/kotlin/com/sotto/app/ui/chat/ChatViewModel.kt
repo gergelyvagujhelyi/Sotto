@@ -440,6 +440,9 @@ class ChatViewModel @Inject constructor(
     /** The decrypted voice message or photo of [messageId], for playing or showing it. */
     suspend fun loadMedia(messageId: String): ByteArray? = messageRepository.loadMedia(messageId)
 
+    /** A file on this phone, for playing or saving it. */
+    suspend fun encryptedFile(messageId: String) = messageRepository.encryptedFile(messageId)
+
     /** An HD photo's full-size copy, once it's on this phone. */
     suspend fun loadHd(messageId: String): ByteArray? = messageRepository.loadHd(messageId)
 

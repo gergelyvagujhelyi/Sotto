@@ -191,6 +191,7 @@ fun GroupChatScreen(
         onSendVoice = viewModel::sendVoice,
         onSendPhotos = viewModel::sendPhotos,
         loadHd = viewModel::loadHd,
+        encryptedFile = viewModel::encryptedFile,
         awaitMayFetchByItself = viewModel::awaitMayFetchByItself,
         onFetchByItself = viewModel::fetchByItself,
         blockedIds = blockedIds,

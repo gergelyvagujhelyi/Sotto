@@ -438,6 +438,9 @@ class GroupChatViewModel @Inject constructor(
 
     suspend fun loadMedia(messageId: String): ByteArray? = messageRepository.loadMedia(messageId)
 
+    /** A file on this phone, for playing or saving it. */
+    suspend fun encryptedFile(messageId: String) = messageRepository.encryptedFile(messageId)
+
     suspend fun loadHd(messageId: String): ByteArray? = messageRepository.loadHd(messageId)
 
     /** Returns once a GIF may come by itself (on Wi-Fi). */

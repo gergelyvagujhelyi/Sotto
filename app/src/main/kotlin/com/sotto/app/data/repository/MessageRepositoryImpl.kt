@@ -1101,6 +1101,13 @@ class MessageRepositoryImpl @Inject constructor(
         }
     }
 
+    override suspend fun encryptedFile(messageId: String): com.sotto.app.data.media.EncryptedMedia? {
+        val entity = messageDao.getById(messageId) ?: return null
+        if (entity.mediaKind != MediaKind.FILE.wire || !fileDrop.hasFile(messageId)) return null
+        val key = entity.mediaKey ?: return null
+        return com.sotto.app.data.media.EncryptedMedia(fileDrop.fileFor(messageId), key, entity.mediaSize)
+    }
+
     override suspend fun decryptFileForOpening(messageId: String): java.io.File? {
         val entity = messageDao.getById(messageId) ?: return null
         if (entity.mediaKind != MediaKind.FILE.wire || !fileDrop.hasFile(messageId)) return null

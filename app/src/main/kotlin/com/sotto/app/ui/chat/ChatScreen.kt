@@ -401,6 +401,7 @@ fun ChatScreen(
         // They stay in the preview until they really go: after a "no" to the warning, too.
         onSendPhotos = { hd, caption -> gated { viewModel.sendPhotos(hd, caption) } },
         loadHd = viewModel::loadHd,
+        encryptedFile = viewModel::encryptedFile,
         awaitMayFetchByItself = viewModel::awaitMayFetchByItself,
         onFetchByItself = viewModel::fetchByItself,
         blockedIds = blockedIds,
@@ -597,6 +598,8 @@ fun ChatContent(
     onSendVoice: (com.sotto.app.media.VoiceRecording) -> Unit = {},
     onSendPhotos: (hd: Boolean, caption: String) -> Unit = { _, _ -> },
     loadHd: suspend (String) -> ByteArray? = { null },
+    /** A file on this phone, for playing or saving a video. */
+    encryptedFile: suspend (String) -> com.sotto.app.data.media.EncryptedMedia? = { null },
     /** Returns once a GIF may come by itself (on Wi-Fi). */
     awaitMayFetchByItself: suspend () -> Unit = { kotlinx.coroutines.awaitCancellation() },
     /** Fetch this GIF, which nobody tapped. */
@@ -636,6 +639,7 @@ fun ChatContent(
     val res = LocalResources.current
     val voicePlayer = remember { com.sotto.app.media.VoicePlayer() }
     var viewingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
+    var viewingVideo by rememberSaveable { mutableStateOf<String?>(null) }
     val progressState = rememberUpdatedState(fileProgress)
     val uncompressedState = rememberUpdatedState(uncompressedVideos)
     val fileTap = rememberUpdatedState(onFileTap)
@@ -643,8 +647,8 @@ fun ChatContent(
     val blocked = rememberUpdatedState(blockedIds)
     val chatMedia = remember(loadMedia) {
         ChatMedia(
-            loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = { fileTap.value(it) }, onCancelSend = { message, failed -> cancelSend.value(message, failed) },
-            fileProgress = progressState, uncompressed = uncompressedState, loadHd = loadHd, blockedIds = blocked,
+            loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = { if (it.playsHere) viewingVideo = it.id else fileTap.value(it) }, onCancelSend = { message, failed -> cancelSend.value(message, failed) },
+            fileProgress = progressState, uncompressed = uncompressedState, loadHd = loadHd, encryptedFile = encryptedFile, blockedIds = blocked,
             awaitMayFetchByItself = awaitMayFetchByItself, onFetchByItself = onFetchByItself,
         )
     }
@@ -669,6 +673,27 @@ fun ChatContent(
                     PhotoViewer(photos, id, onShown = { viewingPhoto = it }, onSave = savePhoto, onDismiss = { viewingPhoto = null })
                 }
             }
+        }
+    }
+
+    val videoSaver = rememberVideoSaver(chatMedia)
+    viewingVideo?.let { id ->
+        val shown = messages.firstOrNull { it.id == id }
+        if (shown != null && !shown.state.isUnsent) {
+            androidx.compose.runtime.key(id) {
+                LaunchedEffect(Unit) { voicePlayer.stop() }
+                VideoViewer(
+                    shown, encryptedFile, videoSaver,
+                    onOpenWith = {
+                        viewingVideo = null
+                        fileTap.value(shown)
+                    },
+                    onDismiss = { viewingVideo = null },
+                )
+            }
+        } else if (messages.isNotEmpty()) {
+            // It went while it was shown, as a photo does above. (No messages yet: still loading.)
+            LaunchedEffect(id) { viewingVideo = null }
         }
     }
 

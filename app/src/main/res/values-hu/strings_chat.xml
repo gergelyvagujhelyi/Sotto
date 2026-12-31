@@ -217,6 +217,15 @@
     <string name="chat_attach_video">Videó</string>
     <string name="chat_attach_file">Fájl</string>
     <!-- A picked video before it's sent -->
+    <string name="chat_video_tap_to_play">Koppints a lejátszáshoz</string>
+    <string name="chat_video_controls">Vezérlők megjelenítése vagy elrejtése</string>
+    <string name="chat_video_close">Videó bezárása</string>
+    <string name="chat_video_position">Pozíció a videóban</string>
+    <string name="chat_video_open_with">Megnyitás másik alkalmazásban</string>
+    <string name="chat_video_cant_play">Ezt a videót a Sotto nem tudja lejátszani.</string>
+    <string name="chat_video_saved">Mentve ide: Movies/Sotto</string>
+    <string name="chat_error_video_not_saved">Nem sikerült menteni a videót.</string>
+    <string name="chat_video_saving">Mentés…</string>
     <string name="chat_video_to_send">Küldendő videó</string>
     <string name="chat_video_send">Videó küldése</string>
     <string name="chat_video_compressed">Tömörítve</string>
