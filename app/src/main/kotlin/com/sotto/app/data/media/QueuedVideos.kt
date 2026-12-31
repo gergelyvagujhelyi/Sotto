@@ -35,14 +35,22 @@ internal class QueuedVideos(private val context: Context) {
 
     fun setTries(id: String, failed: Int, started: Int) {
         val video = get(id) ?: return
-        write(id, video.copy(failed = failed, started = started))
+        // Not counted, on a full phone, is better than not going on.
+        runCatching { write(id, video.copy(failed = failed, started = started)) }
     }
 
     private fun write(id: String, video: Video) {
         dir.mkdirs()
         val json = JSONObject().put("uri", video.uri.toString()).put("bitrate", video.plan.videoBitrate).put("bytes", video.plan.estimatedBytes).put("failed", video.failed).put("started", video.started)
         video.plan.shortSide?.let { json.put("side", it) }
-        File(dir, id).writeText(json.toString())
+        // Whole or not at all: cut short, the video couldn't be found any more.
+        val whole = File(context.filesDir, "queued-video-$id.tmp")
+        try {
+            whole.writeText(json.toString())
+            if (!whole.renameTo(File(dir, id))) throw java.io.IOException("Couldn't keep it")
+        } finally {
+            whole.delete()
+        }
     }
 
     fun get(id: String): Video? = runCatching {

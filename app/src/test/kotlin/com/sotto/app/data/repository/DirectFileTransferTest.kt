@@ -367,6 +367,25 @@ class DirectFileTransferTest {
     }
 
     @Test
+    fun `cancelled as its receipt comes, a file is still unsent`() = runTest {
+        rows["f1"] = outgoing.copy(state = "SENT", mediaState = "direct")
+        coEvery { messageDao.claimUnsend("f1", any(), any(), any()) } answers {
+            if (secondArg<String>() == "SENT") {
+                rows["f1"] = rows.getValue("f1").copy(state = "DELIVERED")
+                false
+            } else {
+                rows["f1"] = rows.getValue("f1").copy(state = "UNSENDING")
+                true
+            }
+        }
+
+        repo.cancelSend("f1")
+
+        coVerify { messageDao.claimUnsend("f1", "DELIVERED", "peer", any()) }
+        verify(exactly = 0) { transfers.upload(any()) }
+    }
+
+    @Test
     fun `someone blocked while their file goes up isn't sent its message`() = runTest {
         rows["f1"] = outgoing
         every { settings.getPrivacySettings() } returns flowOf(PrivacySettings(directCalls = false))

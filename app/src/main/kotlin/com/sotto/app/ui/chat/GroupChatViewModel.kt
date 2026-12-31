@@ -198,7 +198,7 @@ class GroupChatViewModel @Inject constructor(
         if (!message.canUnsend || !canSend()) return
         viewModelScope.launch {
             try {
-                groups.unsend(message.id)
+                messageRepository.unsend(message.id)
             } catch (e: Exception) {
                 _error.value = UiText.res(R.string.chat_error_unsend)
             }
@@ -325,7 +325,7 @@ class GroupChatViewModel @Inject constructor(
             try {
                 for (message in unsendable) {
                     try {
-                        groups.unsend(message.id)
+                        messageRepository.unsend(message.id)
                     } catch (e: Exception) {
                         _error.value = UiText.res(R.string.chat_error_unsend)
                     }

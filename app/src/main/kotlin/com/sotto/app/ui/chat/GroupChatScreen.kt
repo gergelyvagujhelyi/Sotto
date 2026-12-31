@@ -210,6 +210,7 @@ fun GroupChatScreen(
         val message = messages?.firstOrNull { it.id == infoFor }
         MessageInfoSheet(
             copies = infoCopies,
+            sending = message?.state == MessageState.SENDING,
             onRetry = if (message?.state == MessageState.FAILED) ({ viewModel.retry(message.id) }) else null,
             onDismiss = viewModel::hideInfo,
         )

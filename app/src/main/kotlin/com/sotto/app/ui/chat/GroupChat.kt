@@ -251,15 +251,21 @@ internal fun GroupEventItem(message: Message, timestamp: String, modifier: Modif
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun MessageInfoSheet(copies: List<GroupCopy>, onRetry: (() -> Unit)?, onDismiss: () -> Unit) {
+internal fun MessageInfoSheet(copies: List<GroupCopy>, sending: Boolean, onRetry: (() -> Unit)?, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(horizontal = 20.dp).navigationBarsPadding()) {
             Text(stringResource(R.string.group_message_info), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.size(12.dp))
             if (copies.isEmpty()) {
                 Text(
-                    // Failed before any copy was made: its file didn't go up.
-                    stringResource(if (onRetry != null) R.string.chat_file_not_uploaded else R.string.group_message_info_nobody),
+                    // No copy is made before a message's file is up.
+                    stringResource(
+                        when {
+                            sending -> R.string.chat_state_sending
+                            onRetry != null -> R.string.chat_file_not_uploaded
+                            else -> R.string.group_message_info_nobody
+                        },
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

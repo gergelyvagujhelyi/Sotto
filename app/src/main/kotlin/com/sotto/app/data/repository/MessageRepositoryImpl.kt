@@ -591,7 +591,17 @@ class MessageRepositoryImpl @Inject constructor(
         if (takeBackUncompressed(entity)) return
         // A message still being sent can't be unsent (Unsend.kt): this one no longer is.
         messageDao.claimState(messageId, MessageState.SENDING.name, MessageState.FAILED.name)
-        unsend(messageId)
+        try {
+            unsend(messageId)
+        } catch (_: IllegalStateException) {
+            // A receipt changed its state at that moment: once more, from the new one.
+            try {
+                unsend(messageId)
+            } catch (e: Exception) {
+                transfers.upload(messageId) // not cancelled, then: it goes on
+                throw e
+            }
+        }
     }
 
     private suspend fun finishSendNow(messageId: String) {
