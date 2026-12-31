@@ -4,8 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.annotation.OptIn
+import androidx.core.graphics.scale
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -46,7 +48,10 @@ class VideoInfo(
 )
 
 /** How a video is compressed. [shortSide] null: its picture keeps its size. */
-data class VideoPlan(val shortSide: Int?, val videoBitrate: Int, val estimatedBytes: Long)
+data class VideoPlan(val shortSide: Int?, val videoBitrate: Int, val estimatedBytes: Long) {
+    /** For another try, after this one made [madeBytes] where only [maxBytes] may be. */
+    fun smaller(madeBytes: Long, maxBytes: Long) = copy(videoBitrate = (videoBitrate * 0.9 * maxBytes / madeBytes).toInt())
+}
 
 /** What can be done with a picked video. */
 sealed interface VideoChoice {
@@ -96,6 +101,7 @@ sealed interface VideoChoice {
 object VideoShrinker {
     private const val FRAME_RATE = 30f
     private const val PROGRESS_MS = 200L
+    private const val FRAME_SIDE = 1280
 
     /** The folders of compressed videos not handed over yet. */
     private val held: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -130,7 +136,11 @@ object VideoShrinker {
                     number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH),
                     number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT),
                 ).toInt()
-                frame = retriever.getFrameAtTime(minOf(1_000_000L, durationMs * 500), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                val longSide = maxOf(
+                    number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH),
+                    number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT),
+                ).toInt()
+                frame = retriever.frame(minOf(1_000_000L, durationMs * 500), minOf(longSide, FRAME_SIDE))
             } finally {
                 runCatching { retriever.release() }
             }
@@ -138,14 +148,25 @@ object VideoShrinker {
         VideoInfo(name, size, durationMs, shortSide, frame)
     }
 
+    /** The frame at [timeUs], at most [side] pixels long: a whole 8K one is too large to draw. */
+    private fun MediaMetadataRetriever.frame(timeUs: Long, side: Int): Bitmap? {
+        val option = MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+        if (side <= 0) return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) return getScaledFrameAtTime(timeUs, option, side, side)
+        val whole = getFrameAtTime(timeUs, option) ?: return null
+        val scale = side.toFloat() / maxOf(whole.width, whole.height)
+        if (scale >= 1f) return whole
+        return whole.scale((whole.width * scale).toInt().coerceAtLeast(1), (whole.height * scale).toInt().coerceAtLeast(1))
+    }
+
     /**
      * The video at [uri] compressed by [plan] into a file of its own, which the caller deletes with
      * [release]. Cancelling stops it. Throws if this phone can't do it.
      */
-    suspend fun compress(context: Context, uri: Uri, name: String, plan: VideoPlan, onProgress: (Float) -> Unit): File {
+    suspend fun compress(context: Context, uri: Uri, plan: VideoPlan, onProgress: (Float) -> Unit): File {
         val folder = File(dir(context), UUID.randomUUID().toString())
         held.add(folder.path)
-        val out = File(folder, mp4Name(name))
+        val out = File(folder, "out.mp4") // not its own name, which may be too long for a file
         try {
             withContext(Dispatchers.IO) { if (!folder.mkdirs()) throw java.io.IOException("No room for the video") }
             // Transformer is used from one thread with a looper: the main one. The work is on its own threads.

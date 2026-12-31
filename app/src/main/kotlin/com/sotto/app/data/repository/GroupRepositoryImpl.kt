@@ -372,6 +372,8 @@ class GroupRepositoryImpl @Inject constructor(
             mediaKind = MediaKind.FILE.wire, mediaMime = file.mime, mediaKey = file.key, mediaName = file.name,
             mediaSize = file.size, mediaState = FileState.UPLOADING.wire, thumbnail = file.thumbnail,
             mediaDurationMs = file.durationMs,
+            // A video's time starts once it's compressed.
+            expiresAt = if (fileDrop.isUncompressed(base.id)) null else base.expiresAt,
         )
         try {
             messageDao.insert(row)
@@ -441,6 +443,23 @@ class GroupRepositoryImpl @Inject constructor(
         val target = row.replyToId?.let { messageDao.getById(it) } ?: return null
         val id = target.groupMessageId ?: return null
         return GroupRef(target.senderId, id)
+    }
+
+    /** When a message of [groupId] sent now disappears. */
+    suspend fun expiryFrom(groupId: String): Long? =
+        groupDao.get(groupId)?.timerMs?.takeIf { it > 0 }?.let { env.now() + it }
+
+    /** Our message [row], which nobody was sent anything of, is gone; the group list shows the one before it. */
+    suspend fun takeBack(row: MessageEntity) = withContext(NonCancellable) {
+        val groupId = row.groupId ?: return@withContext
+        lockFor(groupId).withLock {
+            messageDao.delete(row.id)
+            if (groupDao.get(groupId)?.lastMessageTimestamp != row.timestamp) return@withLock
+            val last = messageDao.getLatest(groupId) ?: return@withLock groupDao.clearPreviewsWithoutMessage()
+            val name = if (last.isOutgoing) "" else nameOf(groupId, last.senderId)
+            val line = if (MessageState.valueOf(last.state).isUnsent) withSender(env.unsentNote(last.isOutgoing), name) else previewWithSender(last, name)
+            groupDao.updatePreview(groupId, line, last.timestamp, 0)
+        }
     }
 
     /** Called by [MessageRepositoryImpl.finishSend] for a group message whose file goes through the store. */

@@ -43,6 +43,7 @@ import com.sotto.app.notification.ChatNotificationManager
 import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.resolve
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -423,16 +424,54 @@ class MessageRepositoryImpl @Inject constructor(
         }
     }
 
-    /** Compresses our video, if that's still to be done. Returns its row as it is then; null once it's gone. */
+    /**
+     * Compresses our video, if that's still to be done. Returns its row as it is then; null when it
+     * mustn't go any more. It disappears after its time from here on, not from when Send was tapped:
+     * it could be gone before it went.
+     */
     private suspend fun compressed(entity: MessageEntity): MessageEntity? {
         if (entity.state != MessageState.SENDING.name || !fileDrop.isUncompressed(entity.id)) return entity
         val key = entity.mediaKey ?: return entity
-        val size = fileDrop.compressQueued(entity.id, key, entity.mediaName ?: "video.mp4", MAX_FILE_BYTES)
-        messageDao.setMediaSize(entity.id, size)
-        fileDrop.forgetVideo(entity.id)
-        // Deleted meanwhile: nothing goes out.
-        return messageDao.getById(entity.id).also { if (it == null) mediaStore.delete(entity.id) }
+        val size = whileItGoes(entity.id) { fileDrop.compressQueued(entity.id, key, MAX_FILE_BYTES) }
+        if (size != null) {
+            messageDao.setCompressed(entity.id, size, if (entity.groupId != null) groups.get().expiryFrom(entity.groupId) else disappearingExpiry())
+            fileDrop.forgetVideo(entity.id)
+        }
+        val now = messageDao.getById(entity.id)
+        if (now == null || MessageState.valueOf(now.state).isUnsent) {
+            fileDrop.forgetVideo(entity.id)
+            mediaStore.delete(entity.id)
+            return null
+        }
+        if (size != null) return now
+        // Blocked meanwhile: it waits for a tap, still to be compressed.
+        messageDao.updateState(entity.id, MessageState.FAILED.name)
+        return null
     }
+
+    /** Runs [block], but stops it (null) once our message [messageId] mustn't go any more: deleted, unsent, or its contact blocked. */
+    private suspend fun <T : Any> whileItGoes(messageId: String, block: suspend () -> T): T? = kotlinx.coroutines.coroutineScope {
+        suspend fun goes(): Boolean {
+            val row = messageDao.getById(messageId) ?: return false
+            return row.state == MessageState.SENDING.name && !isToBlocked(row)
+        }
+        if (!goes()) return@coroutineScope null
+        val work = async { block() }
+        val watch = launch {
+            do kotlinx.coroutines.delay(STILL_GOES_MS) while (goes())
+            work.cancel()
+        }
+        try {
+            work.await()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive() // this job itself was stopped
+            null
+        } finally {
+            watch.cancel()
+        }
+    }
+
+    private suspend fun isToBlocked(entity: MessageEntity) = entity.groupId == null && blockedUserDao.isBlocked(entity.recipientId)
 
     /**
      * Puts our file on the relay's store, once: reserve, upload, confirm. Returns the row as it
@@ -484,34 +523,54 @@ class MessageRepositoryImpl @Inject constructor(
      * ([com.sotto.app.worker.TransferWorker]): the upload (resumable, so it may be
      * stopped), then the message itself, which can't be once the ratchet has moved.
      */
-    override suspend fun finishSend(messageId: String) = kotlinx.coroutines.coroutineScope {
+    override suspend fun finishSend(messageId: String) = cancellable(messageId) { finishSendNow(messageId) }
+
+    override suspend fun compressVideo(messageId: String) = cancellable(messageId) {
+        messageDao.getById(messageId)?.takeIf { it.isOutgoing }?.let { compressed(it) }
+    }
+
+    /** Runs [block], a step of sending our message [messageId], where [cancelSend] can stop it. */
+    private suspend fun cancellable(messageId: String, block: suspend () -> Unit) = kotlinx.coroutines.coroutineScope {
         val job = coroutineContext[kotlinx.coroutines.Job]!!
         finishing[messageId] = job
         try {
-            finishSendNow(messageId)
+            // Looked at only once it's in [finishing]: a cancel sees this one there, or this one sees the cancel.
+            if (messageId !in cancelling) block()
         } finally {
             finishing.remove(messageId, job)
         }
     }
 
-    /** The sends [finishSend] is busy with, by message id. */
+    /** The sends under way in [cancellable], by message id. */
     private val finishing = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
+    /** The messages [cancelSend] is busy with. */
+    private val cancelling: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     override suspend fun cancelSend(messageId: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-        val before = messageDao.getById(messageId) ?: return@withContext
-        if (!before.isOutgoing || before.mediaKind != MediaKind.FILE.wire) return@withContext
+        if (!cancelling.add(messageId)) return@withContext
+        try {
+            cancelSendNow(messageId)
+        } finally {
+            cancelling.remove(messageId)
+        }
+    }
+
+    private suspend fun cancelSendNow(messageId: String) {
+        val before = messageDao.getById(messageId) ?: return
+        if (!before.isOutgoing || before.mediaKind != MediaKind.FILE.wire) return
         // Stopped first, and waited for: a message just going out does, and is unsent after it.
         transfers.cancelUpload(messageId)
         finishing[messageId]?.let {
             it.cancel()
             it.join()
         }
-        val entity = messageDao.getById(messageId) ?: return@withContext
-        if (entity.groupId == null && entity.state == MessageState.SENDING.name && fileDrop.isUncompressed(messageId)) {
-            messageDao.delete(messageId)
+        val entity = messageDao.getById(messageId) ?: return
+        if (entity.state == MessageState.SENDING.name && fileDrop.isUncompressed(messageId)) {
+            if (entity.groupId != null) groups.get().takeBack(entity) else messageDao.delete(messageId)
             fileDrop.forgetVideo(messageId)
             mediaStore.delete(messageId)
-            return@withContext
+            return
         }
         // A message still being sent can't be unsent (Unsend.kt): this one no longer is.
         messageDao.claimState(messageId, MessageState.SENDING.name, MessageState.FAILED.name)
@@ -536,6 +595,7 @@ class MessageRepositoryImpl @Inject constructor(
             return
         }
         if (entity.state != MessageState.SENDING.name) return
+        if (failedAsBlocked(entity)) return
         if (entity.mediaKind == MediaKind.FILE.wire && entity.attachmentId == null && mayOfferDirect(entity.recipientId)) {
             sendFileDirectFirst(entity, me, token)
             return
@@ -550,7 +610,15 @@ class MessageRepositoryImpl @Inject constructor(
             if (entity.mediaKind != MediaKind.PHOTO.wire || !isFinalRefusal(e)) throw e
             dropHd(entity)
         }
+        if (failedAsBlocked(ready)) return
         sendEnvelope(ready, me, wirePayload(ready, me))
+    }
+
+    /** True when [entity]'s contact was blocked since Send was tapped: it doesn't go, and waits for a tap. */
+    private suspend fun failedAsBlocked(entity: MessageEntity): Boolean {
+        if (!isToBlocked(entity)) return false
+        messageDao.updateState(entity.id, MessageState.FAILED.name)
+        return true
     }
 
     /** Forgets a photo's HD copy: its file, its key and its place in the store. A GIF's was the moving one: it's a still now. */
@@ -1009,7 +1077,8 @@ class MessageRepositoryImpl @Inject constructor(
             plaintext = plaintext,
             state = MessageState.SENDING.name,
             timestamp = now,
-            expiresAt = disappearingExpiry(),
+            // A video's time starts once it's compressed ([compressed]).
+            expiresAt = if (file != null && fileDrop.isUncompressed(messageId)) null else disappearingExpiry(),
             isOutgoing = true,
             // Only a message of this chat; never a reply to a reply's quote of something else.
             replyToId = replyTo?.takeIf { it.conversationId == conversationId }?.id,
@@ -2639,6 +2708,8 @@ class MessageRepositoryImpl @Inject constructor(
          * Largest file sent: padded (Padmé rounds to 2 MiB steps here) and encrypted it stays
          * within the relay's 100 MiB (ATTACHMENT_MAX_BYTES); a test checks the sum.
          */
+        /** How often a video being compressed asks whether its message still goes. */
+        private const val STILL_GOES_MS = 2_000L
         const val MAX_FILE_BYTES = 98L * 1024 * 1024
         /** How many of our own newest messages a received reply's original is looked for in. */
         private const val OWN_REPLY_SEARCH_LIMIT = 5_000

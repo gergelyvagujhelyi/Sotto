@@ -238,8 +238,9 @@
     <string name="chat_file_sending_percent">Sending %1$d%%</string>
     <string name="chat_file_downloading_percent">Downloading %1$d%%</string>
     <string name="chat_file_cancel">Cancel sending</string>
+    <string name="chat_file_cancelling">Cancelling…</string>
     <string name="chat_file_compressing_percent">Compressing %1$d%%</string>
-    <string name="chat_file_not_compressed">Not sent: couldn\'t be compressed</string>
+    <string name="chat_file_not_compressed">Not sent: video not compressed</string>
     <string name="chat_file_waiting_upload">Waiting to send…</string>
     <string name="chat_file_not_uploaded">Not sent</string>
     <string name="chat_file_waiting_download">Waiting to download…</string>

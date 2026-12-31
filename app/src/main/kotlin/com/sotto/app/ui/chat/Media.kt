@@ -253,7 +253,7 @@ private fun FileCard(message: Message, contentColor: Color) {
         media.mime.startsWith("image/") -> Icons.Rounded.Image
         else -> Icons.Rounded.Description
     }
-    val status = when {
+    val shown = when {
         uncompressed && message.state == com.sotto.app.domain.model.MessageState.FAILED -> stringResource(R.string.chat_file_not_compressed)
         uncompressed && progress != null -> stringResource(R.string.chat_file_compressing_percent, (progress * 100).toInt())
         progress != null && message.isOutgoing -> stringResource(R.string.chat_file_sending_percent, (progress * 100).toInt())
@@ -275,6 +275,13 @@ private fun FileCard(message: Message, contentColor: Color) {
     // On its way: the circle shows how far it is, and its cross stops it.
     val cancellable = message.isOutgoing && message.shownState == com.sotto.app.domain.model.MessageState.SENDING &&
         (state == com.sotto.app.domain.model.FileState.UPLOADING || state == com.sotto.app.domain.model.FileState.DIRECT)
+    // The cross was tapped; it may take a moment, as a message just going out isn't stopped halfway.
+    var cancelling by remember(message.id, message.state) { mutableStateOf(false) }
+    val cancel = {
+        cancelling = true
+        host.onCancelSend(message)
+    }
+    val status = if (cancelling && cancellable) stringResource(R.string.chat_file_cancelling) else shown
     // Our own file is on this phone from the start: it opens while it's still being sent, but not
     // a video before it's compressed.
     val tappable = (message.isOutgoing && !uncompressed) || (
@@ -304,7 +311,7 @@ private fun FileCard(message: Message, contentColor: Color) {
                 contentAlignment = Alignment.Center,
             ) {
                 if (cancellable) {
-                    CancelCircle(progress, Color.White, Modifier.fillMaxSize()) { host.onCancelSend(message) }
+                    CancelCircle(progress, cancelling, Color.White, Modifier.fillMaxSize(), cancel)
                 } else if (progress != null) {
                     CircularProgressIndicator(progress = { progress }, modifier = Modifier.size(32.dp), strokeWidth = 3.dp, color = Color.White)
                 } else {
@@ -363,7 +370,7 @@ private fun FileCard(message: Message, contentColor: Color) {
             contentAlignment = Alignment.Center,
         ) {
             if (cancellable) {
-                CancelCircle(progress, contentColor, Modifier.fillMaxSize()) { host.onCancelSend(message) }
+                CancelCircle(progress, cancelling, contentColor, Modifier.fillMaxSize(), cancel)
             } else if (progress != null) {
                 CircularProgressIndicator(progress = { progress }, modifier = Modifier.size(28.dp), strokeWidth = 3.dp, color = contentColor)
             } else {
@@ -395,21 +402,21 @@ private fun FileCard(message: Message, contentColor: Color) {
 
 /** A circle that fills with [progress], or turns while there's none to show, with a cross that stops it. */
 @Composable
-private fun CancelCircle(progress: Float?, color: Color, modifier: Modifier = Modifier, onCancel: () -> Unit) {
+private fun CancelCircle(progress: Float?, cancelling: Boolean, color: Color, modifier: Modifier = Modifier, onCancel: () -> Unit) {
     Box(
         modifier
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onCancel),
+            .clickable(enabled = !cancelling, role = Role.Button, onClick = onCancel),
         contentAlignment = Alignment.Center,
     ) {
         val ring = Modifier.fillMaxSize().padding(3.dp)
         val track = color.copy(alpha = 0.25f)
-        if (progress != null && progress > 0f) {
+        if (progress != null && progress > 0f && !cancelling) {
             CircularProgressIndicator(progress = { progress }, modifier = ring, strokeWidth = 3.dp, color = color, trackColor = track)
         } else {
             CircularProgressIndicator(modifier = ring, strokeWidth = 3.dp, color = color, trackColor = track)
         }
-        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.chat_file_cancel), tint = color, modifier = Modifier.size(22.dp))
+        if (!cancelling) Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.chat_file_cancel), tint = color, modifier = Modifier.size(22.dp))
     }
 }
 

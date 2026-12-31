@@ -61,4 +61,10 @@ class VideoChoiceTest {
     fun `a size nobody tells doesn't stop it`() {
         assertTrue((choose(size = -1, seconds = 40) as VideoChoice.Compress).originalFits)
     }
+
+    @Test
+    fun `one that came out too large is planned to fit the next time`() {
+        val next = VideoPlan(480, 600_000, 90_000_000).smaller(madeBytes = 120_000_000, maxBytes = 100_000_000)
+        assertEquals(VideoPlan(480, 450_000, 90_000_000), next)
+    }
 }

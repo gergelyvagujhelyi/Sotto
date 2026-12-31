@@ -249,15 +249,15 @@ class DirectFileTransferTest {
         var waiting = true
         every { fileDrop.isUncompressed("f1") } answers { waiting }
         every { fileDrop.forgetVideo("f1") } answers { waiting = false }
-        coEvery { messageDao.setMediaSize(any(), any()) } answers {
-            rows.computeIfPresent(firstArg()) { _, r -> r.copy(mediaSize = secondArg()) }
+        coEvery { messageDao.setCompressed(any(), any(), any()) } answers {
+            rows.computeIfPresent(firstArg()) { _, r -> r.copy(mediaSize = secondArg(), expiresAt = thirdArg()) }
         }
     }
 
     @Test
     fun `a video is compressed before its message goes, which tells its real size`() = runTest {
         queuedVideo()
-        coEvery { fileDrop.compressQueued("f1", any(), "v.mp4", any()) } answers {
+        coEvery { fileDrop.compressQueued("f1", any(), any()) } answers {
             assertTrue("nothing went yet: $sent", sent.isEmpty())
             4321L
         }
@@ -273,7 +273,7 @@ class DirectFileTransferTest {
     @Test
     fun `a video that couldn't be compressed isn't sent, and can be tried again`() = runTest {
         queuedVideo()
-        coEvery { fileDrop.compressQueued(any(), any(), any(), any()) } throws
+        coEvery { fileDrop.compressQueued(any(), any(), any()) } throws
             com.sotto.app.data.media.VideoNotCompressedException(java.io.IOException("no encoder"))
 
         assertTrue(runCatching { repo.finishSend("f1") }.exceptionOrNull() is com.sotto.app.data.media.VideoNotCompressedException)
@@ -285,7 +285,7 @@ class DirectFileTransferTest {
     @Test
     fun `a video whose message is deleted while it's compressed isn't sent`() = runTest {
         queuedVideo()
-        coEvery { fileDrop.compressQueued(any(), any(), any(), any()) } answers {
+        coEvery { fileDrop.compressQueued(any(), any(), any()) } answers {
             rows.remove("f1")
             4321L
         }
@@ -301,7 +301,7 @@ class DirectFileTransferTest {
     fun `cancelled while it's compressed, a video's message is gone, and nothing went out`() = runTest {
         queuedVideo()
         coEvery { messageDao.delete("f1") } answers { rows.remove("f1") }
-        coEvery { fileDrop.compressQueued(any(), any(), any(), any()) } coAnswers { awaitCancellation() }
+        coEvery { fileDrop.compressQueued(any(), any(), any()) } coAnswers { awaitCancellation() }
         val job = launch { runCatching { repo.finishSend("f1") } }
         runCurrent()
 
@@ -313,6 +313,67 @@ class DirectFileTransferTest {
         assertTrue("$sent", sent.isEmpty())
         verify { transfers.cancelUpload("f1") }
         verify { fileDrop.forgetVideo("f1") }
+    }
+
+    @Test
+    fun `a video whose chat is deleted stops being compressed`() = runTest {
+        queuedVideo()
+        coEvery { fileDrop.compressQueued(any(), any(), any()) } coAnswers { awaitCancellation() }
+        val job = launch { repo.compressVideo("f1") }
+        runCurrent()
+        assertFalse(job.isCompleted)
+
+        rows.remove("f1")
+        advanceUntilIdle()
+
+        assertTrue("it ended, it wasn't stopped", job.isCompleted && !job.isCancelled)
+        verify { fileDrop.forgetVideo("f1") }
+    }
+
+    @Test
+    fun `a video for someone blocked while it's compressed doesn't go, and can be tried again`() = runTest {
+        queuedVideo()
+        coEvery { messageDao.updateState(any(), any()) } answers { rows.computeIfPresent(firstArg()) { _, r -> r.copy(state = secondArg()) } }
+        coEvery { fileDrop.compressQueued(any(), any(), any()) } coAnswers { awaitCancellation() }
+        val job = launch { repo.finishSend("f1") }
+        runCurrent()
+
+        coEvery { blockedUserDao.isBlocked("peer") } returns true
+        advanceUntilIdle()
+
+        assertTrue(job.isCompleted && !job.isCancelled)
+        assertEquals("FAILED", rows["f1"]?.state)
+        assertTrue("$sent", sent.isEmpty())
+        verify(exactly = 0) { fileDrop.forgetVideo(any()) }
+    }
+
+    @Test
+    fun `someone blocked while their file goes up isn't sent its message`() = runTest {
+        rows["f1"] = outgoing
+        every { settings.getPrivacySettings() } returns flowOf(PrivacySettings(directCalls = false))
+        coEvery { messageDao.updateState(any(), any()) } answers { rows.computeIfPresent(firstArg()) { _, r -> r.copy(state = secondArg()) } }
+        coEvery { fileDrop.upload(any(), any()) } answers { coEvery { blockedUserDao.isBlocked("peer") } returns true }
+
+        repo.finishSend("f1")
+
+        assertEquals("FAILED", rows["f1"]?.state)
+        assertTrue("$sent", sent.isEmpty())
+    }
+
+    @Test
+    fun `a job that starts while its message is being cancelled does nothing`() = runTest {
+        queuedVideo()
+        coEvery { messageDao.delete("f1") } answers {
+            // The job gets going in the middle of it.
+            kotlinx.coroutines.runBlocking { repo.finishSend("f1") }
+            rows.remove("f1")
+        }
+
+        repo.cancelSend("f1")
+
+        coVerify(exactly = 0) { fileDrop.compressQueued(any(), any(), any()) }
+        assertTrue("$sent", sent.isEmpty())
+        assertEquals(null, rows["f1"])
     }
 
     @Test

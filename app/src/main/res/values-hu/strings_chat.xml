@@ -228,8 +228,9 @@
     <string name="chat_file_sending_percent">Küldés: %1$d%%</string>
     <string name="chat_file_downloading_percent">Letöltés: %1$d%%</string>
     <string name="chat_file_cancel">Küldés megszakítása</string>
+    <string name="chat_file_cancelling">Megszakítás…</string>
     <string name="chat_file_compressing_percent">Tömörítés %1$d%%</string>
-    <string name="chat_file_not_compressed">Nincs elküldve: nem sikerült tömöríteni</string>
+    <string name="chat_file_not_compressed">Nincs elküldve: a videó nincs tömörítve</string>
     <string name="chat_file_waiting_upload">Küldésre vár…</string>
     <string name="chat_file_not_uploaded">Nincs elküldve</string>
     <string name="chat_file_waiting_download">Letöltésre vár…</string>

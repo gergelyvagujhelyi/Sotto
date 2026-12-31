@@ -120,9 +120,12 @@ interface MessageRepository {
 
     /**
      * Stops our file on its way. A video not compressed yet has gone nowhere: its message is simply
-     * gone. Any other is unsent, as its message may be on the relay already.
+     * gone, in a group too. Any other is unsent, as its message may be on the relay already.
      */
     suspend fun cancelSend(messageId: String) {}
+
+    /** Compresses the video of our message, before [finishSend] sends it; nothing if that's done. */
+    suspend fun compressVideo(messageId: String) {}
 
     /** The messages whose video isn't compressed yet. */
     val uncompressedVideos: kotlinx.coroutines.flow.StateFlow<Set<String>> get() = kotlinx.coroutines.flow.MutableStateFlow(emptySet())

@@ -533,9 +533,13 @@ interface MessageDao {
     )
     suspend fun getOutgoingFilesUnderway(): List<MessageEntity>
 
-    /** A video's size, once it's compressed: a guess stood there. */
-    @Query("UPDATE messages SET mediaSize = :size WHERE id = :messageId AND state NOT IN ('UNSENDING', 'UNSENT')")
-    suspend fun setMediaSize(messageId: String, size: Long)
+    /** The newest message of a chat or group, not a line about the group. */
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND state != 'GROUP_EVENT' ORDER BY timestamp DESC, rowid DESC LIMIT 1")
+    suspend fun getLatest(conversationId: String): MessageEntity?
+
+    /** A video is compressed: its real size, where a guess stood, and when it disappears, which counts from now. */
+    @Query("UPDATE messages SET mediaSize = :size, expiresAt = :expiresAt WHERE id = :messageId AND state NOT IN ('UNSENDING', 'UNSENT')")
+    suspend fun setCompressed(messageId: String, size: Long, expiresAt: Long?)
 
     @Query("UPDATE messages SET attachmentId = :attachmentId WHERE id = :messageId")
     suspend fun setAttachmentId(messageId: String, attachmentId: String?)

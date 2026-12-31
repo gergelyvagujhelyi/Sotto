@@ -14,6 +14,7 @@ import com.sotto.app.media.VideoShrinker
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,6 +74,34 @@ class FileDrop @Inject constructor(
         _progress.update { if (value == null) it - messageId else it + (messageId to value) }
     }
 
+    /** An encoder may go over the bit rate it was given: then again, with less. */
+    private suspend fun compressToFit(messageId: String, video: QueuedVideos.Video, maxBytes: Long): File {
+        var plan = video.plan
+        repeat(2) {
+            val made = VideoShrinker.compress(context, video.uri, plan) { report(messageId, it) }
+            if (made.length() <= maxBytes) return made
+            plan = plan.smaller(made.length(), maxBytes)
+            VideoShrinker.release(made)
+        }
+        return VideoShrinker.compress(context, video.uri, plan) { report(messageId, it) }
+    }
+
+    /** Runs [block]; closes the connection if it's cancelled, as a write or read on a dead network doesn't end by itself. */
+    private suspend fun <T> HttpURLConnection.closedOnCancel(block: suspend () -> T): T = kotlinx.coroutines.coroutineScope {
+        val watch = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                disconnect()
+            }
+        }
+        try {
+            block()
+        } finally {
+            watch.cancel()
+        }
+    }
+
     /** One video at a time: a phone has few encoders. */
     private val compressing = kotlinx.coroutines.sync.Mutex()
     private val queuedVideos by lazy { QueuedVideos(context) }
@@ -105,12 +134,12 @@ class FileDrop @Inject constructor(
      * Compresses the video [queueVideo] noted into this message's file, encrypted with [key], and
      * returns its size. Stopped or failed, it starts over the next time. [forgetVideo] comes after.
      */
-    suspend fun compressQueued(messageId: String, key: ByteArray, name: String, maxBytes: Long): Long = compressing.withLock {
+    suspend fun compressQueued(messageId: String, key: ByteArray, maxBytes: Long): Long = compressing.withLock {
         val video = queuedVideos.get(messageId) ?: throw VideoNotCompressedException(IOException("Nothing is known of it"))
         report(messageId, 0f)
         try {
             val made = try {
-                VideoShrinker.compress(context, video.uri, name, video.plan) { report(messageId, it) }
+                compressToFit(messageId, video, maxBytes)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -376,20 +405,22 @@ class FileDrop @Inject constructor(
                         connection.readTimeout = 60_000
                         connection.setFixedLengthStreamingMode(length)
                         raf.seek(offset)
-                        connection.outputStream.use { out ->
-                            var left = length
-                            while (left > 0) {
-                                ensureActive() // cancelled: not the rest of it first
-                                val n = raf.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
-                                if (n < 0) throw IOException("File shorter than expected")
-                                out.write(buffer, 0, n)
-                                left -= n
-                                report(name, (offset + length - left).toFloat() / total)
+                        connection.closedOnCancel {
+                            connection.outputStream.use { out ->
+                                var left = length
+                                while (left > 0) {
+                                    ensureActive() // cancelled: not the rest of it first
+                                    val n = raf.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                                    if (n < 0) throw IOException("File shorter than expected")
+                                    out.write(buffer, 0, n)
+                                    left -= n
+                                    report(name, (offset + length - left).toFloat() / total)
+                                }
                             }
+                            val code = connection.responseCode
+                            if (code !in 200..299) throw IOException("Part $number refused ($code)")
+                            etags[number] = connection.getHeaderField("ETag") ?: throw IOException("No ETag for part $number")
                         }
-                        val code = connection.responseCode
-                        if (code !in 200..299) throw IOException("Part $number refused ($code)")
-                        etags[number] = connection.getHeaderField("ETag") ?: throw IOException("No ETag for part $number")
                         save()
                     } finally {
                         connection.disconnect()
@@ -419,16 +450,18 @@ class FileDrop @Inject constructor(
             connection.readTimeout = 60_000
             connection.setFixedLengthStreamingMode(total)
             report(messageId, 0f)
-            file.inputStream().use { input ->
-                connection.outputStream.use { output ->
-                    copy(input, output) { done ->
-                        ensureActive()
-                        report(messageId, done.toFloat() / total)
+            connection.closedOnCancel {
+                file.inputStream().use { input ->
+                    connection.outputStream.use { output ->
+                        copy(input, output) { done ->
+                            ensureActive()
+                            report(messageId, done.toFloat() / total)
+                        }
                     }
                 }
+                val code = connection.responseCode
+                if (code !in 200..299) throw IOException("Upload refused ($code)")
             }
-            val code = connection.responseCode
-            if (code !in 200..299) throw IOException("Upload refused ($code)")
         } finally {
             connection.disconnect()
             report(messageId, null)
