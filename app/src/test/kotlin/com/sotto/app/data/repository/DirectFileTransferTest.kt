@@ -402,6 +402,57 @@ class DirectFileTransferTest {
         assertEquals(true, ran)
     }
 
+    private fun states() {
+        coEvery { messageDao.claimState(any(), any(), any()) } answers {
+            val row = rows[firstArg()]
+            if (row?.state == secondArg<String>()) { rows[row.id] = row.copy(state = thirdArg()); 1 } else 0
+        }
+        coEvery { messageDao.claimUnsend("f1", any(), any(), any()) } answers {
+            rows["f1"] = rows.getValue("f1").copy(state = "UNSENDING")
+            true
+        }
+        every { settings.getPrivacySettings() } returns flowOf(PrivacySettings(directCalls = false))
+    }
+
+    @Test
+    fun `an upload the user cancelled ends quietly, whatever it ends with`() = runTest {
+        rows["f1"] = outgoing
+        states()
+        coEvery { fileDrop.upload(any(), any()) } coAnswers {
+            try { awaitCancellation() } catch (_: kotlinx.coroutines.CancellationException) { throw java.io.IOException("Socket closed") }
+        }
+        var ended: Result<Unit>? = null
+        launch { ended = runCatching { repo.finishSend("f1") } }
+        runCurrent()
+
+        repo.cancelSend("f1")
+        advanceUntilIdle()
+
+        assertTrue("$ended", ended?.isSuccess == true)
+        assertEquals("UNSENT", rows["f1"]?.state)
+    }
+
+    @Test
+    fun `a connection closed under an upload is a failure, not the user's cancel`() = runTest {
+        rows["f1"] = outgoing
+        states()
+        coEvery { fileDrop.upload(any(), any()) } throws kotlinx.coroutines.CancellationException("Client closed")
+
+        assertTrue(runCatching { repo.finishSend("f1") }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+    }
+
+    @Test
+    fun `a file not out yet is being sent again when cancelling fails`() = runTest {
+        rows["f1"] = outgoing
+        states()
+        coEvery { messageDao.claimUnsend("f1", any(), any(), any()) } throws java.io.IOException("disk")
+
+        assertTrue(runCatching { repo.cancelSend("f1") }.isFailure)
+
+        assertEquals("SENDING", rows["f1"]?.state)
+        verify { transfers.upload("f1") }
+    }
+
     @Test
     fun `someone blocked while their file goes up isn't sent its message`() = runTest {
         rows["f1"] = outgoing

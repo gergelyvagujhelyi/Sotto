@@ -82,10 +82,6 @@ class TransferWorker @AssistedInject constructor(
             // Stopped by WorkManager (constraints, quota, the app stopped): it runs again later.
             // A timeout inside the transfer leaves the job active and is a failure like any other.
             ensureActive()
-            // The user cancelled the send (cancelSend), which sees to its message: not a failure.
-            if (upload && e is kotlinx.coroutines.CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) {
-                return@coroutineScope Result.failure()
-            }
             Log.w(TAG, "Transfer failed (attempt ${runAttemptCount + 1}): ${e.message}")
             // The relay said no for good (no storage, too large, allowance used up): no retries.
             // A direct transfer that failed has said so; the store is the fallback, not a retry.

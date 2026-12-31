@@ -561,17 +561,32 @@ class MessageRepositoryImpl @Inject constructor(
         return goesOn
     }
 
-    /** Runs [block], a step of sending our message [messageId], where [cancelSend] can stop it. */
-    private suspend fun cancellable(messageId: String, block: suspend () -> Unit) = kotlinx.coroutines.coroutineScope {
-        val job = coroutineContext[kotlinx.coroutines.Job]!!
-        finishing[messageId] = job
+    /** Runs [block], a step of sending our message [messageId], where [cancelSend] can stop it: that ends it quietly. */
+    private suspend fun cancellable(messageId: String, block: suspend () -> Unit) {
+        var step: kotlinx.coroutines.Job? = null
         try {
-            // Looked at only once it's in [finishing]: a cancel sees this one there, or this one sees the cancel.
-            if (messageId !in cancelling) block()
+            kotlinx.coroutines.coroutineScope {
+                val job = coroutineContext[kotlinx.coroutines.Job]!!
+                step = job
+                finishing[messageId] = job
+                try {
+                    // Looked at only once it's in [finishing]: a cancel sees this one there, or this one sees the cancel.
+                    if (messageId !in cancelling) block()
+                } finally {
+                    finishing.remove(messageId, job)
+                }
+            }
+        } catch (e: Exception) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            // Not told by [e]: a stopped upload may end with an I/O error, and a lost connection with a cancellation.
+            if (step !in stopped) throw e
         } finally {
-            finishing.remove(messageId, job)
+            step?.let(stopped::remove)
         }
     }
+
+    /** The steps in [cancellable] that [cancelSend] stopped. */
+    private val stopped: MutableSet<kotlinx.coroutines.Job> = ConcurrentHashMap.newKeySet()
 
     /** The sends under way in [cancellable], by message id. */
     private val finishing = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
@@ -599,18 +614,27 @@ class MessageRepositoryImpl @Inject constructor(
         // Stopped first, and waited for: a message just going out does, and is unsent after it.
         transfers.cancelUpload(messageId)
         finishing[messageId]?.let {
+            stopped += it
             it.cancel()
             it.join()
         }
         val entity = messageDao.getById(messageId) ?: return
         if (takeBackUncompressed(entity)) return
         // A message still being sent can't be unsent (Unsend.kt): this one no longer is.
-        messageDao.claimState(messageId, MessageState.SENDING.name, MessageState.FAILED.name)
+        val claimed = messageDao.claimState(messageId, MessageState.SENDING.name, MessageState.FAILED.name) == 1
+        // Out of the group: nobody there can be told anything. It's stopped, and shows as not sent.
+        if (entity.groupId != null && !groups.get().isMember(entity.groupId)) return
         try {
-            unsend(messageId)
-        } catch (_: IllegalStateException) {
-            // A receipt changed its state at that moment: once more, from the new one.
-            unsend(messageId)
+            try {
+                unsend(messageId)
+            } catch (_: IllegalStateException) {
+                // A receipt changed its state at that moment: once more, from the new one.
+                unsend(messageId)
+            }
+        } catch (e: Exception) {
+            // It goes on ([cancelSend]), so it's being sent again.
+            if (claimed) messageDao.claimState(messageId, MessageState.FAILED.name, MessageState.SENDING.name)
+            throw e
         }
     }
 
