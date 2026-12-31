@@ -200,6 +200,7 @@ fun GroupChatScreen(
         onSendVideo = viewModel::sendVideo,
         checkMediaAllowed = { status == GroupStatus.ACTIVE },
         onFileTap = viewModel::onFileTap,
+        onOpenWith = viewModel::onOpenWith,
         onCancelSend = viewModel::cancelSend,
         fileProgress = fileProgress,
         uncompressedVideos = uncompressedVideos,

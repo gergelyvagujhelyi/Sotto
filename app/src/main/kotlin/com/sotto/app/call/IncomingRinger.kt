@@ -18,6 +18,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -75,6 +78,7 @@ class IncomingRinger @Inject constructor(
     /** Start ringing (no-op while already ringing). */
     @Synchronized
     fun start() {
+        _ringing.value = true
         if (ringtone != null || vibrating) return
         val audio = context.getSystemService(AudioManager::class.java)
         val notifications = context.getSystemService(NotificationManager::class.java)
@@ -127,6 +131,7 @@ class IncomingRinger @Inject constructor(
 
     @Synchronized
     fun stop() {
+        _ringing.value = false
         ringtone?.let { runCatching { it.stop() } }
         ringtone = null
         if (vibrating) {
@@ -135,10 +140,15 @@ class IncomingRinger @Inject constructor(
         }
     }
 
-    private companion object {
-        const val TAG = "IncomingRinger"
+    companion object {
+        private const val TAG = "IncomingRinger"
+        private val _ringing = MutableStateFlow(false)
+
+        /** Whether a call is ringing here: a video being watched then stops. */
+        val ringing: StateFlow<Boolean> = _ringing.asStateFlow()
+
         /** Off, on: one second each, like a phone call. */
-        val VIBRATION_PATTERN = longArrayOf(0, 1_000, 1_000)
+        private val VIBRATION_PATTERN = longArrayOf(0, 1_000, 1_000)
     }
 }
 

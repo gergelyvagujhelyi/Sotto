@@ -47,7 +47,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -83,6 +82,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.sotto.app.R
+import com.sotto.app.call.IncomingRinger
 import com.sotto.app.data.media.EncryptedMedia
 import com.sotto.app.domain.model.FileState
 import com.sotto.app.domain.model.MediaKind
@@ -90,11 +90,11 @@ import com.sotto.app.domain.model.Message
 import com.sotto.app.media.EncryptedDataSource
 import com.sotto.app.media.PhotoSaver
 import com.sotto.app.media.VideoSaver
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** A video whose file is on this phone: a tap plays it. (Ours is from the start; one that didn't go out is sent again by a tap.) */
 internal val Message.playsHere: Boolean
@@ -250,6 +250,10 @@ internal fun VideoViewer(
         }
     }
     playback?.let { current ->
+        // A ringing call isn't always a screen of its own, and its ringtone doesn't stop other sound.
+        LaunchedEffect(current) {
+            IncomingRinger.ringing.collect { if (it) current.player.pause() }
+        }
         LaunchedEffect(current, current.playing) {
             while (current.playing) {
                 positionMs = current.player.currentPosition
@@ -423,6 +427,10 @@ private fun SaveButton(message: Message, saver: VideoSaving, onTap: () -> Unit) 
 
 private tailrec fun Context.activity(): Activity? = this as? Activity ?: (this as? ContextWrapper)?.baseContext?.activity()
 
+/** The videos being saved, by message id, and what saves them: neither goes with the screen when the phone is turned. */
+private val videosBeingSaved = mutableStateListOf<String>()
+private val savingScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
 /** Saves videos; [saving] holds the messages whose video is on its way out. */
 internal class VideoSaving(val saving: List<String>, val save: (Message) -> Unit)
 
@@ -434,8 +442,7 @@ internal class VideoSaving(val saving: List<String>, val save: (Message) -> Unit
 internal fun rememberVideoSaver(host: ChatMedia): VideoSaving {
     val context = LocalContext.current.applicationContext
     val res = LocalResources.current
-    val scope = rememberCoroutineScope()
-    val saving = remember { mutableStateListOf<String>() }
+    val saving = videosBeingSaved
     var pickingId by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun say(text: Int) = Toast.makeText(context, res.getString(text), Toast.LENGTH_SHORT).show()
@@ -443,17 +450,15 @@ internal fun rememberVideoSaver(host: ChatMedia): VideoSaving {
     fun save(id: String, savedText: Int, write: suspend (EncryptedMedia?) -> Boolean) {
         if (id in saving) return
         saving.add(id)
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            withContext(NonCancellable) {
-                val saved = try {
-                    write(host.encryptedFile(id))
-                } catch (_: Exception) {
-                    false
-                } finally {
-                    saving.remove(id)
-                }
-                say(if (saved) savedText else R.string.chat_error_video_not_saved)
+        savingScope.launch {
+            val saved = try {
+                write(host.encryptedFile(id))
+            } catch (_: Exception) {
+                false
+            } finally {
+                saving.remove(id)
             }
+            say(if (saved) savedText else R.string.chat_error_video_not_saved)
         }
     }
 

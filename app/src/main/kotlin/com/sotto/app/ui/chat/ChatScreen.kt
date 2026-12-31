@@ -411,6 +411,7 @@ fun ChatScreen(
         onSendVideo = { gated { viewModel.sendVideo() } },
         checkMediaAllowed = viewModel::checkMediaAllowed,
         onFileTap = viewModel::onFileTap,
+        onOpenWith = viewModel::onOpenWith,
         onCancelSend = viewModel::cancelSend,
         fileProgress = fileProgress,
         uncompressedVideos = uncompressedVideos,
@@ -611,6 +612,8 @@ fun ChatContent(
     checkMediaAllowed: () -> Boolean = { true },
     /** A file's bubble was tapped. */
     onFileTap: (Message) -> Unit = {},
+    /** Open a video in another app instead. */
+    onOpenWith: (Message) -> Unit = {},
     /** The cross on a file of ours that's on its way. */
     onCancelSend: (Message, () -> Unit) -> Unit = { _, _ -> },
     fileProgress: Map<String, Float> = emptyMap(),
@@ -694,7 +697,7 @@ fun ChatContent(
                     shown, encryptedFile, videoSaver,
                     onOpenWith = {
                         viewingVideo = null
-                        fileTap.value(shown)
+                        onOpenWith(shown)
                     },
                     onDismiss = { viewingVideo = null },
                 )

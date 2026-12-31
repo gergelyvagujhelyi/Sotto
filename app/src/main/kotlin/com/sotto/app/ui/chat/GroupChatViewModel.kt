@@ -401,6 +401,28 @@ class GroupChatViewModel @Inject constructor(
         }
     }
 
+    /** Decrypts a file on this phone and hands it to an app that opens it. */
+    private suspend fun openInAnotherApp(message: Message) {
+        val file = messageRepository.decryptFileForOpening(message.id)
+        if (file == null) {
+            _error.value = UiText.res(R.string.chat_error_file_not_here)
+            return
+        }
+        _openFile.tryEmit(ChatViewModel.OpenedFile(file, message.media?.mime.orEmpty().ifBlank { "application/octet-stream" }))
+    }
+
+    /** The video viewer's button: the file is opened, whatever a tap on its bubble would do now. */
+    fun onOpenWith(message: Message) {
+        viewModelScope.launch {
+            try {
+                openInAnotherApp(message)
+            } catch (e: Exception) {
+                Log.w(TAG, "File failed: ${e.message}")
+                _error.value = UiText.res(R.string.chat_error_download_failed)
+            }
+        }
+    }
+
     /** A file's bubble was tapped: download it, or open it once it's on this phone. */
     fun onFileTap(message: Message) {
         val media = message.media ?: return
@@ -411,12 +433,7 @@ class GroupChatViewModel @Inject constructor(
                     return@launch
                 }
                 if (media.kind == MediaKind.PHOTO) return@launch
-                val file = messageRepository.decryptFileForOpening(message.id)
-                if (file == null) {
-                    _error.value = UiText.res(R.string.chat_error_file_not_here)
-                    return@launch
-                }
-                _openFile.tryEmit(ChatViewModel.OpenedFile(file, media.mime.ifBlank { "application/octet-stream" }))
+                openInAnotherApp(message)
             } catch (e: Exception) {
                 Log.w(TAG, "File failed: ${e.message}")
                 _error.value = UiText.res(R.string.chat_error_download_failed)
