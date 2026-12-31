@@ -16,8 +16,11 @@ import java.io.File
  * each is and how to compress it, by message id. On disk, so it goes on after the app was ended.
  */
 internal class QueuedVideos(private val context: Context) {
-    /** [failed]: how often compressing it failed since the last tap on send or retry. */
-    class Video(val uri: Uri, val plan: VideoPlan, val failed: Int = 0)
+    /**
+     * Since the last tap on send or retry: how often compressing it [failed], and how often it was
+     * [started] without coming to an end (Android stopped it, or the app ended, perhaps because of it).
+     */
+    data class Video(val uri: Uri, val plan: VideoPlan, val failed: Int = 0, val started: Int = 0)
 
     private val dir get() = folder(context)
     private val _ids by lazy { MutableStateFlow(dir.list().orEmpty().toSet()) }
@@ -30,14 +33,14 @@ internal class QueuedVideos(private val context: Context) {
         _ids.update { it + id }
     }
 
-    fun setFailed(id: String, failed: Int) {
+    fun setTries(id: String, failed: Int, started: Int) {
         val video = get(id) ?: return
-        write(id, Video(video.uri, video.plan, failed))
+        write(id, video.copy(failed = failed, started = started))
     }
 
     private fun write(id: String, video: Video) {
         dir.mkdirs()
-        val json = JSONObject().put("uri", video.uri.toString()).put("bitrate", video.plan.videoBitrate).put("bytes", video.plan.estimatedBytes).put("failed", video.failed)
+        val json = JSONObject().put("uri", video.uri.toString()).put("bitrate", video.plan.videoBitrate).put("bytes", video.plan.estimatedBytes).put("failed", video.failed).put("started", video.started)
         video.plan.shortSide?.let { json.put("side", it) }
         File(dir, id).writeText(json.toString())
     }
@@ -48,6 +51,7 @@ internal class QueuedVideos(private val context: Context) {
             Uri.parse(json.getString("uri")),
             VideoPlan(json.optInt("side").takeIf { it > 0 }, json.getInt("bitrate"), json.getLong("bytes")),
             json.optInt("failed"),
+            json.optInt("started"),
         )
     }.getOrNull()
 

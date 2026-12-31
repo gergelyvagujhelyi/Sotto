@@ -136,6 +136,12 @@ class FileDrop @Inject constructor(
      */
     suspend fun compressQueued(messageId: String, key: ByteArray, maxBytes: Long): Long = compressing.withLock {
         val video = queuedVideos.get(messageId) ?: throw VideoNotCompressedException(IOException("Nothing is known of it"), again = false)
+        // It never came to an end: not again and again, from the start each time.
+        if (video.started >= MAX_STARTS) {
+            queuedVideos.setTries(messageId, failed = 0, started = 0)
+            throw VideoNotCompressedException(IOException("Stopped $MAX_STARTS times"), again = false)
+        }
+        queuedVideos.setTries(messageId, video.failed, video.started + 1)
         report(messageId, 0f)
         try {
             val made = compressToFit(messageId, video, maxBytes)
@@ -153,7 +159,7 @@ class FileDrop @Inject constructor(
         } catch (e: Exception) {
             // One more try by itself (another app may have had the encoder), and as many after each tap.
             val again = video.failed == 0
-            queuedVideos.setFailed(messageId, if (again) 1 else 0)
+            queuedVideos.setTries(messageId, failed = if (again) 1 else 0, started = 0)
             throw VideoNotCompressedException(e, again)
         } finally {
             report(messageId, null)
@@ -593,6 +599,8 @@ class FileDrop @Inject constructor(
     }
 
     companion object {
+        /** How often compressing a video may be started without coming to an end. */
+        private const val MAX_STARTS = 3
         /** How often a file coming by itself looks whether the phone is still on Wi-Fi. */
         private const val NETWORK_CHECK_MS = 1_000L
         /** How often a GIF on screen looks whether it may come by itself now. */

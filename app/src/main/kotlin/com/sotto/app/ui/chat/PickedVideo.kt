@@ -55,7 +55,7 @@ class PickedVideo(
     /** Starts out as the message field's text. */
     val caption: TextFieldState = saved.composerState("picked_video_caption")
 
-    private var job: Job? = null
+    private var reading: Job? = null
 
     init {
         // Android ended the app with the preview open. The video has to be picked again (it may not
@@ -72,14 +72,14 @@ class PickedVideo(
 
     fun choose(picked: Uri) {
         if (sending) return
-        job?.cancel()
+        reading?.cancel()
         uri = picked
         saved[KEY] = true
         info = null
         choice = null
         original = false
         caption.replaceText(composer.text.toString().trim())
-        job = scope.launch {
+        reading = scope.launch {
             val read = VideoShrinker.read(context, picked)
             choice = VideoChoice.of(read, MessageRepositoryImpl.MAX_FILE_BYTES)
             info = read
@@ -89,7 +89,7 @@ class PickedVideo(
     /** Closes the preview, unless its message is being made. */
     fun back() {
         if (sending) return
-        job?.cancel()
+        reading?.cancel()
         close()
     }
 
@@ -126,7 +126,7 @@ class PickedVideo(
             close()
             sending = false
         }
-        job = scope.launch {
+        scope.launch {
             try {
                 val delivery = deliver(source, video, plan, text) { scope.launch { done() } }
                 // The chat was left meanwhile: the message goes on by itself, and nothing here is to be said.

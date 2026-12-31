@@ -346,12 +346,19 @@ class ChatViewModel @Inject constructor(
         val replyTo = replyingTo.value
         pickedVideo.send { uri, video, plan, caption, inChat ->
             (mediaRefusal() ?: whyNotSendable())?.let { return@send PickedVideo.Delivery(inChat = false, it) }
+            var replied = false
+            fun done() {
+                if (replied) return
+                replied = true
+                if (replyTo != null && replyingTo.value?.id == replyTo.id) cancelReply()
+            }
             sendFileNow {
                 if (plan == null) messageRepository.sendFile(conversationId, contactId, uri, caption, replyTo)
-                else messageRepository.sendVideo(conversationId, contactId, uri, video, plan, caption, replyTo, inChat)
-            }.also {
-                if (it.inChat && replyTo != null && replyingTo.value?.id == replyTo.id) cancelReply()
-            }
+                else messageRepository.sendVideo(conversationId, contactId, uri, video, plan, caption, replyTo) {
+                    inChat()
+                    viewModelScope.launch { done() }
+                }
+            }.also { if (it.inChat) done() }
         }
     }
 
