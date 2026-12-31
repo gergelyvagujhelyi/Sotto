@@ -163,6 +163,7 @@ class CallManager @Inject constructor(
         // the app awake in the background while the call rings. It follows the call state
         // itself (updates its notification, stops when the call ends).
         val live = state != null && state.status !in TERMINAL_STATUSES
+        _live.value = live
         if (live && !callServiceRunning) {
             callServiceRunning = startCallService()
         } else if (!live) {
@@ -3649,6 +3650,11 @@ class CallManager @Inject constructor(
     }
 
     companion object {
+        private val _live = MutableStateFlow(false)
+
+        /** Whether this phone is in a call or one is ringing, either way: a video doesn't play over it by itself. */
+        val live: StateFlow<Boolean> = _live.asStateFlow()
+
         private const val TAG = "CallManager"
         private const val MAX_PENDING_ICE_CANDIDATES = 100
         /**

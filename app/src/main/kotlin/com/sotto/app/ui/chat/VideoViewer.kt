@@ -82,7 +82,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.sotto.app.R
-import com.sotto.app.call.IncomingRinger
+import com.sotto.app.call.CallManager
 import com.sotto.app.data.media.EncryptedMedia
 import com.sotto.app.domain.model.FileState
 import com.sotto.app.domain.model.MediaKind
@@ -109,6 +109,10 @@ internal val Message.playsHere: Boolean
 private class Playback(val player: ExoPlayer) : Player.Listener {
     /** Playing, or about to once enough is read. */
     var playing by mutableStateOf(false)
+        private set
+
+    /** Set to play, though another app may hold the sound for a moment: what the button changes. */
+    var wanted by mutableStateOf(false)
         private set
     var loading by mutableStateOf(true)
         private set
@@ -138,11 +142,17 @@ private class Playback(val player: ExoPlayer) : Player.Listener {
         if (!failed && read && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, /* allowExceedsCapabilities = */ true)) fail()
         ended = state == Player.STATE_ENDED
         // Another app that needs the sound for a moment holds it: not playing then either.
-        playing = !failed && player.playWhenReady && (state == Player.STATE_READY || state == Player.STATE_BUFFERING) &&
+        wanted = !failed && player.playWhenReady && !ended
+        playing = wanted && (state == Player.STATE_READY || state == Player.STATE_BUFFERING) &&
             player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
         loading = state == Player.STATE_BUFFERING
         if (player.duration != C.TIME_UNSET) durationMs = player.duration
         canSeek = player.isCurrentMediaItemSeekable
+    }
+
+    /** The picture went with its surface: the preview is shown until there's a new one. */
+    fun pictureGone() {
+        firstFrame = false
     }
 
     private fun fail() {
@@ -215,15 +225,16 @@ internal fun VideoViewer(
     media?.let { file ->
         DisposableEffect(file, lifecycle) {
             val player = newPlayer(context.applicationContext, file)
-            playback = Playback(player).also(player::addListener)
+            val shown = Playback(player).also(player::addListener)
+            playback = shown
             var turning = false
             player.addListener(object : Player.Listener {
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                     if (!turning) wantsPlay = playWhenReady
                 }
             })
-            // Sotto may have been left while the file was looked up.
-            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) wantsPlay = false
+            // Sotto may have been left while the file was looked up. In a call, it would be heard there.
+            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || CallManager.live.value) wantsPlay = false
             player.setMediaItem(MediaItem.fromUri("sotto:video"), positionMs)
             player.playWhenReady = wantsPlay
             player.prepare()
@@ -234,11 +245,16 @@ internal fun VideoViewer(
                     turning = context.activity()?.isChangingConfigurations == true
                     positionMs = player.currentPosition
                     player.pause()
+                    // The decoder is let go: another app may need it. A video without an index would start over.
+                    if (player.isCurrentMediaItemSeekable) player.stop()
+                    shown.pictureGone()
                     left = true
                 } else if (event == Lifecycle.Event.ON_START && left) {
                     left = false
-                    // The picture's surface went meanwhile: without this it stays black until the next full frame.
-                    if (player.isCurrentMediaItemSeekable) player.seekTo(player.currentPosition)
+                    if (!shown.failed && player.playbackState == Player.STATE_IDLE) {
+                        player.seekTo(positionMs)
+                        player.prepare()
+                    }
                 }
             }
             lifecycle.addObserver(observer)
@@ -252,7 +268,7 @@ internal fun VideoViewer(
     playback?.let { current ->
         // A ringing call isn't always a screen of its own, and its ringtone doesn't stop other sound.
         LaunchedEffect(current) {
-            IncomingRinger.ringing.collect { if (it) current.player.pause() }
+            CallManager.live.collect { if (it) current.player.pause() }
         }
         LaunchedEffect(current, current.playing) {
             while (current.playing) {
@@ -336,7 +352,7 @@ internal fun VideoViewer(
                 ) {
                     IconButton(onClick = {
                         touches++
-                        if (playing) {
+                        if (shown.wanted) {
                             shown.player.pause()
                         } else {
                             if (shown.ended) shown.player.seekTo(0)
@@ -344,8 +360,8 @@ internal fun VideoViewer(
                         }
                     }) {
                         Icon(
-                            if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            stringResource(if (playing) R.string.chat_voice_pause else R.string.chat_voice_play),
+                            if (shown.wanted) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            stringResource(if (shown.wanted) R.string.chat_voice_pause else R.string.chat_voice_play),
                             tint = Color.White,
                         )
                     }

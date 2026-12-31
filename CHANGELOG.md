@@ -4,7 +4,7 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
-- **Videos play in Sotto** — Tap a video to watch it full screen, with pause and a bar to move through it; before, another app had to open it. It's decrypted in memory as it plays, so no unencrypted copy is made. Turning the phone goes on where it was, and leaving Sotto pauses it. The button at the top right opens it in another app, as before; for a video the phone can't play, Sotto says so and offers the same.
+- **Videos play in Sotto** — Tap a video to watch it full screen, with pause and a bar to move through it; before, another app had to open it. It's decrypted in memory as it plays, so no unencrypted copy is made. Turning the phone goes on where it was, and leaving Sotto or a call coming in pauses it. The button at the top right opens it in another app, as before; for a video the phone can't play, Sotto says so and offers the same.
 - **Save a video to your phone** — The download button in the player puts it in Movies/Sotto, where your gallery shows it. On Android 8 and 9 you pick the place instead. As with photos, the saved copy is outside Sotto: it isn't encrypted by Sotto, other apps can see it, and it stays when the message disappears or is unsent.
 
 ## 0.10.5 — 2026-12-31
