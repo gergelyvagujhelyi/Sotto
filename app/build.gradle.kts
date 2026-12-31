@@ -228,6 +228,10 @@ android {
         jniLibs {
             useLegacyPackaging = true
         }
+        // The same for the app's own code, which the build leaves uncompressed from Android 9 on.
+        dex {
+            useLegacyPackaging = true
+        }
     }
 }
 
