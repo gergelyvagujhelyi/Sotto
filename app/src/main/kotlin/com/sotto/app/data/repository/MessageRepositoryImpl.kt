@@ -583,6 +583,11 @@ class MessageRepositoryImpl @Inject constructor(
         if (!cancelling.add(messageId)) return@withContext
         try {
             cancelSendNow(messageId)
+        } catch (e: Exception) {
+            // Not cancelled, then: it goes on. Queued only now, as a job does nothing for one in [cancelling].
+            cancelling.remove(messageId)
+            transfers.upload(messageId)
+            throw e
         } finally {
             cancelling.remove(messageId)
         }
@@ -605,12 +610,7 @@ class MessageRepositoryImpl @Inject constructor(
             unsend(messageId)
         } catch (_: IllegalStateException) {
             // A receipt changed its state at that moment: once more, from the new one.
-            try {
-                unsend(messageId)
-            } catch (e: Exception) {
-                transfers.upload(messageId) // not cancelled, then: it goes on
-                throw e
-            }
+            unsend(messageId)
         }
     }
 

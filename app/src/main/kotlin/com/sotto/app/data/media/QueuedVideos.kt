@@ -26,6 +26,7 @@ internal class QueuedVideos(private val context: Context) {
     private val _ids by lazy { MutableStateFlow(dir.list().orEmpty().toSet()) }
     val ids: StateFlow<Set<String>> get() = _ids.asStateFlow()
 
+    @Synchronized // with remove, which may give up the permission taken here
     fun add(id: String, video: Video) {
         // The picker's permission ends with the app; this one stays until the video is compressed.
         runCatching { context.contentResolver.takePersistableUriPermission(video.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -33,6 +34,7 @@ internal class QueuedVideos(private val context: Context) {
         _ids.update { it + id }
     }
 
+    @Synchronized
     fun setTries(id: String, failed: Int, started: Int) {
         val video = get(id) ?: return
         // Not counted, on a full phone, is better than not going on.
@@ -63,6 +65,7 @@ internal class QueuedVideos(private val context: Context) {
         )
     }.getOrNull()
 
+    @Synchronized
     fun remove(id: String) {
         val uri = get(id)?.uri
         File(dir, id).delete()

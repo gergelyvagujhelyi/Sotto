@@ -467,6 +467,7 @@ class GroupRepositoryImpl @Inject constructor(
             // It may be stopped (it goes on from there later); the copies, once begun, not.
             transport.get().upload(entity, recipients)
         }
+        if (!isMember(entity.groupId)) return markSendFailed(entity)
         withContext(NonCancellable) { fanOut(ready) }
     }
 

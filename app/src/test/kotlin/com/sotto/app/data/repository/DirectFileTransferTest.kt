@@ -387,6 +387,22 @@ class DirectFileTransferTest {
     }
 
     @Test
+    fun `a cancel that can't unsend lets the file go on`() = runTest {
+        rows["f1"] = outgoing.copy(state = "SENT", mediaState = "direct")
+        coEvery { messageDao.claimUnsend(any(), any(), any(), any()) } returns false
+        // As a job that starts at once: it mustn't be turned away as one being cancelled.
+        var ran: Boolean? = null
+        every { transfers.upload("f1") } answers {
+            kotlinx.coroutines.runBlocking { repo.finishSend("f1") }
+            ran = sent.any { it == FileUpdatePayload.encode(token, storeId) }
+        }
+
+        assertTrue(runCatching { repo.cancelSend("f1") }.isFailure)
+
+        assertEquals(true, ran)
+    }
+
+    @Test
     fun `someone blocked while their file goes up isn't sent its message`() = runTest {
         rows["f1"] = outgoing
         every { settings.getPrivacySettings() } returns flowOf(PrivacySettings(directCalls = false))
