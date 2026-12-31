@@ -72,7 +72,8 @@ class TransferWorker @AssistedInject constructor(
                 // A send may go phone to phone, and a direct receive is one: their handshake comes
                 // over the relay socket, which stays open meanwhile (ActiveTransfers).
                 direct -> activeTransfers.during { messageRepository.receiveDirect(messageId) }
-                compress -> messageRepository.compressVideo(messageId)
+                // Failing takes the upload that waits for it away: left there, it would keep a retry from starting.
+                compress -> if (!messageRepository.compressVideo(messageId)) return@coroutineScope Result.failure()
                 upload -> activeTransfers.during { messageRepository.finishSend(messageId) }
                 else -> messageRepository.downloadFile(messageId, automatic)
             }

@@ -118,6 +118,7 @@ class PickedVideo(
         val typed = composer.text.toString().trim()
         val plan = (how as? VideoChoice.Compress)?.plan?.takeUnless { original && how.originalFits }
         sending = true
+        saved[KEY] = false // if Android ends the app now, it isn't a draft: it's being sent
         var showing = true
         fun done() {
             if (!showing) return
@@ -134,7 +135,10 @@ class PickedVideo(
                 delivery.problem?.let(::say)
                 if (delivery.inChat) done()
             } finally {
-                if (showing) sending = false
+                if (showing) {
+                    sending = false
+                    saved[KEY] = true
+                }
             }
         }
     }

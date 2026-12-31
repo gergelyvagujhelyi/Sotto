@@ -319,7 +319,7 @@ class DirectFileTransferTest {
     fun `a video whose chat is deleted stops being compressed`() = runTest {
         queuedVideo()
         coEvery { fileDrop.compressQueued(any(), any(), any()) } coAnswers { awaitCancellation() }
-        val job = launch { repo.compressVideo("f1") }
+        val job = launch { assertFalse(repo.compressVideo("f1")) }
         runCurrent()
         assertFalse(job.isCompleted)
 
@@ -359,6 +359,7 @@ class DirectFileTransferTest {
         repo.markSendFailed("f1")
         assertEquals("FAILED", rows["f1"]?.state)
         assertTrue(rows["f1"]?.expiresAt != null)
+        verify { fileDrop.forgetTries("f1") }
 
         repo.unsend("f1")
         assertEquals(null, rows["f1"])

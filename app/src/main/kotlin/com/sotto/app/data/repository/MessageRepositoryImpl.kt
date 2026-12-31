@@ -456,9 +456,14 @@ class MessageRepositoryImpl @Inject constructor(
     private suspend fun expiryFromNow(entity: MessageEntity): Long? =
         if (entity.groupId != null) groups.get().expiryFrom(entity.groupId) else disappearingExpiry()
 
-    /** Our message [entity] failed with its video not compressed: it disappears after its time like any other that failed. */
-    private suspend fun expireUncompressed(entity: MessageEntity) {
-        if (fileDrop.isUncompressed(entity.id) && entity.expiresAt == null) messageDao.setExpiresAt(entity.id, expiryFromNow(entity))
+    /**
+     * Our message [entity] fails, perhaps with its video not compressed: it disappears after its time
+     * like any other that failed, and a tap on retry gets all the tries again.
+     */
+    private suspend fun uncompressedFails(entity: MessageEntity) {
+        if (!fileDrop.isUncompressed(entity.id)) return
+        fileDrop.forgetTries(entity.id)
+        if (entity.expiresAt == null) messageDao.setExpiresAt(entity.id, expiryFromNow(entity))
     }
 
     /** Takes our message out of the chat if its video isn't compressed yet: nobody was sent anything of it. True when it did. */
@@ -547,8 +552,12 @@ class MessageRepositoryImpl @Inject constructor(
      */
     override suspend fun finishSend(messageId: String) = cancellable(messageId) { finishSendNow(messageId) }
 
-    override suspend fun compressVideo(messageId: String) = cancellable(messageId) {
-        messageDao.getById(messageId)?.takeIf { it.isOutgoing }?.let { compressed(it) }
+    override suspend fun compressVideo(messageId: String): Boolean {
+        var goesOn = false
+        cancellable(messageId) {
+            goesOn = messageDao.getById(messageId)?.takeIf { it.isOutgoing }?.let { compressed(it) } != null
+        }
+        return goesOn
     }
 
     /** Runs [block], a step of sending our message [messageId], where [cancelSend] can stop it. */
@@ -965,7 +974,7 @@ class MessageRepositoryImpl @Inject constructor(
 
     override suspend fun markSendFailed(messageId: String) {
         val entity = messageDao.getById(messageId) ?: return
-        if (entity.state == MessageState.SENDING.name) expireUncompressed(entity)
+        if (entity.state == MessageState.SENDING.name) uncompressedFails(entity)
         if (entity.groupId != null) return groups.get().markSendFailed(entity)
         if (entity.state == MessageState.SENDING.name) {
             messageDao.updateState(messageId, MessageState.FAILED.name)
@@ -1459,7 +1468,7 @@ class MessageRepositoryImpl @Inject constructor(
             // A group message's copies are sealed and kept: the outbox sends them on (the same bytes).
             // One whose file never got up (its job is gone) fails, and a retry uploads it again.
             if (it.groupId != null && !(usesStore(it) && it.mediaState == com.sotto.app.domain.model.FileState.UPLOADING.wire)) return@forEach
-            expireUncompressed(it)
+            uncompressedFails(it)
             messageDao.updateState(it.id, MessageState.FAILED.name)
         }
         // Files whose message is out but that no job is taking any further (one stopped by a

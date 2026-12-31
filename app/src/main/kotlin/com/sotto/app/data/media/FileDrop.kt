@@ -128,6 +128,8 @@ class FileDrop @Inject constructor(
     /** The message is gone, or its file is made: nothing is left to compress. */
     fun forgetVideo(messageId: String) = queuedVideos.remove(messageId)
 
+    fun forgetTries(messageId: String) = queuedVideos.setTries(messageId, failed = 0, started = 0)
+
     fun sweepVideos(keep: Set<String>) = queuedVideos.sweep(keep)
 
     /**

@@ -401,12 +401,15 @@ private fun FileCard(message: Message, contentColor: Color) {
 }
 
 /** A circle that fills with [progress], or turns while there's none to show, with a cross that stops it. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CancelCircle(progress: Float?, cancelling: Boolean, color: Color, modifier: Modifier = Modifier, onCancel: () -> Unit) {
+    val hold = LocalBubbleGestures.current.onLongClick
     Box(
         modifier
             .clip(CircleShape)
-            .mediaClickable(enabled = !cancelling, role = Role.Button, onClick = onCancel),
+            // Only a short tap cancels: without something to do when it's held, that counts as a tap.
+            .combinedClickable(enabled = !cancelling, role = Role.Button, onLongClick = hold ?: {}, onClick = onCancel),
         contentAlignment = Alignment.Center,
     ) {
         val ring = Modifier.fillMaxSize().padding(3.dp)

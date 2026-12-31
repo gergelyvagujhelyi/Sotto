@@ -2,6 +2,8 @@ package com.sotto.app.media
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -178,6 +180,33 @@ object VideoShrinker {
         }
     }
 
+    /** Frames a second at [uri], on average; endless when this phone can't tell. */
+    private suspend fun frameRate(context: Context, uri: Uri): Float = withContext(Dispatchers.IO) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, uri)
+                    fun number(key: Int) = retriever.extractMetadata(key)?.toFloatOrNull()?.takeIf { it > 0 }
+                    val frames = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                    val ms = number(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    if (frames != null && ms != null) return@runCatching frames * 1000 / ms
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(context, uri, null)
+                (0 until extractor.trackCount).map(extractor::getTrackFormat)
+                    .firstOrNull { it.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("video/") && it.containsKey(MediaFormat.KEY_FRAME_RATE) }
+                    ?.getInteger(MediaFormat.KEY_FRAME_RATE)?.toFloat()
+            } finally {
+                extractor.release()
+            }
+        }.getOrNull() ?: Float.POSITIVE_INFINITY
+    }
+
     private suspend fun export(context: Context, uri: Uri, out: File, plan: VideoPlan, onProgress: (Float) -> Unit) = coroutineScope {
         val done = CompletableDeferred<Unit>()
         val encoders = DefaultEncoderFactory.Builder(context)
@@ -200,7 +229,8 @@ object VideoShrinker {
             })
             .build()
         val effects = listOfNotNull(
-            FrameDropEffect.createDefaultFrameDropEffect(FRAME_RATE),
+            // Only where there are too many: it leaves out the very last one, which may be on for seconds in a recorded screen.
+            FrameDropEffect.createDefaultFrameDropEffect(FRAME_RATE).takeIf { frameRate(context, uri) > FRAME_RATE + 1 },
             plan.shortSide?.let(Presentation::createForShortSide),
         )
         val item = EditedMediaItem.Builder(MediaItem.fromUri(uri)).setEffects(Effects(emptyList(), effects)).build()

@@ -126,8 +126,8 @@ interface MessageRepository {
      */
     suspend fun cancelSend(messageId: String) {}
 
-    /** Compresses the video of our message, before [finishSend] sends it; nothing if that's done. */
-    suspend fun compressVideo(messageId: String) {}
+    /** Compresses the video of our message, before [finishSend] sends it; nothing if that's done. False when it mustn't go any more. */
+    suspend fun compressVideo(messageId: String): Boolean = true
 
     /** The messages whose video isn't compressed yet. */
     val uncompressedVideos: kotlinx.coroutines.flow.StateFlow<Set<String>> get() = kotlinx.coroutines.flow.MutableStateFlow(emptySet())
