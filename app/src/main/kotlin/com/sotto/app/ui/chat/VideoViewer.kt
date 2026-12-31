@@ -150,9 +150,9 @@ private class Playback(val player: ExoPlayer) : Player.Listener {
         canSeek = player.isCurrentMediaItemSeekable
     }
 
-    /** The picture went with its surface: the preview is shown until there's a new one. */
-    fun pictureGone() {
-        firstFrame = false
+    /** No size: the picture went with its surface, and the preview is shown until there's a new one. */
+    override fun onSurfaceSizeChanged(width: Int, height: Int) {
+        if (width == 0 && height == 0) firstFrame = false
     }
 
     private fun fail() {
@@ -225,7 +225,8 @@ internal fun VideoViewer(
     media?.let { file ->
         DisposableEffect(file, lifecycle) {
             val player = newPlayer(context.applicationContext, file)
-            val shown = Playback(player).also(player::addListener)
+            val shown = Playback(player)
+            player.addListener(shown)
             playback = shown
             var turning = false
             player.addListener(object : Player.Listener {
@@ -247,7 +248,6 @@ internal fun VideoViewer(
                     player.pause()
                     // The decoder is let go: another app may need it. A video without an index would start over.
                     if (player.isCurrentMediaItemSeekable) player.stop()
-                    shown.pictureGone()
                     left = true
                 } else if (event == Lifecycle.Event.ON_START && left) {
                     left = false
