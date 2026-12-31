@@ -401,6 +401,7 @@ fun ChatScreen(
         // They stay in the preview until they really go: after a "no" to the warning, too.
         onSendPhotos = { hd, caption -> gated { viewModel.sendPhotos(hd, caption) } },
         loadHd = viewModel::loadHd,
+        encryptedFile = viewModel::encryptedFile,
         awaitMayFetchByItself = viewModel::awaitMayFetchByItself,
         onFetchByItself = viewModel::fetchByItself,
         blockedIds = blockedIds,
@@ -410,6 +411,7 @@ fun ChatScreen(
         onSendVideo = { gated { viewModel.sendVideo() } },
         checkMediaAllowed = viewModel::checkMediaAllowed,
         onFileTap = viewModel::onFileTap,
+        onOpenWith = viewModel::onOpenWith,
         onCancelSend = viewModel::cancelSend,
         fileProgress = fileProgress,
         uncompressedVideos = uncompressedVideos,
@@ -597,6 +599,8 @@ fun ChatContent(
     onSendVoice: (com.sotto.app.media.VoiceRecording) -> Unit = {},
     onSendPhotos: (hd: Boolean, caption: String) -> Unit = { _, _ -> },
     loadHd: suspend (String) -> ByteArray? = { null },
+    /** A file on this phone, for playing or saving a video. */
+    encryptedFile: suspend (String) -> com.sotto.app.data.media.EncryptedMedia? = { null },
     /** Returns once a GIF may come by itself (on Wi-Fi). */
     awaitMayFetchByItself: suspend () -> Unit = { kotlinx.coroutines.awaitCancellation() },
     /** Fetch this GIF, which nobody tapped. */
@@ -608,6 +612,8 @@ fun ChatContent(
     checkMediaAllowed: () -> Boolean = { true },
     /** A file's bubble was tapped. */
     onFileTap: (Message) -> Unit = {},
+    /** Open a video in another app instead. */
+    onOpenWith: (Message) -> Unit = {},
     /** The cross on a file of ours that's on its way. */
     onCancelSend: (Message, () -> Unit) -> Unit = { _, _ -> },
     fileProgress: Map<String, Float> = emptyMap(),
@@ -636,6 +642,8 @@ fun ChatContent(
     val res = LocalResources.current
     val voicePlayer = remember { com.sotto.app.media.VoicePlayer() }
     var viewingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
+    var viewingVideo by rememberSaveable { mutableStateOf<String?>(null) }
+    var recordState by remember { mutableStateOf(RecordState.IDLE) }
     val progressState = rememberUpdatedState(fileProgress)
     val uncompressedState = rememberUpdatedState(uncompressedVideos)
     val fileTap = rememberUpdatedState(onFileTap)
@@ -643,8 +651,15 @@ fun ChatContent(
     val blocked = rememberUpdatedState(blockedIds)
     val chatMedia = remember(loadMedia) {
         ChatMedia(
-            loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = { fileTap.value(it) }, onCancelSend = { message, failed -> cancelSend.value(message, failed) },
-            fileProgress = progressState, uncompressed = uncompressedState, loadHd = loadHd, blockedIds = blocked,
+            loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = {
+                when {
+                    !it.playsHere -> fileTap.value(it)
+                    // Its sound would end up in the voice message being recorded, under a player that hides it.
+                    recordState == RecordState.IDLE -> viewingVideo = it.id
+                }
+            },
+            onCancelSend = { message, failed -> cancelSend.value(message, failed) },
+            fileProgress = progressState, uncompressed = uncompressedState, loadHd = loadHd, encryptedFile = encryptedFile, blockedIds = blocked,
             awaitMayFetchByItself = awaitMayFetchByItself, onFetchByItself = onFetchByItself,
         )
     }
@@ -672,9 +687,29 @@ fun ChatContent(
         }
     }
 
+    val videoSaver = rememberVideoSaver(chatMedia)
+    viewingVideo?.let { id ->
+        val shown = messages.firstOrNull { it.id == id }
+        if (shown != null && !shown.state.isUnsent) {
+            androidx.compose.runtime.key(id) {
+                LaunchedEffect(Unit) { voicePlayer.stop() }
+                VideoViewer(
+                    shown, encryptedFile, videoSaver,
+                    onOpenWith = {
+                        viewingVideo = null
+                        onOpenWith(shown)
+                    },
+                    onDismiss = { viewingVideo = null },
+                )
+            }
+        } else if (messages.isNotEmpty()) {
+            // It went while it was shown, as a photo does above. (No messages yet: still loading.)
+            LaunchedEffect(id) { viewingVideo = null }
+        }
+    }
+
     // Voice messages: hold the mic to record (see MicButton).
     val recorder = remember { com.sotto.app.media.VoiceRecorder(context.applicationContext) }
-    var recordState by remember { mutableStateOf(RecordState.IDLE) }
     var recordElapsed by remember { mutableLongStateOf(0L) }
     var recordLevel by remember { mutableFloatStateOf(0f) }
     var recordSlide by remember { mutableStateOf(Offset.Zero) }

@@ -347,6 +347,8 @@ dependencies {
     // Compresses videos before they're sent; the container library names their metadata.
     implementation(libs.androidx.media3.transformer)
     implementation(libs.androidx.media3.container)
+    // Plays videos; the transformer brings it along anyway.
+    implementation(libs.androidx.media3.exoplayer)
 
     // WebRTC
     implementation(libs.webrtc)

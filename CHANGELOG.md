@@ -4,6 +4,9 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Videos play in Sotto** — Tap a video to watch it full screen, with pause and a bar to move through it; before, another app had to open it. It's decrypted in memory as it plays, so no unencrypted copy is made. Turning the phone goes on where it was, and leaving Sotto or a call coming in pauses it. The button at the top right opens it in another app, as before; for a video the phone can't play, Sotto says so and offers the same.
+- **Save a video to your phone** — The download button in the player puts it in Movies/Sotto, where your gallery shows it. On Android 8 and 9 you pick the place instead. As with photos, the saved copy is outside Sotto: it isn't encrypted by Sotto, other apps can see it, and it stays when the message disappears or is unsent.
+
 ## 0.10.5 — 2026-12-31
 
 - **Send videos compressed** — The attach menu has **Video**. A picked video opens in a preview with its size and a caption, and goes compressed unless you pick Original: 720p, at most 30 frames a second, about 15 MB a minute or less. The phone does it itself, before encrypting. A video over the 98 MB limit can go now too, up to about 19 minutes of it, the longest ones in 480p. Once you tap Send it's in the chat and goes on by itself, also if you leave the chat or the app. A circle on it shows how far it is, and the cross in the circle cancels it; other files have this too. Cancelled before it's compressed, it's simply gone; after that it's unsent, as the other person's phone may know of it already. The compressed copy keeps none of the video's own details, such as where and when it was taken, nor its name. A video that is small already goes as it is, and so does anything sent with **File**. The other person needs no update.

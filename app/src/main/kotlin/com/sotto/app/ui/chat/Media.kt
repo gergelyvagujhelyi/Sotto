@@ -156,6 +156,8 @@ class ChatMedia(
     val uncompressed: State<Set<String>> = androidx.compose.runtime.mutableStateOf(emptySet()),
     /** An HD photo's full-size copy, once it's on this phone. */
     val loadHd: suspend (messageId: String) -> ByteArray? = { null },
+    /** A file on this phone, for saving a video. */
+    val encryptedFile: suspend (messageId: String) -> com.sotto.app.data.media.EncryptedMedia? = { null },
     /** Whose GIFs don't come down by themselves; null while that isn't known ([fetchesGifsOf]). */
     val blockedIds: State<Set<String>?> = androidx.compose.runtime.mutableStateOf(null),
     /** Returns once a GIF may come by itself: on Wi-Fi, not on mobile data. */
@@ -270,7 +272,7 @@ private fun FileCard(message: Message, contentColor: Color) {
         state == com.sotto.app.domain.model.FileState.UNSENT -> stringResource(R.string.chat_file_not_uploaded)
         message.isOutgoing && state == com.sotto.app.domain.model.FileState.SENT -> stringResource(R.string.chat_file_not_downloaded_yet)
         message.isOutgoing && state == com.sotto.app.domain.model.FileState.RECEIVED -> stringResource(R.string.chat_file_delivered)
-        else -> stringResource(R.string.chat_file_tap_to_open)
+        else -> stringResource(if (message.playsHere) R.string.chat_video_tap_to_play else R.string.chat_file_tap_to_open)
     }
     // On its way: the circle shows how far it is, and its cross stops it.
     val cancellable = message.isOutgoing && message.shownState == com.sotto.app.domain.model.MessageState.SENDING &&
@@ -811,7 +813,7 @@ fun PhotoViewer(photos: List<Message>, startId: String, onShown: (String) -> Uni
 private class PhotoToSave(val bytes: ByteArray, val lessText: Int?)
 
 /** Asks where to save a file of this type and name. The exact type keeps a second one's name a picture's: "x (1).jpg". */
-private class PickPhotoPlace : ActivityResultContract<Pair<String, String>, Uri?>() {
+internal class PickMediaPlace : ActivityResultContract<Pair<String, String>, Uri?>() {
     private val create = ActivityResultContracts.CreateDocument("image/*")
     override fun createIntent(context: Context, input: Pair<String, String>): Intent =
         create.createIntent(context, input.second).setType(input.first)
@@ -858,7 +860,7 @@ internal fun rememberPhotoSaver(host: ChatMedia): (Message) -> Unit {
         scope.launch(start = CoroutineStart.UNDISPATCHED) { withContext(NonCancellable) { block() } }
     }
 
-    val picker = rememberLauncherForActivityResult(PickPhotoPlace()) { target ->
+    val picker = rememberLauncherForActivityResult(PickMediaPlace()) { target ->
         val id = pickingId
         pickingId = null
         if (target != null && id != null) {

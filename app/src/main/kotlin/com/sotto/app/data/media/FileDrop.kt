@@ -25,6 +25,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.GeneralSecurityException
@@ -803,6 +804,34 @@ object SegmentedCrypto {
             index++
         }
         return total
+    }
+
+    /** Where the segments of a file are, for reading them in any order. */
+    internal class Layout private constructor(private val prefix: ByteArray, private val sealedSize: Long) {
+        private val segments = (sealedSize + SEGMENT + TAG - 1) / (SEGMENT + TAG)
+        val plainSize: Long = sealedSize - segments * TAG
+
+        /** Decrypts segment [index]; throws if it was changed, or isn't the last one where the file ends. */
+        fun read(source: RandomAccessFile, key: ByteArray, index: Long): ByteArray {
+            val start = index * (SEGMENT + TAG)
+            val sealed = ByteArray(minOf((SEGMENT + TAG).toLong(), sealedSize - start).toInt())
+            source.seek(HEADER + start)
+            source.readFully(sealed)
+            return cipher(Cipher.DECRYPT_MODE, key, prefix, index.toInt(), last = index == segments - 1).doFinal(sealed)
+        }
+
+        companion object {
+            fun of(source: RandomAccessFile): Layout {
+                val header = ByteArray(HEADER)
+                val sealedSize = source.length() - HEADER
+                if (sealedSize < TAG) throw GeneralSecurityException("Truncated")
+                source.seek(0)
+                source.readFully(header)
+                if (header[0] != VERSION) throw GeneralSecurityException("Not a Sotto file")
+                if (sealedSize % (SEGMENT + TAG) in 1 until TAG) throw GeneralSecurityException("Truncated")
+                return Layout(header.copyOfRange(1, HEADER), sealedSize)
+            }
+        }
     }
 
     private fun cipher(mode: Int, key: ByteArray, prefix: ByteArray, index: Int, last: Boolean): Cipher {
