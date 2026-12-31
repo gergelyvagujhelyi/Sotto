@@ -148,8 +148,8 @@ class ChatMedia(
     val openPhoto: (messageId: String) -> Unit,
     /** A file's bubble was tapped: download it, or open it once it's here. */
     val onFile: (Message) -> Unit = {},
-    /** Stop our file on its way. */
-    val onCancelSend: (Message) -> Unit = {},
+    /** Stop our file on its way; the last argument is called if that failed. */
+    val onCancelSend: (Message, () -> Unit) -> Unit = { _, _ -> },
     /** File transfers under way, by message id (0..1). */
     val fileProgress: State<Map<String, Float>> = androidx.compose.runtime.mutableStateOf(emptyMap()),
     /** The messages whose video isn't compressed yet. */
@@ -279,7 +279,7 @@ private fun FileCard(message: Message, contentColor: Color) {
     var cancelling by remember(message.id, message.state) { mutableStateOf(false) }
     val cancel = {
         cancelling = true
-        host.onCancelSend(message)
+        host.onCancelSend(message) { cancelling = false }
     }
     val status = if (cancelling && cancellable) stringResource(R.string.chat_file_cancelling) else shown
     // Our own file is on this phone from the start: it opens while it's still being sent, but not

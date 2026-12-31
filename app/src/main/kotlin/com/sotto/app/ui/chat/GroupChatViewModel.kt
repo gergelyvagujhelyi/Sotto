@@ -388,13 +388,14 @@ class GroupChatViewModel @Inject constructor(
         PickedVideo.Delivery(inChat = false, UiText.res(R.string.chat_error_send_file))
     }
 
-    /** Stops our file on its way ([MessageRepository.cancelSend]). */
-    fun cancelSend(message: Message) {
+    /** Stops our file on its way ([MessageRepository.cancelSend]); [onFailed] if it couldn't. */
+    fun cancelSend(message: Message, onFailed: () -> Unit) {
         viewModelScope.launch {
             try {
                 messageRepository.cancelSend(message.id)
             } catch (e: Exception) {
                 Log.w("CancelSend", "Cancelling failed: ${e.message}")
+                onFailed()
                 _error.value = UiText.res(R.string.chat_error_unsend)
             }
         }

@@ -122,11 +122,14 @@ class PickedVideo(
         val plan = (how as? VideoChoice.Compress)?.plan?.takeUnless { original && how.originalFits }
         sending = true
         saved[KEY] = false // if Android ends the app now, it isn't a draft: it's being sent
+        // The caption took the message field's text. Gone from there now, not once it's sent: a
+        // screen Android saves in between would bring back what went out.
+        val took = tookDraft(typed, text)
+        if (took.isNotEmpty()) composer.replaceText("")
         var showing = true
         fun done() {
             if (!showing) return
             showing = false
-            if (tookDraft(typed, text).isNotEmpty() && composer.text.toString().trim() == typed) composer.replaceText("")
             close()
             sending = false
         }
@@ -137,11 +140,13 @@ class PickedVideo(
                 val delivery = deliver(source, video, plan, text) { scope.launch { done() } }
                 delivery.problem?.let(::say)
                 if (delivery.inChat) done()
-                else if (!scope.isActive) ReturnedCaptions.giveBack(chat, text, generation, tookDraft(typed, text))
+                else if (!scope.isActive) ReturnedCaptions.giveBack(chat, text, generation, took)
             } finally {
                 if (showing) {
                     sending = false
                     saved[KEY] = true
+                    // Not sent: back where it was, for when the preview is closed.
+                    if (took.isNotEmpty() && composer.text.isEmpty()) composer.replaceText(typed)
                 }
             }
         }

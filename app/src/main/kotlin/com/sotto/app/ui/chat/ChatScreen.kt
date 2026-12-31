@@ -609,7 +609,7 @@ fun ChatContent(
     /** A file's bubble was tapped. */
     onFileTap: (Message) -> Unit = {},
     /** The cross on a file of ours that's on its way. */
-    onCancelSend: (Message) -> Unit = {},
+    onCancelSend: (Message, () -> Unit) -> Unit = { _, _ -> },
     fileProgress: Map<String, Float> = emptyMap(),
     /** The messages whose video isn't compressed yet. */
     uncompressedVideos: Set<String> = emptySet(),
@@ -643,7 +643,7 @@ fun ChatContent(
     val blocked = rememberUpdatedState(blockedIds)
     val chatMedia = remember(loadMedia) {
         ChatMedia(
-            loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = { fileTap.value(it) }, onCancelSend = { cancelSend.value(it) },
+            loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = { fileTap.value(it) }, onCancelSend = { message, failed -> cancelSend.value(message, failed) },
             fileProgress = progressState, uncompressed = uncompressedState, loadHd = loadHd, blockedIds = blocked,
             awaitMayFetchByItself = awaitMayFetchByItself, onFetchByItself = onFetchByItself,
         )
