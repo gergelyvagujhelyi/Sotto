@@ -242,6 +242,102 @@ class DirectFileTransferTest {
         return job
     }
 
+    // ── A video compressed first ────────────────────────────────────────────
+
+    private fun queuedVideo() {
+        rows["f1"] = outgoing.copy(mediaKey = ByteArray(32), mediaName = "v.mp4", mediaSize = 5)
+        var waiting = true
+        every { fileDrop.isUncompressed("f1") } answers { waiting }
+        every { fileDrop.forgetVideo("f1") } answers { waiting = false }
+        coEvery { messageDao.setMediaSize(any(), any()) } answers {
+            rows.computeIfPresent(firstArg()) { _, r -> r.copy(mediaSize = secondArg()) }
+        }
+    }
+
+    @Test
+    fun `a video is compressed before its message goes, which tells its real size`() = runTest {
+        queuedVideo()
+        coEvery { fileDrop.compressQueued("f1", any(), "v.mp4", any()) } answers {
+            assertTrue("nothing went yet: $sent", sent.isEmpty())
+            4321L
+        }
+
+        launch { repo.finishSend("f1") }
+        advanceUntilIdle()
+
+        assertEquals(4321L, rows["f1"]?.mediaSize)
+        assertTrue("$sent", sent.any { "4321" in it })
+        verify { fileDrop.forgetVideo("f1") }
+    }
+
+    @Test
+    fun `a video that couldn't be compressed isn't sent, and can be tried again`() = runTest {
+        queuedVideo()
+        coEvery { fileDrop.compressQueued(any(), any(), any(), any()) } throws
+            com.sotto.app.data.media.VideoNotCompressedException(java.io.IOException("no encoder"))
+
+        assertTrue(runCatching { repo.finishSend("f1") }.exceptionOrNull() is com.sotto.app.data.media.VideoNotCompressedException)
+
+        assertTrue("$sent", sent.isEmpty())
+        verify(exactly = 0) { fileDrop.forgetVideo(any()) }
+    }
+
+    @Test
+    fun `a video whose message is deleted while it's compressed isn't sent`() = runTest {
+        queuedVideo()
+        coEvery { fileDrop.compressQueued(any(), any(), any(), any()) } answers {
+            rows.remove("f1")
+            4321L
+        }
+
+        repo.finishSend("f1")
+
+        assertTrue("$sent", sent.isEmpty())
+        coVerify(exactly = 0) { apiService.reserveAttachment(any()) }
+        verify { fileDrop.forgetVideo("f1") }
+    }
+
+    @Test
+    fun `cancelled while it's compressed, a video's message is gone, and nothing went out`() = runTest {
+        queuedVideo()
+        coEvery { messageDao.delete("f1") } answers { rows.remove("f1") }
+        coEvery { fileDrop.compressQueued(any(), any(), any(), any()) } coAnswers { awaitCancellation() }
+        val job = launch { runCatching { repo.finishSend("f1") } }
+        runCurrent()
+
+        repo.cancelSend("f1")
+        advanceUntilIdle()
+
+        assertTrue(job.isCompleted)
+        assertEquals(null, rows["f1"])
+        assertTrue("$sent", sent.isEmpty())
+        verify { transfers.cancelUpload("f1") }
+        verify { fileDrop.forgetVideo("f1") }
+    }
+
+    @Test
+    fun `cancelled once its message is out, a file is unsent and goes nowhere`() = runTest {
+        coEvery { messageDao.claimState(any(), any(), any()) } answers {
+            val row = rows[firstArg()]
+            if (row?.state == secondArg<String>()) { rows[row.id] = row.copy(state = thirdArg()); 1 } else 0
+        }
+        coEvery { messageDao.claimUnsend("f1", any(), any(), any()) } answers {
+            rows["f1"] = rows.getValue("f1").copy(state = "UNSENDING")
+            true
+        }
+        coEvery { link.awaitOpen(any()) } coAnswers { awaitCancellation() }
+        val job = sendUntilOffered()
+
+        repo.cancelSend("f1")
+        advanceUntilIdle()
+
+        assertTrue(job.isCompleted)
+        coVerify { messageDao.claimUnsend("f1", any(), "peer", any()) }
+        coVerify(exactly = 0) { apiService.reserveAttachment(any()) }
+        coVerify(exactly = 0) { fileDrop.sendDirect(any(), any()) }
+        verify { link.close() }
+    }
+
     // ── The sender ──────────────────────────────────────────────────────────
 
     @Test

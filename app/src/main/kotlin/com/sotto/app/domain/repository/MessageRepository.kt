@@ -107,6 +107,26 @@ interface MessageRepository {
     /** The background part of sending a message with a file: upload it, then send the message. */
     suspend fun finishSend(messageId: String) {}
 
+    /** Sends [video], picked at [uri], compressed by [plan]; the compressing goes on in the background. */
+    suspend fun sendVideo(
+        conversationId: String,
+        recipientId: String,
+        uri: android.net.Uri,
+        video: com.sotto.app.media.VideoInfo,
+        plan: com.sotto.app.media.VideoPlan,
+        caption: String,
+        replyTo: Message?,
+    ): Message = throw UnsupportedOperationException()
+
+    /**
+     * Stops our file on its way. A video not compressed yet has gone nowhere: its message is simply
+     * gone. Any other is unsent, as its message may be on the relay already.
+     */
+    suspend fun cancelSend(messageId: String) {}
+
+    /** The messages whose video isn't compressed yet. */
+    val uncompressedVideos: kotlinx.coroutines.flow.StateFlow<Set<String>> get() = kotlinx.coroutines.flow.MutableStateFlow(emptySet())
+
     /** Tries again to get our file through whose message went out but the file didn't ([FileState.UNSENT]). */
     suspend fun retryFile(messageId: String) {}
 

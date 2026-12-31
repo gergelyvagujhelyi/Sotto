@@ -96,6 +96,9 @@ class GroupChatViewModel @Inject constructor(
     /** The pictures in the photo preview. */
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
+    /** The video in the video preview. */
+    val pickedVideo = PickedVideo(appContext, viewModelScope, composer)
+
     /** The screen runs this while it is resumed: a caption a photo send gave back (#191). */
     suspend fun takeReturnedCaptions() {
         composer.takeReturnedCaptions("group:$groupId")
@@ -122,6 +125,7 @@ class GroupChatViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val fileProgress: StateFlow<Map<String, Float>> = messageRepository.fileProgress
+    val uncompressedVideos: StateFlow<Set<String>> = messageRepository.uncompressedVideos
 
     private val _openFile = MutableSharedFlow<ChatViewModel.OpenedFile>(extraBufferCapacity = 1)
     val openFile: SharedFlow<ChatViewModel.OpenedFile> = _openFile
@@ -354,14 +358,44 @@ class GroupChatViewModel @Inject constructor(
         }
         if (caption.isNotEmpty()) draft = ""
         if (replyTo != null) cancelReply()
+        viewModelScope.launch { sendFileNow { groups.sendFile(groupId, uri, caption, replyTo) }.problem?.let { _error.value = it } }
+    }
+
+    /** Compresses the video in the preview ([pickedVideo]), if the user wants, and sends it as a file. */
+    fun sendVideo() {
+        val replyTo = replyingTo.value
+        pickedVideo.send { uri, video, plan, caption ->
+            if (group.value?.status?.canSend != true) {
+                return@send PickedVideo.Delivery(inChat = false, UiText.res(R.string.group_composer_cant_send))
+            }
+            sendFileNow {
+                if (plan == null) groups.sendFile(groupId, uri, caption, replyTo)
+                else groups.sendVideo(groupId, uri, video, plan, caption, replyTo)
+            }.also {
+                if (it.inChat && replyTo != null && replyingTo.value?.id == replyTo.id) cancelReply()
+            }
+        }
+    }
+
+    /** Puts a file in the chat with [send], or says why it couldn't. */
+    private suspend fun sendFileNow(send: suspend () -> Unit): PickedVideo.Delivery = try {
+        send()
+        PickedVideo.Delivery(inChat = true, null)
+    } catch (e: com.sotto.app.data.media.FileTooLargeException) {
+        PickedVideo.Delivery(inChat = false, UiText.res(R.string.chat_error_file_max_size, (e.maxBytes / (1024 * 1024)).toInt()))
+    } catch (e: Exception) {
+        Log.w(TAG, "Sending file failed: ${e.message}")
+        PickedVideo.Delivery(inChat = false, UiText.res(R.string.chat_error_send_file))
+    }
+
+    /** Stops our file on its way ([MessageRepository.cancelSend]). */
+    fun cancelSend(message: Message) {
         viewModelScope.launch {
             try {
-                groups.sendFile(groupId, uri, caption, replyTo)
-            } catch (e: com.sotto.app.data.media.FileTooLargeException) {
-                _error.value = UiText.res(R.string.chat_error_file_max_size, (e.maxBytes / (1024 * 1024)).toInt())
+                messageRepository.cancelSend(message.id)
             } catch (e: Exception) {
-                Log.w(TAG, "Sending file failed: ${e.message}")
-                _error.value = UiText.res(R.string.chat_error_send_file)
+                Log.w("CancelSend", "Cancelling failed: ${e.message}")
+                _error.value = UiText.res(R.string.chat_error_unsend)
             }
         }
     }

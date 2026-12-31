@@ -222,12 +222,24 @@
     <string name="chat_photo_send_standard">Send in standard quality</string>
     <string name="chat_photo_hd_on">HD on</string>
     <string name="chat_photo_hd_off">HD off</string>
-    <string name="chat_attach">Attach a photo or file</string>
+    <string name="chat_attach">Attach a photo, video or file</string>
     <string name="chat_attach_photo">Photo</string>
-    <string name="chat_attach_file">File or video</string>
+    <string name="chat_attach_video">Video</string>
+    <string name="chat_attach_file">File</string>
+    <!-- A picked video before it's sent -->
+    <string name="chat_video_to_send">Video to send</string>
+    <string name="chat_video_send">Send video</string>
+    <string name="chat_video_compressed">Compressed</string>
+    <string name="chat_video_about_size">about %1$s</string>
+    <string name="chat_video_original">Original</string>
+    <string name="chat_video_size_too_large">%1$s, too large</string>
+    <string name="chat_video_too_large">This video is too large to send, even compressed. Files can be up to %1$d MB.</string>
     <string name="chat_file">File</string>
     <string name="chat_file_sending_percent">Sending %1$d%%</string>
     <string name="chat_file_downloading_percent">Downloading %1$d%%</string>
+    <string name="chat_file_cancel">Cancel sending</string>
+    <string name="chat_file_compressing_percent">Compressing %1$d%%</string>
+    <string name="chat_file_not_compressed">Not sent: couldn\'t be compressed</string>
     <string name="chat_file_waiting_upload">Waiting to send…</string>
     <string name="chat_file_not_uploaded">Not sent</string>
     <string name="chat_file_waiting_download">Waiting to download…</string>

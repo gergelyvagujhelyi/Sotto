@@ -344,6 +344,10 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.exifinterface)
 
+    // Compresses videos before they're sent; the container library names their metadata.
+    implementation(libs.androidx.media3.transformer)
+    implementation(libs.androidx.media3.container)
+
     // WebRTC
     implementation(libs.webrtc)
 

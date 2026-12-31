@@ -212,12 +212,24 @@
     <string name="chat_photo_send_standard">Küldés normál minőségben</string>
     <string name="chat_photo_hd_on">HD be</string>
     <string name="chat_photo_hd_off">HD ki</string>
-    <string name="chat_attach">Fénykép vagy fájl csatolása</string>
+    <string name="chat_attach">Fénykép, videó vagy fájl csatolása</string>
     <string name="chat_attach_photo">Fénykép</string>
-    <string name="chat_attach_file">Fájl vagy videó</string>
+    <string name="chat_attach_video">Videó</string>
+    <string name="chat_attach_file">Fájl</string>
+    <!-- A picked video before it's sent -->
+    <string name="chat_video_to_send">Küldendő videó</string>
+    <string name="chat_video_send">Videó küldése</string>
+    <string name="chat_video_compressed">Tömörítve</string>
+    <string name="chat_video_about_size">kb. %1$s</string>
+    <string name="chat_video_original">Eredeti</string>
+    <string name="chat_video_size_too_large">%1$s, túl nagy</string>
+    <string name="chat_video_too_large">Ez a videó tömörítve is túl nagy a küldéshez. A fájl legfeljebb %1$d MB lehet.</string>
     <string name="chat_file">Fájl</string>
     <string name="chat_file_sending_percent">Küldés: %1$d%%</string>
     <string name="chat_file_downloading_percent">Letöltés: %1$d%%</string>
+    <string name="chat_file_cancel">Küldés megszakítása</string>
+    <string name="chat_file_compressing_percent">Tömörítés %1$d%%</string>
+    <string name="chat_file_not_compressed">Nincs elküldve: nem sikerült tömöríteni</string>
     <string name="chat_file_waiting_upload">Küldésre vár…</string>
     <string name="chat_file_not_uploaded">Nincs elküldve</string>
     <string name="chat_file_waiting_download">Letöltésre vár…</string>

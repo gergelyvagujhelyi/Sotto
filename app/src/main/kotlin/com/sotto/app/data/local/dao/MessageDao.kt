@@ -533,6 +533,10 @@ interface MessageDao {
     )
     suspend fun getOutgoingFilesUnderway(): List<MessageEntity>
 
+    /** A video's size, once it's compressed: a guess stood there. */
+    @Query("UPDATE messages SET mediaSize = :size WHERE id = :messageId AND state NOT IN ('UNSENDING', 'UNSENT')")
+    suspend fun setMediaSize(messageId: String, size: Long)
+
     @Query("UPDATE messages SET attachmentId = :attachmentId WHERE id = :messageId")
     suspend fun setAttachmentId(messageId: String, attachmentId: String?)
 

@@ -151,6 +151,8 @@ class SettingsRepositoryImpl @Inject constructor(
         java.io.File(context.filesDir, "transfers").deleteRecursively()
         // Copies of pictures waiting to be sent.
         com.sotto.app.media.PhotoShrinker.deletePicked(context)
+        com.sotto.app.media.VideoShrinker.deleteAll(context)
+        com.sotto.app.data.media.QueuedVideos.folder(context).deleteRecursively()
         conversationDao.deleteAll()
         contactDao.deleteAll()
         database.close()

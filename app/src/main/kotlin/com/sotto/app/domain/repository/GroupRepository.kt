@@ -42,6 +42,9 @@ interface GroupRepository {
     suspend fun sendText(groupId: String, text: String, replyTo: Message? = null)
     suspend fun sendMedia(groupId: String, media: MessageMedia, bytes: ByteArray, caption: String, replyTo: Message?, hdBytes: ByteArray? = null)
     suspend fun sendFile(groupId: String, uri: android.net.Uri, caption: String, replyTo: Message?)
+
+    /** As MessageRepository.sendVideo, to a group. */
+    suspend fun sendVideo(groupId: String, uri: android.net.Uri, video: com.sotto.app.media.VideoInfo, plan: com.sotto.app.media.VideoPlan, caption: String, replyTo: Message?)
     suspend fun react(groupId: String, message: Message, emoji: String?)
     /** Unsends our group message [messageId] for every member (ADR-36); see MessageRepository.unsend. */
     suspend fun unsend(messageId: String)

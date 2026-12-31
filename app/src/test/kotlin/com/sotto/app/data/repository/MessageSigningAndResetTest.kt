@@ -307,6 +307,8 @@ class MessageSigningAndResetTest {
         } catch (_: com.sotto.app.domain.repository.PrekeysMissingException) {
         }
         coVerify(exactly = 0) { apiService.sendMessage(any()) }
+        // Only asked whether it's a video still to be compressed.
+        io.mockk.verify { fileDrop.isUncompressed("f1") }
         io.mockk.confirmVerified(fileDrop)
     }
 

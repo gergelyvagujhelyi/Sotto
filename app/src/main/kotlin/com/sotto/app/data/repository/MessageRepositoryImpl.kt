@@ -293,7 +293,9 @@ class MessageRepositoryImpl @Inject constructor(
     private suspend fun sweepMedia() {
         runCatching { fileDrop.sweepOpened() }
         try {
-            mediaStore.sweep(messageDao.getMediaMessageIds().toHashSet(), gone = messageDao.getGoneFileIds().toHashSet())
+            val withMedia = messageDao.getMediaMessageIds().toHashSet()
+            fileDrop.sweepVideos(withMedia)
+            mediaStore.sweep(withMedia, gone = messageDao.getGoneFileIds().toHashSet())
         } catch (e: Exception) {
             if (com.sotto.app.BuildConfig.DEBUG) android.util.Log.w("MessageRepo", "Media sweep failed: ${e.message}")
         }
@@ -367,6 +369,8 @@ class MessageRepositoryImpl @Inject constructor(
     private fun usesStore(entity: MessageEntity): Boolean =
         entity.mediaKind == MediaKind.FILE.wire || (entity.mediaKind == MediaKind.PHOTO.wire && entity.hdKey != null)
 
+    override val uncompressedVideos get() = fileDrop.uncompressed
+
     override suspend fun awaitMayFetchByItself() = fileDrop.awaitMayFetchByItself()
 
     override suspend fun loadHd(messageId: String): ByteArray? {
@@ -385,16 +389,49 @@ class MessageRepositoryImpl @Inject constructor(
         uri: android.net.Uri,
         caption: String,
         replyTo: Message?,
+    ): Message = sendStored(conversationId, recipientId, caption, replyTo) { fileDrop.encrypt(uri, it, MAX_FILE_BYTES) }
+
+    /** As [sendFile], but the video is compressed first, in the background ([finishSend]): its message is in the chat at once. */
+    override suspend fun sendVideo(
+        conversationId: String,
+        recipientId: String,
+        uri: android.net.Uri,
+        video: com.sotto.app.media.VideoInfo,
+        plan: com.sotto.app.media.VideoPlan,
+        caption: String,
+        replyTo: Message?,
+    ): Message = sendStored(conversationId, recipientId, caption, replyTo) { fileDrop.queueVideo(uri, video, plan, it) }
+
+    private suspend fun sendStored(
+        conversationId: String,
+        recipientId: String,
+        caption: String,
+        replyTo: Message?,
+        makeFile: suspend (messageId: String) -> com.sotto.app.data.media.EncryptedFile,
     ): Message = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
         val messageId = UUID.randomUUID().toString()
-        val file = fileDrop.encrypt(uri, messageId, MAX_FILE_BYTES)
+        val file = makeFile(messageId)
         try {
             sendMessageInternal(conversationId, recipientId, caption, replyTo, file = file, fixedId = messageId)
         } catch (e: Exception) {
             // Without a row the file would only wait for the sweep.
-            if (messageDao.getById(messageId) == null) mediaStore.delete(messageId)
+            if (messageDao.getById(messageId) == null) {
+                mediaStore.delete(messageId)
+                if (fileDrop.isUncompressed(messageId)) fileDrop.forgetVideo(messageId)
+            }
             throw e
         }
+    }
+
+    /** Compresses our video, if that's still to be done. Returns its row as it is then; null once it's gone. */
+    private suspend fun compressed(entity: MessageEntity): MessageEntity? {
+        if (entity.state != MessageState.SENDING.name || !fileDrop.isUncompressed(entity.id)) return entity
+        val key = entity.mediaKey ?: return entity
+        val size = fileDrop.compressQueued(entity.id, key, entity.mediaName ?: "video.mp4", MAX_FILE_BYTES)
+        messageDao.setMediaSize(entity.id, size)
+        fileDrop.forgetVideo(entity.id)
+        // Deleted meanwhile: nothing goes out.
+        return messageDao.getById(entity.id).also { if (it == null) mediaStore.delete(entity.id) }
     }
 
     /**
@@ -447,9 +484,45 @@ class MessageRepositoryImpl @Inject constructor(
      * ([com.sotto.app.worker.TransferWorker]): the upload (resumable, so it may be
      * stopped), then the message itself, which can't be once the ratchet has moved.
      */
-    override suspend fun finishSend(messageId: String) {
-        val entity = messageDao.getById(messageId) ?: return
-        if (!entity.isOutgoing) return
+    override suspend fun finishSend(messageId: String) = kotlinx.coroutines.coroutineScope {
+        val job = coroutineContext[kotlinx.coroutines.Job]!!
+        finishing[messageId] = job
+        try {
+            finishSendNow(messageId)
+        } finally {
+            finishing.remove(messageId, job)
+        }
+    }
+
+    /** The sends [finishSend] is busy with, by message id. */
+    private val finishing = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+
+    override suspend fun cancelSend(messageId: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+        val before = messageDao.getById(messageId) ?: return@withContext
+        if (!before.isOutgoing || before.mediaKind != MediaKind.FILE.wire) return@withContext
+        // Stopped first, and waited for: a message just going out does, and is unsent after it.
+        transfers.cancelUpload(messageId)
+        finishing[messageId]?.let {
+            it.cancel()
+            it.join()
+        }
+        val entity = messageDao.getById(messageId) ?: return@withContext
+        if (entity.groupId == null && entity.state == MessageState.SENDING.name && fileDrop.isUncompressed(messageId)) {
+            messageDao.delete(messageId)
+            fileDrop.forgetVideo(messageId)
+            mediaStore.delete(messageId)
+            return@withContext
+        }
+        // A message still being sent can't be unsent (Unsend.kt): this one no longer is.
+        messageDao.claimState(messageId, MessageState.SENDING.name, MessageState.FAILED.name)
+        unsend(messageId)
+        if (fileDrop.isUncompressed(messageId)) fileDrop.forgetVideo(messageId)
+    }
+
+    private suspend fun finishSendNow(messageId: String) {
+        val stored = messageDao.getById(messageId) ?: return
+        if (!stored.isOutgoing) return
+        val entity = compressed(stored) ?: return
         if (entity.groupId != null) return groups.get().finishSend(entity)
         val me = keyManager.getUserId() ?: throw IllegalStateException("No identity")
         val token = ReceiptManager.relayMessageId(me, entity.id)

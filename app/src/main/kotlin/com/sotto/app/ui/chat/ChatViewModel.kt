@@ -62,6 +62,9 @@ class ChatViewModel @Inject constructor(
     /** The pictures in the photo preview. */
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
+    /** The video in the video preview. */
+    val pickedVideo = PickedVideo(appContext, viewModelScope, composer)
+
     /** The screen runs this while it is resumed: a caption a photo send gave back (#191). */
     suspend fun takeReturnedCaptions() {
         composer.takeReturnedCaptions("chat:$conversationId")
@@ -280,6 +283,9 @@ class ChatViewModel @Inject constructor(
     /** File transfers under way, by message id (0..1), for the file bubbles. */
     val fileProgress: StateFlow<Map<String, Float>> = messageRepository.fileProgress
 
+    /** The messages whose video isn't compressed yet. */
+    val uncompressedVideos: StateFlow<Set<String>> = messageRepository.uncompressedVideos
+
     /** A file decrypted for opening, and its type. */
     class OpenedFile(val file: java.io.File, val mime: String)
 
@@ -331,24 +337,61 @@ class ChatViewModel @Inject constructor(
             if (caption.isNotEmpty() && draft.trim() == caption) draft = ""
             if (replyTo != null && replyingTo.value?.id == replyTo.id) cancelReply()
             _sendError.value = null
-            try {
-                messageRepository.sendFile(conversationId, contactId, uri, caption, replyTo)
-            } catch (e: com.sotto.app.data.media.FileTooLargeException) {
-                _sendError.value = UiText.res(R.string.chat_error_file_max_size, (e.maxBytes / (1024 * 1024)).toInt())
-            } catch (e: com.sotto.app.data.remote.ApiHttpException) {
-                _sendError.value = when {
-                    // An older relay has no such endpoint (404); one without storage says so (503).
-                    e.status == 404 || e.status == 503 -> UiText.res(R.string.chat_error_relay_no_files)
-                    else -> when (e.message) {
+            sendFileNow { messageRepository.sendFile(conversationId, contactId, uri, caption, replyTo) }.problem?.let { _sendError.value = it }
+        }
+    }
+
+    /** Compresses the video in the preview ([pickedVideo]), if the user wants, and sends it as a file. */
+    fun sendVideo() {
+        val replyTo = replyingTo.value
+        pickedVideo.send { uri, video, plan, caption ->
+            (mediaRefusal() ?: whyNotSendable())?.let { return@send PickedVideo.Delivery(inChat = false, it) }
+            sendFileNow {
+                if (plan == null) messageRepository.sendFile(conversationId, contactId, uri, caption, replyTo)
+                else messageRepository.sendVideo(conversationId, contactId, uri, video, plan, caption, replyTo)
+            }.also {
+                if (it.inChat && replyTo != null && replyingTo.value?.id == replyTo.id) cancelReply()
+            }
+        }
+    }
+
+    /** Puts a file in the chat with [send], or says why it couldn't. */
+    private suspend fun sendFileNow(send: suspend () -> Unit): PickedVideo.Delivery {
+        var inChat = false
+        val problem = try {
+            send()
+            inChat = true
+            null
+        } catch (e: com.sotto.app.data.media.FileTooLargeException) {
+            UiText.res(R.string.chat_error_file_max_size, (e.maxBytes / (1024 * 1024)).toInt())
+        } catch (e: com.sotto.app.data.remote.ApiHttpException) {
+            when {
+                // An older relay has no such endpoint (404); one without storage says so (503).
+                e.status == 404 || e.status == 503 -> UiText.res(R.string.chat_error_relay_no_files)
+                else -> when (e.message) {
                     "attachment_monthly_limit" -> UiText.res(R.string.chat_error_monthly_limit)
                     "attachment_store_full", "attachment_relay_monthly_limit" -> UiText.res(R.string.chat_error_relay_storage_full)
                     "attachment_too_large" -> UiText.res(R.string.chat_error_file_too_large)
                     else -> UiText.res(R.string.chat_error_send_file)
-                    }
                 }
+            }
+        } catch (e: Exception) {
+            Log.w("ChatViewModel", "Sending file failed: ${e.message}")
+            // Found out with the message in the chat already, which shows as not sent.
+            inChat = e is com.sotto.app.domain.repository.PrekeysMissingException
+            sendFailure(e, R.string.chat_error_send_file)
+        }
+        return PickedVideo.Delivery(inChat, problem)
+    }
+
+    /** Stops our file on its way ([MessageRepository.cancelSend]). */
+    fun cancelSend(message: Message) {
+        viewModelScope.launch {
+            try {
+                messageRepository.cancelSend(message.id)
             } catch (e: Exception) {
-                Log.w("ChatViewModel", "Sending file failed: ${e.message}")
-                _sendError.value = sendFailure(e, R.string.chat_error_send_file)
+                Log.w("CancelSend", "Cancelling failed: ${e.message}")
+                _sendError.value = UiText.res(R.string.chat_error_unsend)
             }
         }
     }

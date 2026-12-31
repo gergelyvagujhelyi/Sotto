@@ -1,0 +1,117 @@
+package com.sotto.app.ui.chat
+
+import android.content.Context
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.sotto.app.R
+import com.sotto.app.data.repository.MessageRepositoryImpl
+import com.sotto.app.domain.usecase.SendMessageUseCase
+import com.sotto.app.media.VideoChoice
+import com.sotto.app.media.VideoInfo
+import com.sotto.app.media.VideoPlan
+import com.sotto.app.media.VideoShrinker
+import com.sotto.app.ui.text.UiText
+import com.sotto.app.ui.text.resolve
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+
+/**
+ * The video waiting in a chat's video preview. It belongs to the chat ([scope]), not its screen,
+ * so turning the phone doesn't close the preview. It stays there, caption and all, until its
+ * message is in the chat; compressing it is the background job's (TransferWorker).
+ */
+class PickedVideo(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val composer: TextFieldState,
+) {
+    /** Whether the message is [inChat] now, and what there is to say, if anything. */
+    class Delivery(val inChat: Boolean, val problem: UiText?)
+
+    var uri by mutableStateOf<Uri?>(null)
+        private set
+
+    /** Null while it's read. */
+    var info by mutableStateOf<VideoInfo?>(null)
+        private set
+    var choice by mutableStateOf<VideoChoice?>(null)
+        private set
+
+    /** Send it as it is, though it could be compressed. */
+    var original by mutableStateOf(false)
+
+    /** Send was tapped: its message is being made. */
+    var sending by mutableStateOf(false)
+        private set
+
+    /** Starts out as the message field's text. */
+    val caption = TextFieldState()
+
+    private var job: Job? = null
+
+    fun choose(picked: Uri) {
+        if (sending) return
+        job?.cancel()
+        uri = picked
+        info = null
+        choice = null
+        original = false
+        caption.replaceText(composer.text.toString().trim())
+        job = scope.launch {
+            val read = VideoShrinker.read(context, picked)
+            choice = VideoChoice.of(read, MessageRepositoryImpl.MAX_FILE_BYTES)
+            info = read
+        }
+    }
+
+    /** Closes the preview, unless its message is being made. */
+    fun back() {
+        if (!sending) close()
+    }
+
+    private fun close() {
+        job?.cancel()
+        uri = null
+        info = null
+        choice = null
+        caption.replaceText("")
+    }
+
+    /** Hands it to [deliver], with how to compress it (null: as it is) and its caption. */
+    fun send(deliver: suspend (Uri, VideoInfo, VideoPlan?, String) -> Delivery) {
+        val source = uri ?: return
+        val video = info ?: return
+        val how = choice ?: return
+        if (sending || how == VideoChoice.TooLarge) return
+        val text = caption.text.toString().trim()
+        if (text.length > SendMessageUseCase.MAX_MESSAGE_LENGTH) {
+            say(UiText.plural(R.plurals.chat_error_caption_too_long, SendMessageUseCase.MAX_MESSAGE_LENGTH))
+            return
+        }
+        val typed = composer.text.toString().trim()
+        val plan = (how as? VideoChoice.Compress)?.plan?.takeUnless { original && how.originalFits }
+        sending = true
+        job = scope.launch {
+            try {
+                val delivery = deliver(source, video, plan, text)
+                // The chat was left meanwhile: the message goes on by itself, and nothing here is to be said.
+                ensureActive()
+                delivery.problem?.let(::say)
+                if (!delivery.inChat) return@launch
+                if (tookDraft(typed, text).isNotEmpty() && composer.text.toString().trim() == typed) composer.replaceText("")
+                close()
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    /** A toast: the preview covers the chat's own messages. */
+    private fun say(text: UiText) = Toast.makeText(context, text.resolve(context), Toast.LENGTH_LONG).show()
+}
