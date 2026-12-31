@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import com.sotto.app.R
+import com.sotto.app.data.media.QueuedVideos
 import com.sotto.app.data.repository.MessageRepositoryImpl
 import com.sotto.app.domain.usecase.SendMessageUseCase
 import com.sotto.app.media.VideoChoice
@@ -21,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 /**
@@ -61,6 +63,7 @@ class PickedVideo(
     private var reading: Job? = null
 
     init {
+        scope.coroutineContext.job.invokeOnCompletion { if (!sending) QueuedVideos.previews.remove(this) }
         // Android ended the app with the preview open. The video has to be picked again (it may not
         // be read any more), but the caption goes into the message field, whose text it started with.
         if (saved.get<Boolean>(KEY) == true) {
@@ -77,6 +80,7 @@ class PickedVideo(
         if (sending) return
         reading?.cancel()
         uri = picked
+        QueuedVideos.previews[this] = picked
         saved[KEY] = true
         info = null
         choice = null
@@ -98,6 +102,7 @@ class PickedVideo(
 
     private fun close() {
         uri = null
+        QueuedVideos.previews.remove(this)
         saved[KEY] = false
         info = null
         choice = null
@@ -142,6 +147,7 @@ class PickedVideo(
                 if (delivery.inChat) done()
                 else if (!scope.isActive) ReturnedCaptions.giveBack(chat, text, generation, took)
             } finally {
+                if (!scope.isActive) QueuedVideos.previews.remove(this@PickedVideo)
                 if (showing) {
                     sending = false
                     saved[KEY] = true

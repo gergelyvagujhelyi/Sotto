@@ -71,18 +71,32 @@ internal class QueuedVideos(private val context: Context) {
         File(dir, id).delete()
         _ids.update { it - id }
         // Another message may still need the same video.
-        if (uri != null && ids.value.none { get(it)?.uri == uri }) {
-            runCatching { context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        }
+        if (uri != null && uri !in inUse()) release(uri)
+    }
+
+    /** Given up, a permission can't be taken again without picking the video again: a preview counts too. */
+    private fun inUse(): Set<Uri> = ids.value.mapNotNullTo(HashSet()) { get(it)?.uri } + previews.values
+
+    private fun release(uri: Uri) {
+        runCatching { context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
     }
 
     /** Forgets those whose message is gone. One just added may have no message yet. */
+    @Synchronized
     fun sweep(keep: Set<String>) {
         val fresh = System.currentTimeMillis() - 10 * 60 * 1000L
         dir.listFiles()?.filter { it.name !in keep && it.lastModified() < fresh }?.forEach { remove(it.name) }
+        // Kept for a preview that was closed without sending.
+        runCatching {
+            val used = inUse()
+            context.contentResolver.persistedUriPermissions.map { it.uri }.filter { it !in used }.forEach(::release)
+        }
     }
 
     companion object {
+        /** The videos open in a preview now, by the preview. */
+        val previews = java.util.concurrent.ConcurrentHashMap<Any, Uri>()
+
         fun folder(context: Context) = File(context.filesDir, "queued-videos")
 
         /** Everything, for wiping the app: the lasting permissions to read videos too. */

@@ -118,7 +118,8 @@ class FileDrop @Inject constructor(
         fileFor(messageId) // a good id
         queuedVideos.add(messageId, QueuedVideos.Video(uri, plan))
         EncryptedFile(
-            SegmentedCrypto.newKey(), VideoShrinker.mp4Name(video.name), "video/mp4", plan.estimatedBytes, 0,
+            // Not its own name: a camera's tells when it was filmed.
+            SegmentedCrypto.newKey(), "video.mp4", "video/mp4", plan.estimatedBytes, 0,
             video.frame?.let(::thumbJpeg), video.durationMs,
         )
     }

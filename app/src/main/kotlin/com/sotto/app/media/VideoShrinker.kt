@@ -28,7 +28,6 @@ import androidx.media3.transformer.InAppMp4Muxer
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
-import com.sotto.app.data.media.FileNames
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -107,9 +106,6 @@ object VideoShrinker {
 
     /** The folders of compressed videos not handed over yet. */
     private val held: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
-    /** What the compressed copy of the video [name] is called. */
-    fun mp4Name(name: String): String = FileNames.clean(name.substringBeforeLast('.') + ".mp4")
 
     private fun dir(context: Context) = File(context.cacheDir, "video")
 
