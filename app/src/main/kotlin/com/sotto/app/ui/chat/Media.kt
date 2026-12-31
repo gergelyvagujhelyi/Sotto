@@ -406,7 +406,7 @@ private fun CancelCircle(progress: Float?, cancelling: Boolean, color: Color, mo
     Box(
         modifier
             .clip(CircleShape)
-            .clickable(enabled = !cancelling, role = Role.Button, onClick = onCancel),
+            .mediaClickable(enabled = !cancelling, role = Role.Button, onClick = onCancel),
         contentAlignment = Alignment.Center,
     ) {
         val ring = Modifier.fillMaxSize().padding(3.dp)

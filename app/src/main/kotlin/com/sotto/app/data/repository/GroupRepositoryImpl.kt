@@ -382,7 +382,8 @@ class GroupRepositoryImpl @Inject constructor(
             if (fileDrop.isUncompressed(base.id)) fileDrop.forgetVideo(base.id)
             throw e
         }
-        touchPreview(row)
+        // A video still to be compressed may yet be cancelled, and leave no trace: finishSend does it then.
+        if (!fileDrop.isUncompressed(row.id)) touchPreview(row)
         // Up once to the store for every member, in the background; the message follows (finishSend).
         transfers.upload(row.id)
     }
@@ -452,25 +453,13 @@ class GroupRepositoryImpl @Inject constructor(
     suspend fun expiryFrom(groupId: String): Long? =
         groupDao.get(groupId)?.timerMs?.takeIf { it > 0 }?.let { env.now() + it }
 
-    /** Our message [row], which nobody was sent anything of, is gone; the group list shows the one before it. */
-    suspend fun takeBack(row: MessageEntity) = withContext(NonCancellable) {
-        val groupId = row.groupId ?: return@withContext
-        lockFor(groupId).withLock {
-            messageDao.delete(row.id)
-            if (groupDao.get(groupId)?.lastMessageTimestamp != row.timestamp) return@withLock
-            val last = messageDao.getLatest(groupId) ?: return@withLock groupDao.clearPreviewsWithoutMessage()
-            val name = if (last.isOutgoing) "" else nameOf(groupId, last.senderId)
-            val line = if (MessageState.valueOf(last.state).isUnsent) withSender(env.unsentNote(last.isOutgoing), name) else previewWithSender(last, name)
-            groupDao.updatePreview(groupId, line, last.timestamp, 0)
-        }
-    }
-
     /** Called by [MessageRepositoryImpl.finishSend] for a group message whose file goes through the store. */
     suspend fun finishSend(entity: MessageEntity) {
         if (!entity.isOutgoing || entity.groupId == null) return
         if (entity.state != MessageState.SENDING.name) return
         // Left, or removed, since Send was tapped: it goes to nobody.
         if (!isMember(entity.groupId)) return markSendFailed(entity)
+        if ((groupDao.get(entity.groupId)?.lastMessageTimestamp ?: 0) < entity.timestamp) touchPreview(entity)
         val recipients = recipientsFor(entity.groupId).map { it.userId }
         val ready = if (recipients.isEmpty()) {
             entity

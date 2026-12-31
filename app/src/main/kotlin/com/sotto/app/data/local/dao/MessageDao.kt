@@ -533,10 +533,6 @@ interface MessageDao {
     )
     suspend fun getOutgoingFilesUnderway(): List<MessageEntity>
 
-    /** The newest message of a chat or group, not a line about the group. */
-    @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND state != 'GROUP_EVENT' ORDER BY timestamp DESC, rowid DESC LIMIT 1")
-    suspend fun getLatest(conversationId: String): MessageEntity?
-
     @Query("UPDATE messages SET expiresAt = :expiresAt WHERE id = :messageId")
     suspend fun setExpiresAt(messageId: String, expiresAt: Long?)
 

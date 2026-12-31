@@ -202,8 +202,6 @@ class FakeMessageDao(rest: MessageDao = mockk(relaxed = true)) : MessageDao by r
     override suspend fun insert(message: MessageEntity) { rows[message.id] = message }
     override suspend fun delete(messageId: String) { rows.remove(messageId) }
     override suspend fun getById(messageId: String) = rows[messageId]
-    override suspend fun getLatest(conversationId: String) =
-        rows.values.filter { it.conversationId == conversationId && it.state != "GROUP_EVENT" }.maxByOrNull { it.timestamp }
     override suspend fun updateState(messageId: String, state: String) {
         // As the query: an unsent message stays unsent, and SEEN is final.
         rows[messageId]?.takeIf { it.state !in listOf("SEEN", "UNSENDING", "UNSENT") }?.let { rows[messageId] = it.copy(state = state) }

@@ -1966,24 +1966,23 @@ class GroupRepositoryTest {
     }
 
     @Test
-    fun `a video cancelled before it's compressed leaves the group as it was, and tells nobody`() = runTest {
+    fun `a video is the group's latest once it's compressed, not before, as it may be cancelled`() = runTest {
         val id = fika()
         bjorn.repo.sendText(id, "Kanelbullar?")
         fetchAll()
         val before = astrid.group(id)!!.lastMessagePreview
         coEvery { astrid.fileDrop.queueVideo(any(), any(), any(), any()) } returns EncryptedFile(ByteArray(32), "v.mp4", "video/mp4", 10, 0)
         every { astrid.fileDrop.isUncompressed(any()) } returns true
+        relay.clock += 1000
         astrid.repo.sendVideo(id, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), "", null)
         val row = astrid.messageDao.messagesIn(id).single { it.mediaKind == "file" }
         assertEquals(null, row.expiresAt)
-        assertFalse(before == astrid.group(id)!!.lastMessagePreview)
-        val posted = relay.posted.size
-
-        astrid.repo.takeBack(row)
-
-        assertEquals(null, astrid.messageDao.getById(row.id))
         assertEquals(before, astrid.group(id)!!.lastMessagePreview)
-        assertEquals(posted, relay.posted.size)
+
+        every { astrid.fileDrop.isUncompressed(any()) } returns false
+        astrid.repo.finishSend(row)
+
+        assertFalse(before == astrid.group(id)!!.lastMessagePreview)
     }
 
     @Test

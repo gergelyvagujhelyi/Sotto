@@ -84,6 +84,7 @@
     <!-- Kézbesítés -->
     <string name="group_message_info">Kinél van meg</string>
     <string name="group_message_info_nobody">Rajtad kívül senki nincs a csoportban.</string>
+    <string name="group_message_retry">Küldés újra</string>
     <string name="group_message_retry_failed">Küldés újra a többieknek</string>
     <string name="group_copy_failed">Nincs elküldve</string>
     <string name="group_copy_failed_keys">Nincs elküldve: a kulcsok nem egyeznek</string>

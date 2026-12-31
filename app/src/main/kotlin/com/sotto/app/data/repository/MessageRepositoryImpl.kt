@@ -465,7 +465,7 @@ class MessageRepositoryImpl @Inject constructor(
     private suspend fun takeBackUncompressed(entity: MessageEntity): Boolean {
         val waiting = entity.state == MessageState.SENDING.name || entity.state == MessageState.FAILED.name
         if (!waiting || !fileDrop.isUncompressed(entity.id)) return false
-        if (entity.groupId != null) groups.get().takeBack(entity) else messageDao.delete(entity.id)
+        messageDao.delete(entity.id)
         fileDrop.forgetVideo(entity.id)
         mediaStore.delete(entity.id)
         return true
