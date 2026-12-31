@@ -63,7 +63,7 @@ class ChatViewModel @Inject constructor(
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
     /** The video in the video preview. */
-    val pickedVideo = PickedVideo(appContext, savedStateHandle, viewModelScope, composer)
+    val pickedVideo = PickedVideo(appContext, savedStateHandle, viewModelScope, composer, "chat:$conversationId")
 
     /** The screen runs this while it is resumed: a caption a photo send gave back (#191). */
     suspend fun takeReturnedCaptions() {
@@ -352,12 +352,14 @@ class ChatViewModel @Inject constructor(
                 replied = true
                 if (replyTo != null && replyingTo.value?.id == replyTo.id) cancelReply()
             }
+            val onInChat = {
+                inChat()
+                viewModelScope.launch { done() }
+                Unit
+            }
             sendFileNow {
-                if (plan == null) messageRepository.sendFile(conversationId, contactId, uri, caption, replyTo)
-                else messageRepository.sendVideo(conversationId, contactId, uri, video, plan, caption, replyTo) {
-                    inChat()
-                    viewModelScope.launch { done() }
-                }
+                if (plan == null) messageRepository.sendFile(conversationId, contactId, uri, caption, replyTo, onInChat)
+                else messageRepository.sendVideo(conversationId, contactId, uri, video, plan, caption, replyTo, onInChat)
             }.also { if (it.inChat) done() }
         }
     }

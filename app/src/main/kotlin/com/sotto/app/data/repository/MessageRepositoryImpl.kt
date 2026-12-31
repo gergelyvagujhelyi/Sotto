@@ -390,7 +390,8 @@ class MessageRepositoryImpl @Inject constructor(
         uri: android.net.Uri,
         caption: String,
         replyTo: Message?,
-    ): Message = sendStored(conversationId, recipientId, caption, replyTo) { fileDrop.encrypt(uri, it, MAX_FILE_BYTES) }
+        onInChat: () -> Unit,
+    ): Message = sendStored(conversationId, recipientId, caption, replyTo, onInChat) { fileDrop.encrypt(uri, it, MAX_FILE_BYTES) }
 
     /** As [sendFile], but the video is compressed first, in the background ([finishSend]): its message is in the chat at once. */
     override suspend fun sendVideo(

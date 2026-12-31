@@ -96,6 +96,8 @@ interface MessageRepository {
         uri: android.net.Uri,
         caption: String = "",
         replyTo: Message? = null,
+        /** Called as soon as it's in the chat; this may still ask the relay about the contact then. */
+        onInChat: () -> Unit = {},
     ): Message
 
     /** Downloads a file a contact sent; its state says how it went (READY, or GONE). */

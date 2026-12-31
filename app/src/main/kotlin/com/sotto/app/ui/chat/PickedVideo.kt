@@ -19,7 +19,8 @@ import com.sotto.app.ui.text.UiText
 import com.sotto.app.ui.text.resolve
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -32,6 +33,8 @@ class PickedVideo(
     private val saved: SavedStateHandle,
     private val scope: CoroutineScope,
     private val composer: TextFieldState,
+    /** The chat, as [ReturnedCaptions] knows it. */
+    private val chat: String,
 ) {
     /** Whether the message is [inChat] now, and what there is to say, if anything. */
     class Delivery(val inChat: Boolean, val problem: UiText?)
@@ -127,13 +130,14 @@ class PickedVideo(
             close()
             sending = false
         }
-        scope.launch {
+        val generation = ReturnedCaptions.generation()
+        // Not stopped when the chat is left: if it fails then, the user hears it and gets the caption back.
+        scope.launch(NonCancellable) {
             try {
                 val delivery = deliver(source, video, plan, text) { scope.launch { done() } }
-                // The chat was left meanwhile: the message goes on by itself, and nothing here is to be said.
-                ensureActive()
                 delivery.problem?.let(::say)
                 if (delivery.inChat) done()
+                else if (!scope.isActive) ReturnedCaptions.giveBack(chat, text, generation, tookDraft(typed, text))
             } finally {
                 if (showing) {
                     sending = false

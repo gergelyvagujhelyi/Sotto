@@ -97,7 +97,7 @@ class GroupChatViewModel @Inject constructor(
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
     /** The video in the video preview. */
-    val pickedVideo = PickedVideo(appContext, savedStateHandle, viewModelScope, composer)
+    val pickedVideo = PickedVideo(appContext, savedStateHandle, viewModelScope, composer, "group:$groupId")
 
     /** The screen runs this while it is resumed: a caption a photo send gave back (#191). */
     suspend fun takeReturnedCaptions() {
