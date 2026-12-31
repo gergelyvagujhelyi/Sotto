@@ -97,7 +97,7 @@ class GroupChatViewModel @Inject constructor(
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
     /** The video in the video preview. */
-    val pickedVideo = PickedVideo(appContext, viewModelScope, composer)
+    val pickedVideo = PickedVideo(appContext, savedStateHandle, viewModelScope, composer)
 
     /** The screen runs this while it is resumed: a caption a photo send gave back (#191). */
     suspend fun takeReturnedCaptions() {
@@ -364,7 +364,7 @@ class GroupChatViewModel @Inject constructor(
     /** Compresses the video in the preview ([pickedVideo]), if the user wants, and sends it as a file. */
     fun sendVideo() {
         val replyTo = replyingTo.value
-        pickedVideo.send { uri, video, plan, caption ->
+        pickedVideo.send { uri, video, plan, caption, _ ->
             if (group.value?.status?.canSend != true) {
                 return@send PickedVideo.Delivery(inChat = false, UiText.res(R.string.group_composer_cant_send))
             }

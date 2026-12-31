@@ -116,6 +116,8 @@ interface MessageRepository {
         plan: com.sotto.app.media.VideoPlan,
         caption: String,
         replyTo: Message?,
+        /** Called as soon as it's in the chat; this may still ask the relay about the contact then. */
+        onInChat: () -> Unit = {},
     ): Message = throw UnsupportedOperationException()
 
     /**

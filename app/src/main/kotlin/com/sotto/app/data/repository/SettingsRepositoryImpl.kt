@@ -152,7 +152,7 @@ class SettingsRepositoryImpl @Inject constructor(
         // Copies of pictures waiting to be sent.
         com.sotto.app.media.PhotoShrinker.deletePicked(context)
         com.sotto.app.media.VideoShrinker.deleteAll(context)
-        com.sotto.app.data.media.QueuedVideos.folder(context).deleteRecursively()
+        com.sotto.app.data.media.QueuedVideos.deleteAll(context)
         conversationDao.deleteAll()
         contactDao.deleteAll()
         database.close()

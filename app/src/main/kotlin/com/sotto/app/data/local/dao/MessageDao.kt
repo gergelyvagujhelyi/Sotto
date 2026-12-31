@@ -537,6 +537,9 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND state != 'GROUP_EVENT' ORDER BY timestamp DESC, rowid DESC LIMIT 1")
     suspend fun getLatest(conversationId: String): MessageEntity?
 
+    @Query("UPDATE messages SET expiresAt = :expiresAt WHERE id = :messageId")
+    suspend fun setExpiresAt(messageId: String, expiresAt: Long?)
+
     /** A video is compressed: its real size, where a guess stood, and when it disappears, which counts from now. */
     @Query("UPDATE messages SET mediaSize = :size, expiresAt = :expiresAt WHERE id = :messageId AND state NOT IN ('UNSENDING', 'UNSENT')")
     suspend fun setCompressed(messageId: String, size: Long, expiresAt: Long?)

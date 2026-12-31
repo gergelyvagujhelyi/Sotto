@@ -274,7 +274,7 @@ class DirectFileTransferTest {
     fun `a video that couldn't be compressed isn't sent, and can be tried again`() = runTest {
         queuedVideo()
         coEvery { fileDrop.compressQueued(any(), any(), any()) } throws
-            com.sotto.app.data.media.VideoNotCompressedException(java.io.IOException("no encoder"))
+            com.sotto.app.data.media.VideoNotCompressedException(java.io.IOException("no encoder"), again = true)
 
         assertTrue(runCatching { repo.finishSend("f1") }.exceptionOrNull() is com.sotto.app.data.media.VideoNotCompressedException)
 
@@ -345,6 +345,25 @@ class DirectFileTransferTest {
         assertEquals("FAILED", rows["f1"]?.state)
         assertTrue("$sent", sent.isEmpty())
         verify(exactly = 0) { fileDrop.forgetVideo(any()) }
+    }
+
+    @Test
+    fun `a video that failed uncompressed still disappears, and unsending it tells nobody`() = runTest {
+        queuedVideo()
+        every { settings.getPrivacySettings() } returns
+            flowOf(PrivacySettings(disappearingMessagesDefault = com.sotto.app.domain.model.DisappearingDuration.entries.first { it.millis != null }))
+        coEvery { messageDao.updateState(any(), any()) } answers { rows.computeIfPresent(firstArg()) { _, r -> r.copy(state = secondArg()) } }
+        coEvery { messageDao.setExpiresAt(any(), any()) } answers { rows.computeIfPresent(firstArg()) { _, r -> r.copy(expiresAt = secondArg()) } }
+        coEvery { messageDao.delete("f1") } answers { rows.remove("f1") }
+
+        repo.markSendFailed("f1")
+        assertEquals("FAILED", rows["f1"]?.state)
+        assertTrue(rows["f1"]?.expiresAt != null)
+
+        repo.unsend("f1")
+        assertEquals(null, rows["f1"])
+        assertTrue("$sent", sent.isEmpty())
+        coVerify(exactly = 0) { messageDao.claimUnsend(any(), any(), any(), any()) }
     }
 
     @Test

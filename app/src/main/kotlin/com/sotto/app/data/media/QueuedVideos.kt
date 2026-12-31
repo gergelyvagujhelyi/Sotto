@@ -16,7 +16,8 @@ import java.io.File
  * each is and how to compress it, by message id. On disk, so it goes on after the app was ended.
  */
 internal class QueuedVideos(private val context: Context) {
-    class Video(val uri: Uri, val plan: VideoPlan)
+    /** [failed]: how often compressing it failed since the last tap on send or retry. */
+    class Video(val uri: Uri, val plan: VideoPlan, val failed: Int = 0)
 
     private val dir get() = folder(context)
     private val _ids by lazy { MutableStateFlow(dir.list().orEmpty().toSet()) }
@@ -25,11 +26,20 @@ internal class QueuedVideos(private val context: Context) {
     fun add(id: String, video: Video) {
         // The picker's permission ends with the app; this one stays until the video is compressed.
         runCatching { context.contentResolver.takePersistableUriPermission(video.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        write(id, video)
+        _ids.update { it + id }
+    }
+
+    fun setFailed(id: String, failed: Int) {
+        val video = get(id) ?: return
+        write(id, Video(video.uri, video.plan, failed))
+    }
+
+    private fun write(id: String, video: Video) {
         dir.mkdirs()
-        val json = JSONObject().put("uri", video.uri.toString()).put("bitrate", video.plan.videoBitrate).put("bytes", video.plan.estimatedBytes)
+        val json = JSONObject().put("uri", video.uri.toString()).put("bitrate", video.plan.videoBitrate).put("bytes", video.plan.estimatedBytes).put("failed", video.failed)
         video.plan.shortSide?.let { json.put("side", it) }
         File(dir, id).writeText(json.toString())
-        _ids.update { it + id }
     }
 
     fun get(id: String): Video? = runCatching {
@@ -37,6 +47,7 @@ internal class QueuedVideos(private val context: Context) {
         Video(
             Uri.parse(json.getString("uri")),
             VideoPlan(json.optInt("side").takeIf { it > 0 }, json.getInt("bitrate"), json.getLong("bytes")),
+            json.optInt("failed"),
         )
     }.getOrNull()
 
@@ -58,5 +69,16 @@ internal class QueuedVideos(private val context: Context) {
 
     companion object {
         fun folder(context: Context) = File(context.filesDir, "queued-videos")
+
+        /** Everything, for wiping the app: the lasting permissions to read videos too. */
+        fun deleteAll(context: Context) {
+            runCatching {
+                val resolver = context.contentResolver
+                resolver.persistedUriPermissions.filter { it.isReadPermission }.forEach {
+                    runCatching { resolver.releasePersistableUriPermission(it.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                }
+            }
+            folder(context).deleteRecursively()
+        }
     }
 }

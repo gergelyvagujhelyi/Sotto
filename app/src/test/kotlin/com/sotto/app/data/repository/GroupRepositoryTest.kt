@@ -1986,6 +1986,22 @@ class GroupRepositoryTest {
         assertEquals(posted, relay.posted.size)
     }
 
+    @Test
+    fun `a file still on its way when the user leaves the group goes to nobody`() = runTest {
+        val id = fika()
+        coEvery { bjorn.fileDrop.encrypt(any(), any(), any()) } returns EncryptedFile(ByteArray(32), "a.pdf", "application/pdf", 10, 20)
+        bjorn.repo.sendFile(id, mockk(relaxed = true), "", null)
+        val row = bjorn.messageDao.messagesIn(id).single { it.mediaKind == "file" }
+        bjorn.repo.leave(id)
+        val posted = relay.posted.size
+
+        bjorn.repo.finishSend(row)
+
+        assertEquals(MessageState.FAILED.name, bjorn.messageDao.getById(row.id)!!.state)
+        assertTrue(bjorn.uploads.isEmpty())
+        assertEquals(posted, relay.posted.size)
+    }
+
     private suspend fun assertThrows(block: suspend () -> Unit) {
         val failed = try {
             block()

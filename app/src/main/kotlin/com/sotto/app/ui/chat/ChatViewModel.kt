@@ -63,7 +63,7 @@ class ChatViewModel @Inject constructor(
     val picked = PickedPictures(appContext, savedStateHandle, viewModelScope, composer)
 
     /** The video in the video preview. */
-    val pickedVideo = PickedVideo(appContext, viewModelScope, composer)
+    val pickedVideo = PickedVideo(appContext, savedStateHandle, viewModelScope, composer)
 
     /** The screen runs this while it is resumed: a caption a photo send gave back (#191). */
     suspend fun takeReturnedCaptions() {
@@ -344,11 +344,11 @@ class ChatViewModel @Inject constructor(
     /** Compresses the video in the preview ([pickedVideo]), if the user wants, and sends it as a file. */
     fun sendVideo() {
         val replyTo = replyingTo.value
-        pickedVideo.send { uri, video, plan, caption ->
+        pickedVideo.send { uri, video, plan, caption, inChat ->
             (mediaRefusal() ?: whyNotSendable())?.let { return@send PickedVideo.Delivery(inChat = false, it) }
             sendFileNow {
                 if (plan == null) messageRepository.sendFile(conversationId, contactId, uri, caption, replyTo)
-                else messageRepository.sendVideo(conversationId, contactId, uri, video, plan, caption, replyTo)
+                else messageRepository.sendVideo(conversationId, contactId, uri, video, plan, caption, replyTo, inChat)
             }.also {
                 if (it.inChat && replyTo != null && replyingTo.value?.id == replyTo.id) cancelReply()
             }

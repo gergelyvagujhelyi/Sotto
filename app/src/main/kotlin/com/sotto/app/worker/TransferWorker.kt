@@ -86,9 +86,8 @@ class TransferWorker @AssistedInject constructor(
             // A direct transfer that failed has said so; the store is the fallback, not a retry.
             // A contact whose Sotto is too old has to update first.
             // One nobody tapped gets one try: waiting to try again, it would keep a tap from starting it.
-            // A video that couldn't be compressed gets one more try (another app may have had the encoder).
             val final = direct || automatic || e is com.sotto.app.data.media.FileTooLargeException ||
-                (e is com.sotto.app.data.media.VideoNotCompressedException && runAttemptCount > 0) || e is com.sotto.app.domain.repository.PrekeysMissingException || (e is com.sotto.app.data.remote.ApiHttpException && isFinal(e))
+                (e is com.sotto.app.data.media.VideoNotCompressedException && !e.again) || e is com.sotto.app.domain.repository.PrekeysMissingException || (e is com.sotto.app.data.remote.ApiHttpException && isFinal(e))
             if (!final && runAttemptCount < MAX_RETRIES) {
                 Result.retry()
             } else {

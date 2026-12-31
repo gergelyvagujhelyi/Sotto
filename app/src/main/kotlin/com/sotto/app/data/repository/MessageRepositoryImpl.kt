@@ -401,19 +401,21 @@ class MessageRepositoryImpl @Inject constructor(
         plan: com.sotto.app.media.VideoPlan,
         caption: String,
         replyTo: Message?,
-    ): Message = sendStored(conversationId, recipientId, caption, replyTo) { fileDrop.queueVideo(uri, video, plan, it) }
+        onInChat: () -> Unit,
+    ): Message = sendStored(conversationId, recipientId, caption, replyTo, onInChat) { fileDrop.queueVideo(uri, video, plan, it) }
 
     private suspend fun sendStored(
         conversationId: String,
         recipientId: String,
         caption: String,
         replyTo: Message?,
+        onInChat: () -> Unit = {},
         makeFile: suspend (messageId: String) -> com.sotto.app.data.media.EncryptedFile,
     ): Message = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
         val messageId = UUID.randomUUID().toString()
         val file = makeFile(messageId)
         try {
-            sendMessageInternal(conversationId, recipientId, caption, replyTo, file = file, fixedId = messageId)
+            sendMessageInternal(conversationId, recipientId, caption, replyTo, file = file, fixedId = messageId, onQueued = onInChat)
         } catch (e: Exception) {
             // Without a row the file would only wait for the sweep.
             if (messageDao.getById(messageId) == null) {
@@ -432,9 +434,11 @@ class MessageRepositoryImpl @Inject constructor(
     private suspend fun compressed(entity: MessageEntity): MessageEntity? {
         if (entity.state != MessageState.SENDING.name || !fileDrop.isUncompressed(entity.id)) return entity
         val key = entity.mediaKey ?: return entity
+        // One that failed before has a time; it doesn't count while this goes on.
+        if (entity.expiresAt != null) messageDao.setExpiresAt(entity.id, null)
         val size = whileItGoes(entity.id) { fileDrop.compressQueued(entity.id, key, MAX_FILE_BYTES) }
         if (size != null) {
-            messageDao.setCompressed(entity.id, size, if (entity.groupId != null) groups.get().expiryFrom(entity.groupId) else disappearingExpiry())
+            messageDao.setCompressed(entity.id, size, expiryFromNow(entity))
             fileDrop.forgetVideo(entity.id)
         }
         val now = messageDao.getById(entity.id)
@@ -444,16 +448,34 @@ class MessageRepositoryImpl @Inject constructor(
             return null
         }
         if (size != null) return now
-        // Blocked meanwhile: it waits for a tap, still to be compressed.
-        messageDao.updateState(entity.id, MessageState.FAILED.name)
+        // Blocked, or out of the group, meanwhile: it waits for a tap, still to be compressed.
+        markSendFailed(entity.id)
         return null
     }
 
-    /** Runs [block], but stops it (null) once our message [messageId] mustn't go any more: deleted, unsent, or its contact blocked. */
+    private suspend fun expiryFromNow(entity: MessageEntity): Long? =
+        if (entity.groupId != null) groups.get().expiryFrom(entity.groupId) else disappearingExpiry()
+
+    /** Our message [entity] failed with its video not compressed: it disappears after its time like any other that failed. */
+    private suspend fun expireUncompressed(entity: MessageEntity) {
+        if (fileDrop.isUncompressed(entity.id) && entity.expiresAt == null) messageDao.setExpiresAt(entity.id, expiryFromNow(entity))
+    }
+
+    /** Takes our message out of the chat if its video isn't compressed yet: nobody was sent anything of it. True when it did. */
+    private suspend fun takeBackUncompressed(entity: MessageEntity): Boolean {
+        val waiting = entity.state == MessageState.SENDING.name || entity.state == MessageState.FAILED.name
+        if (!waiting || !fileDrop.isUncompressed(entity.id)) return false
+        if (entity.groupId != null) groups.get().takeBack(entity) else messageDao.delete(entity.id)
+        fileDrop.forgetVideo(entity.id)
+        mediaStore.delete(entity.id)
+        return true
+    }
+
+    /** Runs [block], but stops it (null) once our message [messageId] mustn't go any more: deleted, unsent, its contact blocked, or we're out of the group. */
     private suspend fun <T : Any> whileItGoes(messageId: String, block: suspend () -> T): T? = kotlinx.coroutines.coroutineScope {
         suspend fun goes(): Boolean {
             val row = messageDao.getById(messageId) ?: return false
-            return row.state == MessageState.SENDING.name && !isToBlocked(row)
+            return row.state == MessageState.SENDING.name && !isToBlocked(row) && (row.groupId == null || groups.get().isMember(row.groupId))
         }
         if (!goes()) return@coroutineScope null
         val work = async { block() }
@@ -566,16 +588,10 @@ class MessageRepositoryImpl @Inject constructor(
             it.join()
         }
         val entity = messageDao.getById(messageId) ?: return
-        if (entity.state == MessageState.SENDING.name && fileDrop.isUncompressed(messageId)) {
-            if (entity.groupId != null) groups.get().takeBack(entity) else messageDao.delete(messageId)
-            fileDrop.forgetVideo(messageId)
-            mediaStore.delete(messageId)
-            return
-        }
+        if (takeBackUncompressed(entity)) return
         // A message still being sent can't be unsent (Unsend.kt): this one no longer is.
         messageDao.claimState(messageId, MessageState.SENDING.name, MessageState.FAILED.name)
         unsend(messageId)
-        if (fileDrop.isUncompressed(messageId)) fileDrop.forgetVideo(messageId)
     }
 
     private suspend fun finishSendNow(messageId: String) {
@@ -939,6 +955,7 @@ class MessageRepositoryImpl @Inject constructor(
 
     override suspend fun markSendFailed(messageId: String) {
         val entity = messageDao.getById(messageId) ?: return
+        if (entity.state == MessageState.SENDING.name) expireUncompressed(entity)
         if (entity.groupId != null) return groups.get().markSendFailed(entity)
         if (entity.state == MessageState.SENDING.name) {
             messageDao.updateState(messageId, MessageState.FAILED.name)
@@ -1057,6 +1074,7 @@ class MessageRepositoryImpl @Inject constructor(
         file: com.sotto.app.data.media.EncryptedFile? = null,
         fixedId: String? = null,
         hdBytes: ByteArray? = null,
+        onQueued: () -> Unit = {},
     ): Message {
         val messageId = fixedId ?: UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
@@ -1108,7 +1126,7 @@ class MessageRepositoryImpl @Inject constructor(
 
         // A file (or HD copy) goes up in the background; the message follows when it's there.
         if (usesStore(entity)) {
-            uploadOrRefuse(messageId, recipientId)
+            uploadOrRefuse(messageId, recipientId, onQueued)
             return entity.toDomain()
         }
 
@@ -1215,6 +1233,7 @@ class MessageRepositoryImpl @Inject constructor(
      */
     override suspend fun unsend(messageId: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
         val entity = messageDao.getById(messageId) ?: return@withContext
+        if (entity.isOutgoing && entity.state == MessageState.FAILED.name && takeBackUncompressed(entity)) return@withContext
         if (entity.groupId != null) return@withContext groups.get().unsend(messageId)
         require(entity.isOutgoing) { "Only our own messages can be unsent" }
         if (MessageState.valueOf(entity.state).isUnsent) return@withContext
@@ -1430,6 +1449,7 @@ class MessageRepositoryImpl @Inject constructor(
             // A group message's copies are sealed and kept: the outbox sends them on (the same bytes).
             // One whose file never got up (its job is gone) fails, and a retry uploads it again.
             if (it.groupId != null && !(usesStore(it) && it.mediaState == com.sotto.app.domain.model.FileState.UPLOADING.wire)) return@forEach
+            expireUncompressed(it)
             messageDao.updateState(it.id, MessageState.FAILED.name)
         }
         // Files whose message is out but that no job is taking any further (one stopped by a
@@ -1657,8 +1677,9 @@ class MessageRepositoryImpl @Inject constructor(
      * chat can say so. The job is there first, for an app closed meanwhile: it finds out too, and fails the
      * message before uploading anything ([finishSend]). Any other problem is the job's, which tries again.
      */
-    private suspend fun uploadOrRefuse(messageId: String, recipientId: String) {
+    private suspend fun uploadOrRefuse(messageId: String, recipientId: String, onQueued: () -> Unit = {}) {
         transfers.upload(messageId)
+        onQueued() // what follows asks the relay, which may take a while
         try {
             requireSession(recipientId)
         } catch (e: Exception) {

@@ -445,6 +445,9 @@ class GroupRepositoryImpl @Inject constructor(
         return GroupRef(target.senderId, id)
     }
 
+    suspend fun isMember(groupId: String): Boolean =
+        groupDao.get(groupId)?.let { GroupStatus.fromWire(it.status) } == GroupStatus.ACTIVE
+
     /** When a message of [groupId] sent now disappears. */
     suspend fun expiryFrom(groupId: String): Long? =
         groupDao.get(groupId)?.timerMs?.takeIf { it > 0 }?.let { env.now() + it }
@@ -466,6 +469,8 @@ class GroupRepositoryImpl @Inject constructor(
     suspend fun finishSend(entity: MessageEntity) {
         if (!entity.isOutgoing || entity.groupId == null) return
         if (entity.state != MessageState.SENDING.name) return
+        // Left, or removed, since Send was tapped: it goes to nobody.
+        if (!isMember(entity.groupId)) return markSendFailed(entity)
         val recipients = recipientsFor(entity.groupId).map { it.userId }
         val ready = if (recipients.isEmpty()) {
             entity

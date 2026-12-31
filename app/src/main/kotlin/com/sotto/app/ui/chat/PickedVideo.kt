@@ -7,6 +7,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import com.sotto.app.R
 import com.sotto.app.data.repository.MessageRepositoryImpl
 import com.sotto.app.domain.usecase.SendMessageUseCase
@@ -28,6 +29,7 @@ import kotlinx.coroutines.launch
  */
 class PickedVideo(
     private val context: Context,
+    private val saved: SavedStateHandle,
     private val scope: CoroutineScope,
     private val composer: TextFieldState,
 ) {
@@ -51,14 +53,28 @@ class PickedVideo(
         private set
 
     /** Starts out as the message field's text. */
-    val caption = TextFieldState()
+    val caption: TextFieldState = saved.composerState("picked_video_caption")
 
     private var job: Job? = null
+
+    init {
+        // Android ended the app with the preview open. The video has to be picked again (it may not
+        // be read any more), but the caption goes into the message field, whose text it started with.
+        if (saved.get<Boolean>(KEY) == true) {
+            val text = caption.text.toString()
+            val typed = composer.text.toString().trim()
+            if (text.isNotBlank()) {
+                if (text.contains(typed)) composer.replaceText(text) else composer.putInFront(text)
+            }
+            close()
+        }
+    }
 
     fun choose(picked: Uri) {
         if (sending) return
         job?.cancel()
         uri = picked
+        saved[KEY] = true
         info = null
         choice = null
         original = false
@@ -72,19 +88,24 @@ class PickedVideo(
 
     /** Closes the preview, unless its message is being made. */
     fun back() {
-        if (!sending) close()
+        if (sending) return
+        job?.cancel()
+        close()
     }
 
     private fun close() {
-        job?.cancel()
         uri = null
+        saved[KEY] = false
         info = null
         choice = null
         caption.replaceText("")
     }
 
-    /** Hands it to [deliver], with how to compress it (null: as it is) and its caption. */
-    fun send(deliver: suspend (Uri, VideoInfo, VideoPlan?, String) -> Delivery) {
+    /**
+     * Hands it to [deliver], with how to compress it (null: as it is) and its caption. The last
+     * argument is for saying it's in the chat before [deliver] is done: the preview closes then.
+     */
+    fun send(deliver: suspend (Uri, VideoInfo, VideoPlan?, String, inChat: () -> Unit) -> Delivery) {
         val source = uri ?: return
         val video = info ?: return
         val how = choice ?: return
@@ -97,21 +118,31 @@ class PickedVideo(
         val typed = composer.text.toString().trim()
         val plan = (how as? VideoChoice.Compress)?.plan?.takeUnless { original && how.originalFits }
         sending = true
+        var showing = true
+        fun done() {
+            if (!showing) return
+            showing = false
+            if (tookDraft(typed, text).isNotEmpty() && composer.text.toString().trim() == typed) composer.replaceText("")
+            close()
+            sending = false
+        }
         job = scope.launch {
             try {
-                val delivery = deliver(source, video, plan, text)
+                val delivery = deliver(source, video, plan, text) { scope.launch { done() } }
                 // The chat was left meanwhile: the message goes on by itself, and nothing here is to be said.
                 ensureActive()
                 delivery.problem?.let(::say)
-                if (!delivery.inChat) return@launch
-                if (tookDraft(typed, text).isNotEmpty() && composer.text.toString().trim() == typed) composer.replaceText("")
-                close()
+                if (delivery.inChat) done()
             } finally {
-                sending = false
+                if (showing) sending = false
             }
         }
     }
 
     /** A toast: the preview covers the chat's own messages. */
     private fun say(text: UiText) = Toast.makeText(context, text.resolve(context), Toast.LENGTH_LONG).show()
+
+    private companion object {
+        const val KEY = "picked_video"
+    }
 }

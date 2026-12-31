@@ -135,16 +135,10 @@ class FileDrop @Inject constructor(
      * returns its size. Stopped or failed, it starts over the next time. [forgetVideo] comes after.
      */
     suspend fun compressQueued(messageId: String, key: ByteArray, maxBytes: Long): Long = compressing.withLock {
-        val video = queuedVideos.get(messageId) ?: throw VideoNotCompressedException(IOException("Nothing is known of it"))
+        val video = queuedVideos.get(messageId) ?: throw VideoNotCompressedException(IOException("Nothing is known of it"), again = false)
         report(messageId, 0f)
         try {
-            val made = try {
-                compressToFit(messageId, video, maxBytes)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                throw VideoNotCompressedException(e)
-            }
+            val made = compressToFit(messageId, video, maxBytes)
             try {
                 withContext(Dispatchers.IO) {
                     made.inputStream().use { encryptInto(fileFor(messageId), it, key, maxBytes) }
@@ -152,6 +146,15 @@ class FileDrop @Inject constructor(
             } finally {
                 VideoShrinker.release(made)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: FileTooLargeException) {
+            throw e
+        } catch (e: Exception) {
+            // One more try by itself (another app may have had the encoder), and as many after each tap.
+            val again = video.failed == 0
+            queuedVideos.setFailed(messageId, if (again) 1 else 0)
+            throw VideoNotCompressedException(e, again)
         } finally {
             report(messageId, null)
         }
@@ -602,8 +605,8 @@ class FileDrop @Inject constructor(
 }
 
 class FileTooLargeException(val maxBytes: Long) : IOException("File larger than $maxBytes bytes")
-/** This phone couldn't compress a video, or can't read it any more. */
-class VideoNotCompressedException(cause: Exception) : IOException("Not compressed: ${cause.message}", cause)
+/** This phone couldn't compress a video, or can't read it any more. [again]: worth another try by itself. */
+class VideoNotCompressedException(cause: Exception, val again: Boolean) : IOException("Not compressed: ${cause.message}", cause)
 class FileGoneException : IOException("The file is no longer on the relay")
 
 private object NullOutput : OutputStream() {
