@@ -48,6 +48,7 @@ class TransferWorker @AssistedInject constructor(
 
     private val messageId get() = inputData.getString(KEY_MESSAGE).orEmpty()
     private val upload get() = inputData.getBoolean(KEY_UP, true)
+    private val compress get() = inputData.getBoolean(KEY_COMPRESS, false)
     private val direct get() = inputData.getBoolean(KEY_DIRECT, false)
     private val automatic get() = inputData.getBoolean(KEY_AUTOMATIC, false)
 
@@ -60,7 +61,7 @@ class TransferWorker @AssistedInject constructor(
             messageRepository.fileProgress.collectLatest { all ->
                 val p = all.entries.firstOrNull { it.key.startsWith(messageId) }?.value ?: return@collectLatest
                 val percent = (p * 100).toInt()
-                if (percent != last && (percent - last >= 5 || percent == 100)) {
+                if (percent != last && (percent - last >= 5 || percent < last || percent == 100)) {
                     last = percent
                     runCatching { setForeground(foregroundInfo(percent)) }
                 }
@@ -71,6 +72,8 @@ class TransferWorker @AssistedInject constructor(
                 // A send may go phone to phone, and a direct receive is one: their handshake comes
                 // over the relay socket, which stays open meanwhile (ActiveTransfers).
                 direct -> activeTransfers.during { messageRepository.receiveDirect(messageId) }
+                // Failing takes the upload that waits for it away: left there, it would keep a retry from starting.
+                compress -> if (!messageRepository.compressVideo(messageId)) return@coroutineScope Result.failure()
                 upload -> activeTransfers.during { messageRepository.finishSend(messageId) }
                 else -> messageRepository.downloadFile(messageId, automatic)
             }
@@ -84,7 +87,8 @@ class TransferWorker @AssistedInject constructor(
             // A direct transfer that failed has said so; the store is the fallback, not a retry.
             // A contact whose Sotto is too old has to update first.
             // One nobody tapped gets one try: waiting to try again, it would keep a tap from starting it.
-            val final = direct || automatic || e is com.sotto.app.domain.repository.PrekeysMissingException || (e is com.sotto.app.data.remote.ApiHttpException && isFinal(e))
+            val final = direct || automatic || e is com.sotto.app.data.media.FileTooLargeException ||
+                (e is com.sotto.app.data.media.VideoNotCompressedException && !e.again) || e is com.sotto.app.domain.repository.PrekeysMissingException || (e is com.sotto.app.data.remote.ApiHttpException && isFinal(e))
             if (!final && runAttemptCount < MAX_RETRIES) {
                 Result.retry()
             } else {
@@ -125,6 +129,7 @@ class TransferWorker @AssistedInject constructor(
         private const val TAG = "TransferWorker"
         private const val KEY_MESSAGE = "message"
         private const val KEY_UP = "up"
+        private const val KEY_COMPRESS = "compress"
         private const val KEY_DIRECT = "direct"
         private const val KEY_AUTOMATIC = "automatic"
         private const val CHANNEL = "file_transfers"
@@ -146,7 +151,18 @@ class TransferWorker @AssistedInject constructor(
 class FileTransfers @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
-    fun upload(messageId: String) = enqueue(messageId, up = true)
+    /** A video still to be compressed is, first: a job of its own, as that needs no network and mustn't start over when it drops. */
+    fun upload(messageId: String) {
+        val upload = request(messageId, up = true)
+        val name = TransferWorker.workName(messageId, up = true)
+        val manager = WorkManager.getInstance(context)
+        if (java.io.File(com.sotto.app.data.media.QueuedVideos.folder(context), messageId).exists()) {
+            manager.beginUniqueWork(name, ExistingWorkPolicy.KEEP, request(messageId, up = true, compress = true)).then(upload).enqueue()
+        } else {
+            manager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, upload)
+        }
+    }
+
     /** [automatic]: nobody tapped it, so it first checks that it may still come by itself, and isn't tried again. */
     fun download(messageId: String, automatic: Boolean = false) = enqueue(messageId, up = false, automatic = automatic)
 
@@ -159,14 +175,16 @@ class FileTransfers @Inject constructor(
     fun receiveDirect(messageId: String) = enqueue(messageId, up = false, direct = true)
 
     private fun enqueue(messageId: String, up: Boolean, direct: Boolean = false, automatic: Boolean = false) {
-        val request = OneTimeWorkRequestBuilder<TransferWorker>()
-            .setInputData(workDataOf("message" to messageId, "up" to up, "direct" to direct, "automatic" to automatic))
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        WorkManager.getInstance(context)
+            .enqueueUniqueWork(TransferWorker.workName(messageId, up) + if (direct) "-direct" else "", ExistingWorkPolicy.KEEP, request(messageId, up, direct, automatic))
+    }
+
+    private fun request(messageId: String, up: Boolean, direct: Boolean = false, automatic: Boolean = false, compress: Boolean = false) =
+        OneTimeWorkRequestBuilder<TransferWorker>()
+            .setInputData(workDataOf("message" to messageId, "up" to up, "direct" to direct, "automatic" to automatic, "compress" to compress))
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(if (compress) NetworkType.NOT_REQUIRED else NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
-        WorkManager.getInstance(context)
-            .enqueueUniqueWork(TransferWorker.workName(messageId, up) + if (direct) "-direct" else "", ExistingWorkPolicy.KEEP, request)
-    }
 
     /** Whether a transfer for [messageId] is queued or running (blocking: call off the main thread). */
     fun isQueued(messageId: String, up: Boolean): Boolean = runCatching {

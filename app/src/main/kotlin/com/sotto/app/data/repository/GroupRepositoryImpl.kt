@@ -348,21 +348,42 @@ class GroupRepositoryImpl @Inject constructor(
         if (hdKey != null) transfers.upload(row.id) else fanOut(row)
     }
 
-    override suspend fun sendFile(groupId: String, uri: android.net.Uri, caption: String, replyTo: Message?) = withContext(NonCancellable + sendContext) {
+    override suspend fun sendFile(groupId: String, uri: android.net.Uri, caption: String, replyTo: Message?) =
+        sendStored(groupId, caption, replyTo) { fileDrop.encrypt(uri, it, MessageRepositoryImpl.MAX_FILE_BYTES) }
+
+    override suspend fun sendVideo(
+        groupId: String,
+        uri: android.net.Uri,
+        video: com.sotto.app.media.VideoInfo,
+        plan: com.sotto.app.media.VideoPlan,
+        caption: String,
+        replyTo: Message?,
+    ) = sendStored(groupId, caption, replyTo) { fileDrop.queueVideo(uri, video, plan, it) }
+
+    private suspend fun sendStored(
+        groupId: String,
+        caption: String,
+        replyTo: Message?,
+        makeFile: suspend (messageId: String) -> com.sotto.app.data.media.EncryptedFile,
+    ) = withContext(NonCancellable + sendContext) {
         val base = newOwnRow(groupId, caption, replyTo)
-        val file = fileDrop.encrypt(uri, base.id, MessageRepositoryImpl.MAX_FILE_BYTES)
+        val file = makeFile(base.id)
         val row = base.copy(
             mediaKind = MediaKind.FILE.wire, mediaMime = file.mime, mediaKey = file.key, mediaName = file.name,
             mediaSize = file.size, mediaState = FileState.UPLOADING.wire, thumbnail = file.thumbnail,
             mediaDurationMs = file.durationMs,
+            // A video's time starts once it's compressed.
+            expiresAt = if (fileDrop.isUncompressed(base.id)) null else base.expiresAt,
         )
         try {
             messageDao.insert(row)
         } catch (e: Exception) {
             mediaStore.delete(base.id)
+            if (fileDrop.isUncompressed(base.id)) fileDrop.forgetVideo(base.id)
             throw e
         }
-        touchPreview(row)
+        // A video still to be compressed may yet be cancelled, and leave no trace: finishSend does it then.
+        if (!fileDrop.isUncompressed(row.id)) touchPreview(row)
         // Up once to the store for every member, in the background; the message follows (finishSend).
         transfers.upload(row.id)
     }
@@ -425,17 +446,29 @@ class GroupRepositoryImpl @Inject constructor(
         return GroupRef(target.senderId, id)
     }
 
+    suspend fun isMember(groupId: String): Boolean =
+        groupDao.get(groupId)?.let { GroupStatus.fromWire(it.status) } == GroupStatus.ACTIVE
+
+    /** When a message of [groupId] sent now disappears. */
+    suspend fun expiryFrom(groupId: String): Long? =
+        groupDao.get(groupId)?.timerMs?.takeIf { it > 0 }?.let { env.now() + it }
+
     /** Called by [MessageRepositoryImpl.finishSend] for a group message whose file goes through the store. */
-    suspend fun finishSend(entity: MessageEntity) = withContext(NonCancellable) {
-        if (!entity.isOutgoing || entity.groupId == null) return@withContext
-        if (entity.state != MessageState.SENDING.name) return@withContext
+    suspend fun finishSend(entity: MessageEntity) {
+        if (!entity.isOutgoing || entity.groupId == null) return
+        if (entity.state != MessageState.SENDING.name) return
+        // Left, or removed, since Send was tapped: it goes to nobody.
+        if (!isMember(entity.groupId)) return markSendFailed(entity)
+        if ((groupDao.get(entity.groupId)?.lastMessageTimestamp ?: 0) < entity.timestamp) touchPreview(entity)
         val recipients = recipientsFor(entity.groupId).map { it.userId }
         val ready = if (recipients.isEmpty()) {
             entity
         } else {
+            // It may be stopped (it goes on from there later); the copies, once begun, not.
             transport.get().upload(entity, recipients)
         }
-        fanOut(ready)
+        if (!isMember(entity.groupId)) return markSendFailed(entity)
+        withContext(NonCancellable) { fanOut(ready) }
     }
 
     /** A file upload that won't go: the message fails (a retry uploads again, then sends). */

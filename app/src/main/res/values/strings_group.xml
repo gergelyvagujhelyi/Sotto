@@ -84,6 +84,7 @@
     <!-- Delivery -->
     <string name="group_message_info">Who has it</string>
     <string name="group_message_info_nobody">Nobody else is in the group.</string>
+    <string name="group_message_retry">Send again</string>
     <string name="group_message_retry_failed">Send to the others again</string>
     <string name="group_copy_failed">Not sent</string>
     <string name="group_copy_failed_keys">Not sent: keys don\'t match</string>

@@ -148,8 +148,12 @@ class ChatMedia(
     val openPhoto: (messageId: String) -> Unit,
     /** A file's bubble was tapped: download it, or open it once it's here. */
     val onFile: (Message) -> Unit = {},
+    /** Stop our file on its way; the last argument is called if that failed. */
+    val onCancelSend: (Message, () -> Unit) -> Unit = { _, _ -> },
     /** File transfers under way, by message id (0..1). */
     val fileProgress: State<Map<String, Float>> = androidx.compose.runtime.mutableStateOf(emptyMap()),
+    /** The messages whose video isn't compressed yet. */
+    val uncompressed: State<Set<String>> = androidx.compose.runtime.mutableStateOf(emptySet()),
     /** An HD photo's full-size copy, once it's on this phone. */
     val loadHd: suspend (messageId: String) -> ByteArray? = { null },
     /** Whose GIFs don't come down by themselves; null while that isn't known ([fetchesGifsOf]). */
@@ -241,6 +245,7 @@ private fun FileCard(message: Message, contentColor: Color) {
     val media = message.media ?: return
     val progress = host.fileProgress.value[message.id]
     val state = media.fileState
+    val uncompressed = message.id in host.uncompressed.value
     val icon = when {
         media.mime.startsWith("video/") -> Icons.Rounded.Movie
         media.mime.startsWith("audio/") -> Icons.Rounded.AudioFile
@@ -248,7 +253,9 @@ private fun FileCard(message: Message, contentColor: Color) {
         media.mime.startsWith("image/") -> Icons.Rounded.Image
         else -> Icons.Rounded.Description
     }
-    val status = when {
+    val shown = when {
+        uncompressed && message.state == com.sotto.app.domain.model.MessageState.FAILED -> stringResource(R.string.chat_file_not_compressed)
+        uncompressed && progress != null -> stringResource(R.string.chat_file_compressing_percent, (progress * 100).toInt())
         progress != null && message.isOutgoing -> stringResource(R.string.chat_file_sending_percent, (progress * 100).toInt())
         progress != null -> stringResource(R.string.chat_file_downloading_percent, (progress * 100).toInt())
         state == com.sotto.app.domain.model.FileState.UPLOADING -> stringResource(
@@ -265,9 +272,20 @@ private fun FileCard(message: Message, contentColor: Color) {
         message.isOutgoing && state == com.sotto.app.domain.model.FileState.RECEIVED -> stringResource(R.string.chat_file_delivered)
         else -> stringResource(R.string.chat_file_tap_to_open)
     }
-    // Our own file is on this phone from the start: it opens while it's still being sent.
-    val tappable = message.isOutgoing || (
-        progress == null && state != com.sotto.app.domain.model.FileState.GONE &&
+    // On its way: the circle shows how far it is, and its cross stops it.
+    val cancellable = message.isOutgoing && message.shownState == com.sotto.app.domain.model.MessageState.SENDING &&
+        (state == com.sotto.app.domain.model.FileState.UPLOADING || state == com.sotto.app.domain.model.FileState.DIRECT)
+    // The cross was tapped; it may take a moment, as a message just going out isn't stopped halfway.
+    var cancelling by remember(message.id, message.state) { mutableStateOf(false) }
+    val cancel = {
+        cancelling = true
+        host.onCancelSend(message) { cancelling = false }
+    }
+    val status = if (cancelling && cancellable) stringResource(R.string.chat_file_cancelling) else shown
+    // Our own file is on this phone from the start: it opens while it's still being sent, but not
+    // a video before it's compressed.
+    val tappable = (message.isOutgoing && !uncompressed) || (
+        !message.isOutgoing && progress == null && state != com.sotto.app.domain.model.FileState.GONE &&
             state != com.sotto.app.domain.model.FileState.DOWNLOADING &&
             state != com.sotto.app.domain.model.FileState.DIRECT
         )
@@ -292,7 +310,9 @@ private fun FileCard(message: Message, contentColor: Color) {
                     .background(Color.Black.copy(alpha = 0.45f)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (progress != null) {
+                if (cancellable) {
+                    CancelCircle(progress, cancelling, Color.White, Modifier.fillMaxSize(), cancel)
+                } else if (progress != null) {
                     CircularProgressIndicator(progress = { progress }, modifier = Modifier.size(32.dp), strokeWidth = 3.dp, color = Color.White)
                 } else {
                     Icon(
@@ -322,7 +342,7 @@ private fun FileCard(message: Message, contentColor: Color) {
             }
         }
         Text(
-            "${media.name.ifBlank { stringResource(R.string.chat_file) }} · ${byteSize(media.size)} · $status",
+            if (uncompressed) status else "${media.name.ifBlank { stringResource(R.string.chat_file) }} · ${byteSize(media.size)} · $status",
             style = MaterialTheme.typography.labelSmall,
             color = contentColor.copy(alpha = 0.75f),
             maxLines = 1,
@@ -349,7 +369,9 @@ private fun FileCard(message: Message, contentColor: Color) {
                 .background(contentColor.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center,
         ) {
-            if (progress != null) {
+            if (cancellable) {
+                CancelCircle(progress, cancelling, contentColor, Modifier.fillMaxSize(), cancel)
+            } else if (progress != null) {
                 CircularProgressIndicator(progress = { progress }, modifier = Modifier.size(28.dp), strokeWidth = 3.dp, color = contentColor)
             } else {
                 Icon(
@@ -370,11 +392,34 @@ private fun FileCard(message: Message, contentColor: Color) {
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
             Text(
-                "${byteSize(media.size)} · $status",
+                if (uncompressed) status else "${byteSize(media.size)} · $status",
                 style = MaterialTheme.typography.labelSmall,
                 color = contentColor.copy(alpha = 0.75f),
             )
         }
+    }
+}
+
+/** A circle that fills with [progress], or turns while there's none to show, with a cross that stops it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CancelCircle(progress: Float?, cancelling: Boolean, color: Color, modifier: Modifier = Modifier, onCancel: () -> Unit) {
+    val hold = LocalBubbleGestures.current.onLongClick
+    Box(
+        modifier
+            .clip(CircleShape)
+            // Only a short tap cancels: without something to do when it's held, that counts as a tap.
+            .combinedClickable(enabled = !cancelling, role = Role.Button, onLongClick = hold ?: {}, onClick = onCancel),
+        contentAlignment = Alignment.Center,
+    ) {
+        val ring = Modifier.fillMaxSize().padding(3.dp)
+        val track = color.copy(alpha = 0.25f)
+        if (progress != null && progress > 0f && !cancelling) {
+            CircularProgressIndicator(progress = { progress }, modifier = ring, strokeWidth = 3.dp, color = color, trackColor = track)
+        } else {
+            CircularProgressIndicator(modifier = ring, strokeWidth = 3.dp, color = color, trackColor = track)
+        }
+        if (!cancelling) Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.chat_file_cancel), tint = color, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -999,9 +1044,9 @@ private fun ViewerPage(messageId: String, message: Message?, opened: androidx.co
     }
 }
 
-/** The composer's attach button: a photo (inline) or any file (through the relay's store). */
+/** The composer's attach button: a photo (inline), a video or any file (through the relay's store). */
 @Composable
-internal fun AttachButton(enabled: Boolean, onPhoto: () -> Unit, onFile: () -> Unit) {
+internal fun AttachButton(enabled: Boolean, onPhoto: () -> Unit, onVideo: () -> Unit, onFile: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }, enabled = enabled, modifier = Modifier.size(48.dp)) {
@@ -1018,6 +1063,14 @@ internal fun AttachButton(enabled: Boolean, onPhoto: () -> Unit, onFile: () -> U
                 onClick = {
                     open = false
                     onPhoto()
+                },
+            )
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_attach_video)) },
+                leadingIcon = { Icon(Icons.Rounded.Movie, contentDescription = null) },
+                onClick = {
+                    open = false
+                    onVideo()
                 },
             )
             androidx.compose.material3.DropdownMenuItem(
@@ -1351,36 +1404,56 @@ fun PhotoSendScreen(
                 }
             }
         }
-        Row(
+        CaptionBar(
+            caption = caption,
+            sendLabel = pluralStringResource(R.plurals.chat_photos_send, uris.size, uris.size),
+            onSend = { onSend(caption.text.toString().trim(), hd) },
+            fieldModifier = Modifier.focusRequester(captionFocus).receiveImages(onImages),
+        )
+    }
+}
+
+/** The caption and Send under a picked photo or video. */
+@Composable
+internal fun CaptionBar(
+    caption: androidx.compose.foundation.text.input.TextFieldState,
+    sendLabel: String,
+    onSend: () -> Unit,
+    fieldModifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    canSend: Boolean = true,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.material3.TextField(
+            state = caption,
+            enabled = enabled,
+            placeholder = { Text(stringResource(R.string.chat_photo_caption_hint)) },
+            lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
+            shape = RoundedCornerShape(24.dp),
+            colors = androidx.compose.material3.TextFieldDefaults.colors(
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent,
+            ),
+            modifier = Modifier.weight(1f).then(fieldModifier),
+        )
+        Spacer(Modifier.width(10.dp))
+        Box(
             Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .size(52.dp)
+                .graphicsLayer { alpha = if (canSend) 1f else 0.4f }
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary)
+                .clickable(enabled = canSend, role = Role.Button, onClickLabel = sendLabel, onClick = onSend),
+            contentAlignment = Alignment.Center,
         ) {
-            androidx.compose.material3.TextField(
-                state = caption,
-                placeholder = { Text(stringResource(R.string.chat_photo_caption_hint)) },
-                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
-                shape = RoundedCornerShape(24.dp),
-                colors = androidx.compose.material3.TextFieldDefaults.colors(
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                ),
-                modifier = Modifier.weight(1f).focusRequester(captionFocus).receiveImages(onImages),
-            )
-            Spacer(Modifier.width(10.dp))
-            val sendLabel = pluralStringResource(R.plurals.chat_photos_send, uris.size, uris.size)
-            Box(
-                Modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
-                    .clickable(role = Role.Button, onClickLabel = sendLabel) { onSend(caption.text.toString().trim(), hd) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.ArrowUpward, contentDescription = sendLabel, tint = MaterialTheme.colorScheme.onPrimary)
-            }
+            Icon(Icons.Rounded.ArrowUpward, contentDescription = sendLabel, tint = MaterialTheme.colorScheme.onPrimary)
         }
     }
 }

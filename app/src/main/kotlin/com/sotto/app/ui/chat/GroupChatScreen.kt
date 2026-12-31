@@ -54,6 +54,7 @@ fun GroupChatScreen(
     val replyingTo by viewModel.replyingTo.collectAsState()
     val error by viewModel.error.collectAsState()
     val fileProgress by viewModel.fileProgress.collectAsState()
+    val uncompressedVideos by viewModel.uncompressedVideos.collectAsState()
     val infoFor by viewModel.infoFor.collectAsState()
     val infoCopies by viewModel.infoCopies.collectAsState()
     val context = LocalContext.current
@@ -194,9 +195,13 @@ fun GroupChatScreen(
         onFetchByItself = viewModel::fetchByItself,
         blockedIds = blockedIds,
         onSendFile = viewModel::sendFile,
+        pickedVideo = viewModel.pickedVideo,
+        onSendVideo = viewModel::sendVideo,
         checkMediaAllowed = { status == GroupStatus.ACTIVE },
         onFileTap = viewModel::onFileTap,
+        onCancelSend = viewModel::cancelSend,
         fileProgress = fileProgress,
+        uncompressedVideos = uncompressedVideos,
         loadMedia = viewModel::loadMedia,
         group = ui,
     )
@@ -205,6 +210,7 @@ fun GroupChatScreen(
         val message = messages?.firstOrNull { it.id == infoFor }
         MessageInfoSheet(
             copies = infoCopies,
+            sending = message?.state == MessageState.SENDING,
             onRetry = if (message?.state == MessageState.FAILED) ({ viewModel.retry(message.id) }) else null,
             onDismiss = viewModel::hideInfo,
         )

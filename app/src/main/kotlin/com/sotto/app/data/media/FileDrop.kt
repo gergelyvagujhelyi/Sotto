@@ -8,12 +8,18 @@ import android.webkit.MimeTypeMap
 import androidx.core.graphics.scale
 import com.sotto.app.connection.PushConditions
 import com.sotto.app.connection.PushNetwork
+import com.sotto.app.media.VideoInfo
+import com.sotto.app.media.VideoPlan
+import com.sotto.app.media.VideoShrinker
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -68,6 +74,101 @@ class FileDrop @Inject constructor(
         _progress.update { if (value == null) it - messageId else it + (messageId to value) }
     }
 
+    /** An encoder may go over the bit rate it was given: then again, with less. */
+    private suspend fun compressToFit(messageId: String, video: QueuedVideos.Video, maxBytes: Long): File {
+        var plan = video.plan
+        repeat(2) {
+            val made = VideoShrinker.compress(context, video.uri, plan) { report(messageId, it) }
+            if (made.length() <= maxBytes) return made
+            plan = plan.smaller(made.length(), maxBytes)
+            VideoShrinker.release(made)
+        }
+        return VideoShrinker.compress(context, video.uri, plan) { report(messageId, it) }
+    }
+
+    /** Runs [block]; closes the connection if it's cancelled, as a write or read on a dead network doesn't end by itself. */
+    private suspend fun <T> HttpURLConnection.closedOnCancel(block: suspend () -> T): T = kotlinx.coroutines.coroutineScope {
+        val watch = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                disconnect()
+            }
+        }
+        try {
+            block()
+        } finally {
+            watch.cancel()
+        }
+    }
+
+    /** One video at a time: a phone has few encoders. */
+    private val compressing = kotlinx.coroutines.sync.Mutex()
+    private val queuedVideos by lazy { QueuedVideos(context) }
+
+    /** The messages whose video isn't compressed yet. */
+    val uncompressed: StateFlow<Set<String>> get() = queuedVideos.ids
+
+    /**
+     * Takes note of the picked video at [uri], which [compressQueued] compresses by [plan] in the
+     * background, for the message [messageId]. Returns what that message says of its file until then:
+     * the size is a guess.
+     */
+    suspend fun queueVideo(uri: Uri, video: VideoInfo, plan: VideoPlan, messageId: String): EncryptedFile = withContext(Dispatchers.IO) {
+        fileFor(messageId) // a good id
+        queuedVideos.add(messageId, QueuedVideos.Video(uri, plan))
+        EncryptedFile(
+            // Not its own name: a camera's tells when it was filmed.
+            SegmentedCrypto.newKey(), "video.mp4", "video/mp4", plan.estimatedBytes, 0,
+            video.frame?.let(::thumbJpeg), video.durationMs,
+        )
+    }
+
+    fun isUncompressed(messageId: String): Boolean = messageId in queuedVideos.ids.value
+
+    /** The message is gone, or its file is made: nothing is left to compress. */
+    fun forgetVideo(messageId: String) = queuedVideos.remove(messageId)
+
+    fun forgetTries(messageId: String) = queuedVideos.setTries(messageId, failed = 0, started = 0)
+
+    fun sweepVideos(keep: Set<String>) = queuedVideos.sweep(keep)
+
+    /**
+     * Compresses the video [queueVideo] noted into this message's file, encrypted with [key], and
+     * returns its size. Stopped or failed, it starts over the next time. [forgetVideo] comes after.
+     */
+    suspend fun compressQueued(messageId: String, key: ByteArray, maxBytes: Long): Long = compressing.withLock {
+        val video = queuedVideos.get(messageId) ?: throw VideoNotCompressedException(IOException("Nothing is known of it"), again = false)
+        // It never came to an end: not again and again, from the start each time.
+        if (video.started >= MAX_STARTS) {
+            queuedVideos.setTries(messageId, failed = 0, started = 0)
+            throw VideoNotCompressedException(IOException("Stopped $MAX_STARTS times"), again = false)
+        }
+        queuedVideos.setTries(messageId, video.failed, video.started + 1)
+        report(messageId, 0f)
+        try {
+            val made = compressToFit(messageId, video, maxBytes)
+            try {
+                withContext(Dispatchers.IO) {
+                    made.inputStream().use { encryptInto(fileFor(messageId), it, key, maxBytes) }
+                }
+            } finally {
+                VideoShrinker.release(made)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: FileTooLargeException) {
+            throw e
+        } catch (e: Exception) {
+            // One more try by itself (another app may have had the encoder), and as many after each tap.
+            val again = video.failed == 0
+            queuedVideos.setTries(messageId, failed = if (again) 1 else 0, started = 0)
+            throw VideoNotCompressedException(e, again)
+        } finally {
+            report(messageId, null)
+        }
+    }
+
     fun fileFor(messageId: String): File {
         require(ID.matches(messageId)) { "Bad message id" }
         return File(mediaDir, messageId)
@@ -90,14 +191,19 @@ class FileDrop @Inject constructor(
             ?: "application/octet-stream"
         val key = SegmentedCrypto.newKey()
         val out = fileFor(messageId)
+        val size = (resolver.openInputStream(uri) ?: throw IOException("Can't open the file")).use { encryptInto(out, it, key, maxBytes) }
+        val (thumb, ms) = preview(uri, mime)
+        EncryptedFile(key, FileNames.clean(name), mime, size, out.length(), thumb, ms)
+    }
+
+    /** Encrypts [input] into [out]; returns its size, or throws if that's over [maxBytes]. */
+    private fun encryptInto(out: File, input: InputStream, key: ByteArray, maxBytes: Long): Long {
         val tmp = File(out.parentFile, out.name + ".tmp")
         val size = try {
-            (resolver.openInputStream(uri) ?: throw IOException("Can't open the file")).use { input ->
-                tmp.outputStream().buffered().use { output ->
-                    val source = LimitedInput(input, maxBytes)
-                    SegmentedCrypto.encrypt(PadmeInput(source), output, key)
-                    source.count
-                }
+            tmp.outputStream().buffered().use { output ->
+                val source = LimitedInput(input, maxBytes)
+                SegmentedCrypto.encrypt(PadmeInput(source), output, key)
+                source.count
             }
         } catch (e: Exception) {
             tmp.delete()
@@ -107,8 +213,7 @@ class FileDrop @Inject constructor(
             tmp.delete()
             throw IOException("Could not store the file")
         }
-        val (thumb, ms) = preview(uri, mime)
-        EncryptedFile(key, FileNames.clean(name), mime, size, out.length(), thumb, ms)
+        return size
     }
 
     /** A small JPEG preview of a video (a frame from its first second) or a picture, and a video's length. */
@@ -312,19 +417,22 @@ class FileDrop @Inject constructor(
                         connection.readTimeout = 60_000
                         connection.setFixedLengthStreamingMode(length)
                         raf.seek(offset)
-                        connection.outputStream.use { out ->
-                            var left = length
-                            while (left > 0) {
-                                val n = raf.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
-                                if (n < 0) throw IOException("File shorter than expected")
-                                out.write(buffer, 0, n)
-                                left -= n
-                                report(name, (offset + length - left).toFloat() / total)
+                        connection.closedOnCancel {
+                            connection.outputStream.use { out ->
+                                var left = length
+                                while (left > 0) {
+                                    ensureActive() // cancelled: not the rest of it first
+                                    val n = raf.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                                    if (n < 0) throw IOException("File shorter than expected")
+                                    out.write(buffer, 0, n)
+                                    left -= n
+                                    report(name, (offset + length - left).toFloat() / total)
+                                }
                             }
+                            val code = connection.responseCode
+                            if (code !in 200..299) throw IOException("Part $number refused ($code)")
+                            etags[number] = connection.getHeaderField("ETag") ?: throw IOException("No ETag for part $number")
                         }
-                        val code = connection.responseCode
-                        if (code !in 200..299) throw IOException("Part $number refused ($code)")
-                        etags[number] = connection.getHeaderField("ETag") ?: throw IOException("No ETag for part $number")
                         save()
                     } finally {
                         connection.disconnect()
@@ -354,13 +462,18 @@ class FileDrop @Inject constructor(
             connection.readTimeout = 60_000
             connection.setFixedLengthStreamingMode(total)
             report(messageId, 0f)
-            file.inputStream().use { input ->
-                connection.outputStream.use { output ->
-                    copy(input, output) { done -> report(messageId, done.toFloat() / total) }
+            connection.closedOnCancel {
+                file.inputStream().use { input ->
+                    connection.outputStream.use { output ->
+                        copy(input, output) { done ->
+                            ensureActive()
+                            report(messageId, done.toFloat() / total)
+                        }
+                    }
                 }
+                val code = connection.responseCode
+                if (code !in 200..299) throw IOException("Upload refused ($code)")
             }
-            val code = connection.responseCode
-            if (code !in 200..299) throw IOException("Upload refused ($code)")
         } finally {
             connection.disconnect()
             report(messageId, null)
@@ -489,6 +602,8 @@ class FileDrop @Inject constructor(
     }
 
     companion object {
+        /** How often compressing a video may be started without coming to an end. */
+        private const val MAX_STARTS = 3
         /** How often a file coming by itself looks whether the phone is still on Wi-Fi. */
         private const val NETWORK_CHECK_MS = 1_000L
         /** How often a GIF on screen looks whether it may come by itself now. */
@@ -501,6 +616,8 @@ class FileDrop @Inject constructor(
 }
 
 class FileTooLargeException(val maxBytes: Long) : IOException("File larger than $maxBytes bytes")
+/** This phone couldn't compress a video, or can't read it any more. [again]: worth another try by itself. */
+class VideoNotCompressedException(cause: Exception, val again: Boolean) : IOException("Not compressed: ${cause.message}", cause)
 class FileGoneException : IOException("The file is no longer on the relay")
 
 private object NullOutput : OutputStream() {

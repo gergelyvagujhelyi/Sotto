@@ -81,6 +81,8 @@ class SottoApp : Application(), Configuration.Provider {
         }
         // Copies of picked photos a send left behind when the process ended (unencrypted).
         appScope.launch(Dispatchers.IO) { runCatching { com.sotto.app.media.PhotoShrinker.clearPicked(this@SottoApp) } }
+        // The same for compressed videos.
+        appScope.launch(Dispatchers.IO) { runCatching { com.sotto.app.media.VideoShrinker.clear(this@SottoApp) } }
         appScope.launch {
             try {
                 // Contacts still use sessions bound to our old keys: tell them.

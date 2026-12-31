@@ -184,6 +184,7 @@ fun ChatScreen(
     val contact by viewModel.contact.collectAsState()
     val replyingTo by viewModel.replyingTo.collectAsState()
     val fileProgress by viewModel.fileProgress.collectAsState()
+    val uncompressedVideos by viewModel.uncompressedVideos.collectAsState()
     // A file was decrypted for opening: hand it to whichever app can show it.
     // With no app for it, the user can save a copy somewhere instead.
     val openContext = LocalContext.current
@@ -404,9 +405,14 @@ fun ChatScreen(
         onFetchByItself = viewModel::fetchByItself,
         blockedIds = blockedIds,
         onSendFile = { uri -> gated { viewModel.sendFile(uri) } },
+        pickedVideo = viewModel.pickedVideo,
+        // It stays in the preview until it really goes, as photos do.
+        onSendVideo = { gated { viewModel.sendVideo() } },
         checkMediaAllowed = viewModel::checkMediaAllowed,
         onFileTap = viewModel::onFileTap,
+        onCancelSend = viewModel::cancelSend,
         fileProgress = fileProgress,
+        uncompressedVideos = uncompressedVideos,
         loadMedia = viewModel::loadMedia,
         verifiedInPerson = contact?.verifiedInPerson,
         verifiedByCall = contact?.verifiedByCall == true,
@@ -554,6 +560,9 @@ fun ChatContent(
     composer: TextFieldState,
     /** The pictures in the photo preview. */
     picked: PickedPictures,
+    /** The video in the video preview; null for a sample screen. */
+    pickedVideo: PickedVideo? = null,
+    onSendVideo: () -> Unit = {},
     needsSessionReset: Boolean,
     peerDeleted: Boolean,
     isReEstablishing: Boolean,
@@ -599,7 +608,11 @@ fun ChatContent(
     checkMediaAllowed: () -> Boolean = { true },
     /** A file's bubble was tapped. */
     onFileTap: (Message) -> Unit = {},
+    /** The cross on a file of ours that's on its way. */
+    onCancelSend: (Message, () -> Unit) -> Unit = { _, _ -> },
     fileProgress: Map<String, Float> = emptyMap(),
+    /** The messages whose video isn't compressed yet. */
+    uncompressedVideos: Set<String> = emptySet(),
     /** The decrypted media of a message, for its bubble. */
     loadMedia: suspend (String) -> ByteArray? = { null },
     /** Null while unknown (still loading): the header shows neither state then. */
@@ -624,12 +637,14 @@ fun ChatContent(
     val voicePlayer = remember { com.sotto.app.media.VoicePlayer() }
     var viewingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
     val progressState = rememberUpdatedState(fileProgress)
+    val uncompressedState = rememberUpdatedState(uncompressedVideos)
     val fileTap = rememberUpdatedState(onFileTap)
+    val cancelSend = rememberUpdatedState(onCancelSend)
     val blocked = rememberUpdatedState(blockedIds)
     val chatMedia = remember(loadMedia) {
         ChatMedia(
-            loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = { fileTap.value(it) },
-            fileProgress = progressState, loadHd = loadHd, blockedIds = blocked,
+            loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = { fileTap.value(it) }, onCancelSend = { message, failed -> cancelSend.value(message, failed) },
+            fileProgress = progressState, uncompressed = uncompressedState, loadHd = loadHd, blockedIds = blocked,
             awaitMayFetchByItself = awaitMayFetchByItself, onFetchByItself = onFetchByItself,
         )
     }
@@ -731,6 +746,9 @@ fun ChatContent(
     val photoPicker = rememberLauncherForActivityResult(
         PickPhotosInOrder(com.sotto.app.domain.model.MediaPayload.MAX_ALBUM),
     ) { uris -> picked.choose(uris) }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) pickedVideo?.choose(uri)
+    }
     val composerFocus = remember { FocusRequester() }
     // Once the preview is gone, back to the message field if that's where the pictures came from.
     LaunchedEffect(picked.uris.isEmpty()) {
@@ -1111,6 +1129,13 @@ fun ChatContent(
                                 )
                             }
                         },
+                        onAttachVideo = {
+                            if (checkMediaAllowed()) {
+                                videoPicker.launch(
+                                    androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                                )
+                            }
+                        },
                         onAttachFile = { if (checkMediaAllowed()) filePicker.launch(arrayOf("*/*")) },
                         onRecordPress = startRecording,
                         onRecordRelease = { finishRecording(true) },
@@ -1148,6 +1173,7 @@ fun ChatContent(
                 onDismiss = picked::clear,
             )
         }
+        if (pickedVideo?.uri != null) VideoSendScreen(pickedVideo, onSendVideo)
     }
     }
 }
@@ -1955,6 +1981,7 @@ private fun Composer(
     recordLevel: Float = 0f,
     recordSlide: Offset = Offset.Zero,
     onAttach: () -> Unit = {},
+    onAttachVideo: () -> Unit = {},
     onAttachFile: () -> Unit = {},
     onRecordPress: () -> Boolean = { false },
     onRecordRelease: () -> Unit = {},
@@ -1972,7 +1999,7 @@ private fun Composer(
         verticalAlignment = Alignment.Bottom,
     ) {
         if (recordState == RecordState.IDLE) {
-            AttachButton(enabled = enabled, onPhoto = onAttach, onFile = onAttachFile)
+            AttachButton(enabled = enabled, onPhoto = onAttach, onVideo = onAttachVideo, onFile = onAttachFile)
             AppTextField(
                 state = state,
                 placeholder = placeholder,

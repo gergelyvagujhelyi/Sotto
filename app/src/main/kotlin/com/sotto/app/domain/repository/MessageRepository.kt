@@ -96,6 +96,8 @@ interface MessageRepository {
         uri: android.net.Uri,
         caption: String = "",
         replyTo: Message? = null,
+        /** Called as soon as it's in the chat; this may still ask the relay about the contact then. */
+        onInChat: () -> Unit = {},
     ): Message
 
     /** Downloads a file a contact sent; its state says how it went (READY, or GONE). */
@@ -106,6 +108,31 @@ interface MessageRepository {
 
     /** The background part of sending a message with a file: upload it, then send the message. */
     suspend fun finishSend(messageId: String) {}
+
+    /** Sends [video], picked at [uri], compressed by [plan]; the compressing goes on in the background. */
+    suspend fun sendVideo(
+        conversationId: String,
+        recipientId: String,
+        uri: android.net.Uri,
+        video: com.sotto.app.media.VideoInfo,
+        plan: com.sotto.app.media.VideoPlan,
+        caption: String,
+        replyTo: Message?,
+        /** Called as soon as it's in the chat; this may still ask the relay about the contact then. */
+        onInChat: () -> Unit = {},
+    ): Message = throw UnsupportedOperationException()
+
+    /**
+     * Stops our file on its way. A video not compressed yet has gone nowhere: its message is simply
+     * gone, in a group too. Any other is unsent, as its message may be on the relay already.
+     */
+    suspend fun cancelSend(messageId: String) {}
+
+    /** Compresses the video of our message, before [finishSend] sends it; nothing if that's done. False when it mustn't go any more. */
+    suspend fun compressVideo(messageId: String): Boolean = true
+
+    /** The messages whose video isn't compressed yet. */
+    val uncompressedVideos: kotlinx.coroutines.flow.StateFlow<Set<String>> get() = kotlinx.coroutines.flow.MutableStateFlow(emptySet())
 
     /** Tries again to get our file through whose message went out but the file didn't ([FileState.UNSENT]). */
     suspend fun retryFile(messageId: String) {}

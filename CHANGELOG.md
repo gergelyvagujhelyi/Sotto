@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Send videos compressed** — The attach menu has **Video**. A picked video opens in a preview with its size and a caption, and goes compressed unless you pick Original: 720p, at most 30 frames a second, about 15 MB a minute or less. The phone does it itself, before encrypting. A video over the 98 MB limit can go now too, up to about 19 minutes of it, the longest ones in 480p. Once you tap Send it's in the chat and goes on by itself, also if you leave the chat or the app. A circle on it shows how far it is, and the cross in the circle cancels it; other files have this too. Cancelled before it's compressed, it's simply gone; after that it's unsent, as the other person's phone may know of it already. The compressed copy keeps none of the video's own details, such as where and when it was taken, nor its name. A video that is small already goes as it is, and so does anything sent with **File**. The other person needs no update.
+
 ## 0.10.4 — 2026-12-30
 
 - **Sotto says when only its call or message notifications are off** (#266) — Android can turn off one kind of an app's notifications. With all of Sotto's off, a card in the chat list and a row in Settings > Sounds said so, but with only calls or only messages off nothing did: messages came without a sign, or a call rang with nothing on the screen to answer it. Now both say which kind is off and open Android's page for it, and Diagnostics names it too. "Not now" counts for that kind until it has been on again. Group messages turned off are left alone, as that is likely on purpose.

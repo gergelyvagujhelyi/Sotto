@@ -251,14 +251,21 @@ internal fun GroupEventItem(message: Message, timestamp: String, modifier: Modif
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun MessageInfoSheet(copies: List<GroupCopy>, onRetry: (() -> Unit)?, onDismiss: () -> Unit) {
+internal fun MessageInfoSheet(copies: List<GroupCopy>, sending: Boolean, onRetry: (() -> Unit)?, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(horizontal = 20.dp).navigationBarsPadding()) {
             Text(stringResource(R.string.group_message_info), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.size(12.dp))
             if (copies.isEmpty()) {
                 Text(
-                    stringResource(R.string.group_message_info_nobody),
+                    // No copy is made before a message's file is up.
+                    stringResource(
+                        when {
+                            sending -> R.string.chat_state_sending
+                            onRetry != null -> R.string.chat_file_not_uploaded
+                            else -> R.string.group_message_info_nobody
+                        },
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -266,9 +273,9 @@ internal fun MessageInfoSheet(copies: List<GroupCopy>, onRetry: (() -> Unit)?, o
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(copies, key = { it.recipientId }) { copy -> CopyRow(copy) }
             }
-            if (onRetry != null && copies.any { it.state == GroupCopyState.FAILED }) {
+            if (onRetry != null && (copies.isEmpty() || copies.any { it.state == GroupCopyState.FAILED })) {
                 Spacer(Modifier.size(16.dp))
-                SoftButton(text = stringResource(R.string.group_message_retry_failed), onClick = onRetry, modifier = Modifier.fillMaxWidth())
+                SoftButton(text = stringResource(if (copies.isEmpty()) R.string.group_message_retry else R.string.group_message_retry_failed), onClick = onRetry, modifier = Modifier.fillMaxWidth())
             }
             Spacer(Modifier.size(20.dp))
         }

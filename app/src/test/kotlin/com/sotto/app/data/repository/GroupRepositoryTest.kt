@@ -1965,6 +1965,42 @@ class GroupRepositoryTest {
         assertEquals("remote", atBjorn.mediaState)
     }
 
+    @Test
+    fun `a video is the group's latest once it's compressed, not before, as it may be cancelled`() = runTest {
+        val id = fika()
+        bjorn.repo.sendText(id, "Kanelbullar?")
+        fetchAll()
+        val before = astrid.group(id)!!.lastMessagePreview
+        coEvery { astrid.fileDrop.queueVideo(any(), any(), any(), any()) } returns EncryptedFile(ByteArray(32), "v.mp4", "video/mp4", 10, 0)
+        every { astrid.fileDrop.isUncompressed(any()) } returns true
+        relay.clock += 1000
+        astrid.repo.sendVideo(id, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), "", null)
+        val row = astrid.messageDao.messagesIn(id).single { it.mediaKind == "file" }
+        assertEquals(null, row.expiresAt)
+        assertEquals(before, astrid.group(id)!!.lastMessagePreview)
+
+        every { astrid.fileDrop.isUncompressed(any()) } returns false
+        astrid.repo.finishSend(row)
+
+        assertFalse(before == astrid.group(id)!!.lastMessagePreview)
+    }
+
+    @Test
+    fun `a file still on its way when the user leaves the group goes to nobody`() = runTest {
+        val id = fika()
+        coEvery { bjorn.fileDrop.encrypt(any(), any(), any()) } returns EncryptedFile(ByteArray(32), "a.pdf", "application/pdf", 10, 20)
+        bjorn.repo.sendFile(id, mockk(relaxed = true), "", null)
+        val row = bjorn.messageDao.messagesIn(id).single { it.mediaKind == "file" }
+        bjorn.repo.leave(id)
+        val posted = relay.posted.size
+
+        bjorn.repo.finishSend(row)
+
+        assertEquals(MessageState.FAILED.name, bjorn.messageDao.getById(row.id)!!.state)
+        assertTrue(bjorn.uploads.isEmpty())
+        assertEquals(posted, relay.posted.size)
+    }
+
     private suspend fun assertThrows(block: suspend () -> Unit) {
         val failed = try {
             block()
