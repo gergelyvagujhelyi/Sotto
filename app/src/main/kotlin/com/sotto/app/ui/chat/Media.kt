@@ -1,15 +1,8 @@
 package com.sotto.app.ui.chat
 
-import android.content.Context
-import android.content.Intent
 import android.graphics.BitmapFactory
-import android.net.Uri
-import android.os.Build
 import android.util.LruCache
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContract
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -596,7 +589,7 @@ private fun rememberMoving(message: Message?, wanted: Boolean = true, opened: an
     val host = LocalChatMedia.current
     val media = message?.media
     val moving = host != null && media?.moving == true && wanted
-    if (moving && media.hd && playsMovingPictures) {
+    if (moving && media.hd) {
         val fetch = fetchesGifsOf(message.senderId, host.blockedIds.value)
         val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
         LaunchedEffect(message.id, media.fileState, fetch, opened) {
@@ -812,20 +805,11 @@ fun PhotoViewer(photos: List<Message>, startId: String, onShown: (String) -> Uni
 /** A photo read for saving; [lessText]: what to say when it's less than the user may expect, a string resource. */
 private class PhotoToSave(val bytes: ByteArray, val lessText: Int?)
 
-/** Asks where to save a file of this type and name. The exact type keeps a second one's name a picture's: "x (1).jpg". */
-internal class PickMediaPlace : ActivityResultContract<Pair<String, String>, Uri?>() {
-    private val create = ActivityResultContracts.CreateDocument("image/*")
-    override fun createIntent(context: Context, input: Pair<String, String>): Intent =
-        create.createIntent(context, input.second).setType(input.first)
-    override fun parseResult(resultCode: Int, intent: Intent?): Uri? = create.parseResult(resultCode, intent)
-}
-
 /**
  * Saves a photo outside Sotto as the viewer shows it: the HD copy once it's on this phone, the
- * normal one until then. To the gallery; before Android 10 that needs access to all the phone's
- * files, so there the user picks the place instead. Says how it went in a toast, as the viewer
- * covers the chat's messages and may be closed by then. For the chat screen, not the viewer: that
- * one goes with its message, maybe while a place is being picked.
+ * normal one until then. To the gallery. Says how it went in a toast, as the viewer covers the
+ * chat's messages and may be closed by then. For the chat screen, not the viewer: that one goes
+ * with its message, maybe before the photo is saved.
  */
 @Composable
 internal fun rememberPhotoSaver(host: ChatMedia): (Message) -> Unit {
@@ -835,12 +819,6 @@ internal fun rememberPhotoSaver(host: ChatMedia): (Message) -> Unit {
     // Being saved, by message id: a second tap on one does nothing, another photo waits its turn.
     val saving = remember { HashSet<String>() }
     val turn = remember { Mutex() }
-    // The photo a place is being picked for. It's read again once the place is picked: one that was
-    // unsent or disappeared meanwhile isn't saved. (Android may also restart the app meanwhile.)
-    var pickingId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pickingHd by rememberSaveable { mutableStateOf(false) }
-    var pickingLessText by rememberSaveable { mutableStateOf<Int?>(null) }
-
     // [hd]: the full-size copy is here; [lessText]: what to say when it's saved without that one.
     suspend fun read(messageId: String, hd: Boolean, lessText: Int?): PhotoToSave? = withContext(Dispatchers.Default) {
         runCatching {
@@ -860,48 +838,8 @@ internal fun rememberPhotoSaver(host: ChatMedia): (Message) -> Unit {
         scope.launch(start = CoroutineStart.UNDISPATCHED) { withContext(NonCancellable) { block() } }
     }
 
-    val picker = rememberLauncherForActivityResult(PickMediaPlace()) { target ->
-        val id = pickingId
-        pickingId = null
-        if (target != null && id != null) {
-            toTheEnd {
-                val photo = read(id, pickingHd, pickingLessText)
-                say(PhotoSaver.toPicked(context, photo?.bytes, target), photo, R.string.chat_file_saved)
-            }
-        }
-    }
-
-    fun pickPlace(message: Message) {
-        if (pickingId != null || !saving.add(message.id)) return
-        scope.launch {
-            try {
-                val hd = message.hdHere
-                val lessText = message.savedWithoutHdText
-                val photo = read(message.id, hd, lessText)
-                val mime = photo?.let { PhotoSaver.pictureMime(it.bytes) }
-                if (mime == null) {
-                    say(false, photo, R.string.chat_file_saved)
-                } else if (pickingId == null) {
-                    pickingId = message.id
-                    pickingHd = hd
-                    pickingLessText = lessText
-                    try {
-                        picker.launch(mime to PhotoSaver.fileName(mime, message.timestamp.toEpochMilliseconds()))
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        pickingId = null
-                        say(false, photo, R.string.chat_file_saved)
-                    }
-                }
-            } finally {
-                saving.remove(message.id)
-            }
-        }
-    }
-
     return { message ->
-        if (Build.VERSION.SDK_INT < 29) {
-            pickPlace(message)
-        } else if (saving.add(message.id)) {
+        if (saving.add(message.id)) {
             toTheEnd {
                 turn.withLock {
                     val photo = read(message.id, message.hdHere, message.savedWithoutHdText)
@@ -1018,8 +956,7 @@ private fun ViewerPage(messageId: String, message: Message?, opened: androidx.co
         } else {
             CircularProgressIndicator(color = Color.White)
         }
-        // A phone that can't play a GIF has nothing to gain from the moving one.
-        if (message != null && media?.hd == true && !hdHere && (!media.moving || playsMovingPictures)) {
+        if (message != null && media?.hd == true && !hdHere) {
             val progress = host?.fileProgress?.value?.get(messageId + "-hd")
             val gone = media.fileState == com.sotto.app.domain.model.FileState.GONE
             val queued = media.fileState == com.sotto.app.domain.model.FileState.DOWNLOADING

@@ -41,7 +41,7 @@ class CallAudioRouter(
     private var chosenByUser = false
     /** Every device of each route (by key), the one in use first: earbuds can be listed twice. */
     private var members: Map<String, List<Int>> = emptyMap()
-    /** Android 8–11 only: the route picked by hand (the system has no notion of it). */
+    /** Android 10–11 only: the route picked by hand (the system has no notion of it). */
     private var legacyRoute: AudioRouteKind? = null
     private var pendingTakeOver: Runnable? = null
     private val reasserts = ArrayDeque<Long>()
@@ -236,7 +236,7 @@ class CallAudioRouter(
         onChange(routes, currentRoute(routes))
     }
 
-    // --- Android 8–11: the speaker and Bluetooth SCO by hand; a wired headset routes itself.
+    // --- Android 10–11: the speaker and Bluetooth SCO by hand; a wired headset routes itself.
 
     private fun legacyRoutes(audio: AudioManager): List<AudioRoute> {
         val outputs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)

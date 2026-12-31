@@ -4,6 +4,8 @@ What each version added, newest first. **Unreleased** is on `develop` but not in
 
 ## Unreleased
 
+- **Sotto now needs Android 10** — Phones with Android 8 or 9 keep the version they have, but can't install this one or later ones. Google no longer sends those versions security updates, and photos, videos and GIFs each needed a way of their own there.
+
 ## 0.10.6 — 2026-12-31
 
 - **Videos play in Sotto** — Tap a video to watch it full screen, with pause and a bar to move through it; before, another app had to open it. It's decrypted in memory as it plays, so no unencrypted copy is made. Turning the phone goes on where it was, and leaving Sotto or a call coming in pauses it. The button at the top right opens it in another app, as before; for a video the phone can't play, Sotto says so and offers the same.

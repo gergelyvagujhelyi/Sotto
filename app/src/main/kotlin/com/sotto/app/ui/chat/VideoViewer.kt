@@ -1,14 +1,11 @@
 package com.sotto.app.ui.chat
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
-import android.os.Build
 import android.view.TextureView
 import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -89,7 +86,6 @@ import com.sotto.app.domain.model.FileState
 import com.sotto.app.domain.model.MediaKind
 import com.sotto.app.domain.model.Message
 import com.sotto.app.media.EncryptedDataSource
-import com.sotto.app.media.PhotoSaver
 import com.sotto.app.media.VideoSaver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -455,57 +451,34 @@ private val savingScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.imme
 internal class VideoSaving(val saving: List<String>, val save: (Message) -> Unit)
 
 /**
- * Saves a video outside Sotto, as [rememberPhotoSaver] a photo: to the gallery, before Android 10 to a
- * place the user picks. Finished even if the chat is closed meanwhile.
+ * Saves a video to the gallery, as [rememberPhotoSaver] a photo. Finished even if the chat is closed meanwhile.
  */
 @Composable
 internal fun rememberVideoSaver(host: ChatMedia): VideoSaving {
     val context = LocalContext.current.applicationContext
     val res = LocalResources.current
     val saving = videosBeingSaved
-    var pickingId by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun say(text: Int) = Toast.makeText(context, res.getString(text), Toast.LENGTH_SHORT).show()
 
-    fun save(id: String, savedText: Int, write: suspend (EncryptedMedia?) -> Boolean) {
+    fun save(id: String, write: suspend (EncryptedMedia) -> Boolean) {
         if (id in saving) return
         saving.add(id)
         savingScope.launch {
             val saved = try {
-                write(host.encryptedFile(id))
+                host.encryptedFile(id)?.let { write(it) } == true
             } catch (_: Exception) {
                 false
             } finally {
                 saving.remove(id)
             }
-            say(if (saved) savedText else R.string.chat_error_video_not_saved)
-        }
-    }
-
-    // Read once the place is picked: one that was unsent or disappeared meanwhile isn't saved.
-    val picker = rememberLauncherForActivityResult(PickMediaPlace()) { target ->
-        val id = pickingId
-        pickingId = null
-        if (target != null && id != null) {
-            save(id, R.string.chat_file_saved) { video -> PhotoSaver.writeToPicked(context, target, video?.let { it::writeTo }) }
+            say(if (saved) R.string.chat_video_saved else R.string.chat_error_video_not_saved)
         }
     }
 
     return VideoSaving(saving) { message ->
         val mime = message.media?.mime.orEmpty()
         val sentAt = message.timestamp.toEpochMilliseconds()
-        if (Build.VERSION.SDK_INT >= 29) {
-            save(message.id, R.string.chat_video_saved) { video ->
-                video != null && VideoSaver.toGallery(context.contentResolver, video, mime, sentAt)
-            }
-        } else if (pickingId == null && message.id !in saving) {
-            pickingId = message.id
-            try {
-                picker.launch(VideoSaver.typeOf(mime).first to VideoSaver.fileName(mime, sentAt))
-            } catch (_: ActivityNotFoundException) {
-                pickingId = null
-                say(R.string.chat_error_video_not_saved)
-            }
-        }
+        save(message.id) { video -> VideoSaver.toGallery(context.contentResolver, video, mime, sentAt) }
     }
 }

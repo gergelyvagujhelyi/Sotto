@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 bin=$(echo "${ANDROID_NDK_HOME:?}"/toolchains/llvm/prebuilt/*/bin)
-api=26 # the app's minSdk
+api=26 # at most the app's minSdk; a library built for an older Android runs on newer ones
 out=${1:-target/jniLibs}
 
 # No path of the computer it was built on ends up in the library.

@@ -13,7 +13,7 @@ class VoiceRecording(val file: File, val mime: String, val durationMs: Long)
 
 /**
  * Records one voice message at a time with the phone's own encoder: Opus in Ogg at
- * 16 kbit/s on Android 10 and newer (about 120 KB a minute), AAC at 16 kbit/s before.
+ * 16 kbit/s (about 120 KB a minute).
  * It stops by itself at [MediaPayload.MAX_VOICE_MS] or when the file would outgrow
  * [MediaPayload.MAX_BYTES], and calls [onLimit] then.
  */
@@ -21,7 +21,6 @@ class VoiceRecorder(private val context: Context) {
     private var recorder: MediaRecorder? = null
     private var file: File? = null
     private var startedAt = 0L
-    private var mime = ""
 
     val isRecording: Boolean get() = recorder != null
 
@@ -39,17 +38,9 @@ class VoiceRecorder(private val context: Context) {
         val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else MediaRecorder()
         return try {
             r.setAudioSource(MediaRecorder.AudioSource.MIC)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                r.setOutputFormat(MediaRecorder.OutputFormat.OGG)
-                r.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
-                r.setAudioSamplingRate(48_000)
-                mime = "audio/ogg"
-            } else {
-                r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                r.setAudioSamplingRate(16_000)
-                mime = "audio/mp4"
-            }
+            r.setOutputFormat(MediaRecorder.OutputFormat.OGG)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
+            r.setAudioSamplingRate(48_000)
             r.setAudioChannels(1)
             r.setAudioEncodingBitRate(BITRATE)
             r.setMaxDuration(MediaPayload.MAX_VOICE_MS.toInt())
@@ -89,7 +80,7 @@ class VoiceRecorder(private val context: Context) {
             out.delete()
             return null
         }
-        return VoiceRecording(out, mime, duration.coerceAtMost(MediaPayload.MAX_VOICE_MS))
+        return VoiceRecording(out, "audio/ogg", duration.coerceAtMost(MediaPayload.MAX_VOICE_MS))
     }
 
     /** Stops and throws the recording away. */

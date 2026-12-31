@@ -1,7 +1,6 @@
 package com.sotto.app.ui.theme
 
 import android.app.Activity
-import android.os.Build
 import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -291,20 +290,13 @@ private fun LightSystemBarIconsWhileShown(restoreLightIcons: Boolean) {
 
 private fun WindowInsetsControllerCompat.setBarIcons(light: Boolean) {
     isAppearanceLightStatusBars = light
-    // Below API 29 edge-to-edge keeps an opaque light scrim behind the navigation
-    // buttons in light mode; light (white) buttons would vanish on it, so those
-    // stay as the app theme set them.
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) isAppearanceLightNavigationBars = light
+    isAppearanceLightNavigationBars = light
 }
 
 private const val TRANSPARENT = android.graphics.Color.TRANSPARENT
-/** The scrims behind light-mode navigation buttons on Android 8-9 (androidx.activity's own). */
-private const val LIGHT_NAV_SCRIM = 0xE6FFFFFF.toInt()
-private const val DARK_NAV_SCRIM = 0x801B1B1B.toInt()
 
 /**
- * Edge-to-edge bars in the theme's look: their icon colours, and the scrims Android 8-9 draws
- * behind them (from these styles, not from the theme). Again whenever the theme changes. A
+ * Edge-to-edge bars in the theme's look: their icon colours. Again whenever the theme changes. A
  * forced-dark screen shown meanwhile (the QR scanner) keeps its light icons.
  */
 fun ComponentActivity.applySystemBars(dark: Boolean) {
@@ -316,14 +308,9 @@ fun ComponentActivity.applySystemBars(dark: Boolean) {
     } else {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(TRANSPARENT, TRANSPARENT),
-            // androidx.activity paints a light style's scrim as the navigation bar's colour on
-            // every Android version. Android 10+ gets a transparent bar, as before 0.7.57; only
-            // Android 8-9, which draws nothing behind the buttons itself, gets the scrim.
-            navigationBarStyle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                SystemBarStyle.light(TRANSPARENT, TRANSPARENT)
-            } else {
-                SystemBarStyle.light(LIGHT_NAV_SCRIM, DARK_NAV_SCRIM)
-            },
+            // androidx.activity paints a light style's scrim as the navigation bar's colour; Android
+            // draws what the buttons need itself.
+            navigationBarStyle = SystemBarStyle.light(TRANSPARENT, TRANSPARENT),
         )
     }
     if ((forcedDarkScreens[window] ?: 0) > 0) {

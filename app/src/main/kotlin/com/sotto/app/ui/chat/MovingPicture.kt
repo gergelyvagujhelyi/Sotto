@@ -4,11 +4,8 @@ import android.graphics.ImageDecoder
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import androidx.annotation.ChecksSdkIntAtLeast
-import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -29,16 +26,15 @@ import java.nio.ByteBuffer
 
 /**
  * The GIF or animated WebP that [load] gives, playing while it's on the screen, as often as the
- * file says. Null until it's ready, while not [wanted], and when it can't play: the bytes aren't
- * a moving picture after all, or the phone has Android 8, which can't play them. The caller
- * shows a still then. [key] names the picture.
+ * file says. Null until it's ready, while not [wanted], and when the bytes aren't a moving picture
+ * after all. The caller shows a still then. [key] names the picture.
  */
 @Composable
 internal fun rememberMovingPainter(key: Any, wanted: Boolean, load: suspend () -> ByteArray?): Painter? {
     val latestLoad by rememberUpdatedState(load)
     val drawable by produceState<Drawable?>(null, key, wanted) {
         value = null
-        if (!wanted || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return@produceState
+        if (!wanted) return@produceState
         value = withContext(Dispatchers.Default) { latestLoad()?.let(::decodeMoving) }
     }
     val painter = remember(drawable) { drawable?.let(::MovingPainter) }
@@ -49,18 +45,13 @@ internal fun rememberMovingPainter(key: Any, wanted: Boolean, load: suspend () -
     return painter
 }
 
-/** Whether this phone can play one at all: not Android 8. */
-@ChecksSdkIntAtLeast(api = Build.VERSION_CODES.P)
-internal val playsMovingPictures = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-
 /** Checked first ([AnimatedPicture]): a small file can claim a size that would fill the memory. */
-@RequiresApi(Build.VERSION_CODES.P)
 private fun decodeMoving(bytes: ByteArray): Drawable? {
     if (!AnimatedPicture.isPlayable(bytes)) return null
     // Any failure, running out of memory too, leaves the still.
     return runCatching {
-        // In memory of its own, not the array: Android 9 reads later frames from an array on a
-        // thread that mustn't touch it, which ends the whole app.
+        // In memory of its own, not the array: Android 9 read later frames from an array on a
+        // thread that mustn't touch it, which ended the whole app.
         val buffer = ByteBuffer.allocateDirect(bytes.size).put(bytes)
         buffer.flip()
         ImageDecoder.decodeDrawable(ImageDecoder.createSource(buffer))
