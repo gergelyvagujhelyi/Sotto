@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
 import android.view.TextureView
+import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.annotation.OptIn
@@ -294,7 +295,9 @@ internal fun VideoViewer(
         // Stopped, or at its end: how to go on has to be seen.
         LaunchedEffect(playing) { if (!playing) controls = true }
         LaunchedEffect(controls, playing, dragging != null, touches) {
-            if (controls && playing && dragging == null) {
+            // With TalkBack they stay: moving from one to the next isn't a touch, and takes its time.
+            val explored = context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true
+            if (controls && playing && dragging == null && !explored) {
                 // Longer, or for good, when the user's accessibility settings say so.
                 delay(accessibility?.calculateRecommendedTimeoutMillis(CONTROLS_MS, containsIcons = true, containsControls = true) ?: CONTROLS_MS)
                 controls = false
@@ -305,7 +308,8 @@ internal fun VideoViewer(
                 .fillMaxSize()
                 .background(Color.Black)
                 .clickable(remember { MutableInteractionSource() }, indication = null, onClickLabel = stringResource(R.string.chat_video_controls)) {
-                    controls = !controls
+                    // Not from under a finger on the position bar.
+                    if (dragging == null) controls = !controls
                 },
             contentAlignment = Alignment.Center,
         ) {
