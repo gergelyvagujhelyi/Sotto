@@ -640,6 +640,7 @@ fun ChatContent(
     val voicePlayer = remember { com.sotto.app.media.VoicePlayer() }
     var viewingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
     var viewingVideo by rememberSaveable { mutableStateOf<String?>(null) }
+    var recordState by remember { mutableStateOf(RecordState.IDLE) }
     val progressState = rememberUpdatedState(fileProgress)
     val uncompressedState = rememberUpdatedState(uncompressedVideos)
     val fileTap = rememberUpdatedState(onFileTap)
@@ -647,7 +648,14 @@ fun ChatContent(
     val blocked = rememberUpdatedState(blockedIds)
     val chatMedia = remember(loadMedia) {
         ChatMedia(
-            loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = { if (it.playsHere) viewingVideo = it.id else fileTap.value(it) }, onCancelSend = { message, failed -> cancelSend.value(message, failed) },
+            loadMedia, voicePlayer, openPhoto = { viewingPhoto = it }, onFile = {
+                when {
+                    !it.playsHere -> fileTap.value(it)
+                    // Its sound would end up in the voice message being recorded, under a player that hides it.
+                    recordState == RecordState.IDLE -> viewingVideo = it.id
+                }
+            },
+            onCancelSend = { message, failed -> cancelSend.value(message, failed) },
             fileProgress = progressState, uncompressed = uncompressedState, loadHd = loadHd, encryptedFile = encryptedFile, blockedIds = blocked,
             awaitMayFetchByItself = awaitMayFetchByItself, onFetchByItself = onFetchByItself,
         )
@@ -699,7 +707,6 @@ fun ChatContent(
 
     // Voice messages: hold the mic to record (see MicButton).
     val recorder = remember { com.sotto.app.media.VoiceRecorder(context.applicationContext) }
-    var recordState by remember { mutableStateOf(RecordState.IDLE) }
     var recordElapsed by remember { mutableLongStateOf(0L) }
     var recordLevel by remember { mutableFloatStateOf(0f) }
     var recordSlide by remember { mutableStateOf(Offset.Zero) }

@@ -77,7 +77,6 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -105,24 +104,53 @@ internal val Message.playsHere: Boolean
     } == true
 
 /** What the controls show of [player]. */
+@OptIn(UnstableApi::class)
 @Stable
 private class Playback(val player: ExoPlayer) : Player.Listener {
     /** Playing, or about to once enough is read. */
     var playing by mutableStateOf(false)
+        private set
     var loading by mutableStateOf(true)
+        private set
     var ended by mutableStateOf(false)
+        private set
     var failed by mutableStateOf(false)
+        private set
     var firstFrame by mutableStateOf(false)
+        private set
+
+    /** 0 while unknown: some videos don't say. */
     var durationMs by mutableLongStateOf(0L)
+        private set
+
+    /** Some videos have no index: moving in them would start them over. */
+    var canSeek by mutableStateOf(false)
+        private set
     var ratio by mutableFloatStateOf(0f)
+        private set
 
     override fun onEvents(player: Player, events: Player.Events) {
-        ended = player.playbackState == Player.STATE_ENDED
+        val state = player.playbackState
+        // A picture this phone can't decode may not even be among the tracks. The player would play
+        // the sound alone, over black, or nothing at all, and call that no error.
+        val tracks = player.currentTracks
+        val read = !tracks.isEmpty || state == Player.STATE_READY || state == Player.STATE_ENDED
+        if (!failed && read && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, /* allowExceedsCapabilities = */ true)) fail()
+        ended = state == Player.STATE_ENDED
         // Another app that needs the sound for a moment holds it: not playing then either.
-        playing = player.playWhenReady && !ended && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
-        loading = player.playbackState == Player.STATE_BUFFERING
+        playing = !failed && player.playWhenReady && (state == Player.STATE_READY || state == Player.STATE_BUFFERING) &&
+            player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        loading = state == Player.STATE_BUFFERING
         if (player.duration != C.TIME_UNSET) durationMs = player.duration
+        canSeek = player.isCurrentMediaItemSeekable
     }
+
+    private fun fail() {
+        failed = true
+        player.stop()
+    }
+
+    override fun onPlayerError(error: PlaybackException) = fail()
 
     override fun onVideoSizeChanged(videoSize: VideoSize) {
         if (videoSize.width > 0 && videoSize.height > 0) {
@@ -132,19 +160,6 @@ private class Playback(val player: ExoPlayer) : Player.Listener {
 
     override fun onRenderedFirstFrame() {
         firstFrame = true
-    }
-
-    override fun onTracksChanged(tracks: Tracks) {
-        // A picture this phone can't decode may not even be among the tracks. The player would
-        // play the sound alone, over black, and call that no error.
-        if (!tracks.isEmpty && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, /* allowExceedsCapabilities = */ true)) {
-            failed = true
-            player.stop()
-        }
-    }
-
-    override fun onPlayerError(error: PlaybackException) {
-        failed = true
     }
 }
 
@@ -185,36 +200,56 @@ internal fun VideoViewer(
     val dismiss by rememberUpdatedState(onDismiss)
     var positionMs by rememberSaveable { mutableLongStateOf(0L) }
     var wantsPlay by rememberSaveable { mutableStateOf(true) }
+    var media by remember { mutableStateOf<EncryptedMedia?>(null) }
     var playback by remember { mutableStateOf<Playback?>(null) }
 
     LaunchedEffect(Unit) {
-        val media = encryptedFile(message.id)
+        media = encryptedFile(message.id)
         if (media == null) {
             Toast.makeText(context, res.getString(R.string.chat_error_file_not_here), Toast.LENGTH_SHORT).show()
             dismiss()
-            return@LaunchedEffect
         }
-        val player = newPlayer(context.applicationContext, media)
-        playback = Playback(player).also(player::addListener)
-        player.setMediaItem(MediaItem.fromUri("sotto:video"), positionMs)
-        player.playWhenReady = wantsPlay
-        player.prepare()
     }
-    playback?.let { current ->
-        DisposableEffect(current) { onDispose { current.player.release() } }
-        val lifecycle = LocalLifecycleOwner.current.lifecycle
-        DisposableEffect(current, lifecycle) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // Made, stopped and released in one place, so none is left playing with nothing to stop it.
+    media?.let { file ->
+        DisposableEffect(file, lifecycle) {
+            val player = newPlayer(context.applicationContext, file)
+            playback = Playback(player).also(player::addListener)
+            var turning = false
+            player.addListener(object : Player.Listener {
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (!turning) wantsPlay = playWhenReady
+                }
+            })
+            // Sotto may have been left while the file was looked up.
+            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) wantsPlay = false
+            player.setMediaItem(MediaItem.fromUri("sotto:video"), positionMs)
+            player.playWhenReady = wantsPlay
+            player.prepare()
+            var left = false
             val observer = LifecycleEventObserver { _, event ->
-                // The phone being turned stops the screen too: it plays on in the new one.
                 if (event == Lifecycle.Event.ON_STOP) {
-                    positionMs = current.player.currentPosition
-                    wantsPlay = current.player.playWhenReady && context.activity()?.isChangingConfigurations == true
-                    current.player.pause()
+                    // The phone being turned stops the screen too: it plays on in the new one.
+                    turning = context.activity()?.isChangingConfigurations == true
+                    positionMs = player.currentPosition
+                    player.pause()
+                    left = true
+                } else if (event == Lifecycle.Event.ON_START && left) {
+                    left = false
+                    // The picture's surface went meanwhile: without this it stays black until the next full frame.
+                    if (player.isCurrentMediaItemSeekable) player.seekTo(player.currentPosition)
                 }
             }
             lifecycle.addObserver(observer)
-            onDispose { lifecycle.removeObserver(observer) }
+            onDispose {
+                lifecycle.removeObserver(observer)
+                playback = null
+                player.release()
+            }
         }
+    }
+    playback?.let { current ->
         LaunchedEffect(current, current.playing) {
             while (current.playing) {
                 positionMs = current.player.currentPosition
@@ -310,13 +345,14 @@ internal fun VideoViewer(
                             tint = Color.White,
                         )
                     }
-                    val length = shown.durationMs.coerceAtLeast(1L)
-                    val at = dragging?.toLong() ?: if (shown.ended) length else positionMs.coerceIn(0L, length)
-                    val position = "${clock(at)} / ${clock(shown.durationMs)}"
+                    val length = shown.durationMs
+                    val known = length > 0
+                    val at = dragging?.toLong() ?: if (!known) positionMs else if (shown.ended) length else positionMs.coerceIn(0L, length)
+                    val position = if (known) "${clock(at)} / ${clock(length)}" else clock(at)
                     val label = stringResource(R.string.chat_video_position)
                     Text(clock(at), style = MaterialTheme.typography.labelMedium, color = Color.White)
                     Slider(
-                        value = at.toFloat(),
+                        value = if (known) at.toFloat() else 0f,
                         onValueChange = { dragging = it },
                         onValueChangeFinished = {
                             dragging?.let {
@@ -326,10 +362,12 @@ internal fun VideoViewer(
                             dragging = null
                             touches++
                         },
-                        valueRange = 0f..length.toFloat(),
-                        enabled = shown.durationMs > 0,
+                        valueRange = 0f..length.coerceAtLeast(1L).toFloat(),
+                        enabled = known && shown.canSeek,
                         colors = SliderDefaults.colors(
                             thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+                            disabledThumbColor = Color.White.copy(alpha = 0.6f), disabledActiveTrackColor = Color.White.copy(alpha = 0.6f),
+                            disabledInactiveTrackColor = Color.White.copy(alpha = 0.3f),
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -339,7 +377,7 @@ internal fun VideoViewer(
                                 stateDescription = position
                             },
                     )
-                    Text(clock(shown.durationMs), style = MaterialTheme.typography.labelMedium, color = Color.White, modifier = Modifier.padding(end = 8.dp))
+                    if (known) Text(clock(length), style = MaterialTheme.typography.labelMedium, color = Color.White, modifier = Modifier.padding(end = 8.dp))
                 }
             }
         }
