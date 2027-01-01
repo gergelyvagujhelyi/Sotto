@@ -124,7 +124,6 @@ class CallService : Service() {
     }
 
     private fun serviceTypes(withMicrophone: Boolean): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
         var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
         if (withMicrophone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE

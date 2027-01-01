@@ -1,7 +1,6 @@
 package com.sotto.app.call
 
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -46,19 +45,11 @@ class CallActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Always dark: dark bar scrims (Android 8-9 draws them from these, not from the theme)
-        // and light bar icons, in light mode too.
+        // Always dark: light bar icons, in light mode too.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
-            // The manifest attributes exist from Android 8.1.
-            @Suppress("DEPRECATION")
-            window.addFlags(
-                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
-            )
-        }
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         lifecycleScope.launch {
             settingsRepository.getPrivacySettings().collect { settings ->

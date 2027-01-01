@@ -2,13 +2,9 @@ package com.sotto.app.media
 
 import android.content.ContentResolver
 import android.content.ContentValues
-import android.content.Context
 import android.net.Uri
 import android.os.Environment
-import android.provider.DocumentsContract
 import android.provider.MediaStore
-import android.provider.OpenableColumns
-import androidx.annotation.RequiresApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
@@ -25,8 +21,7 @@ object PhotoSaver {
     /** Where [toGallery] puts photos. */
     private val FOLDER = Environment.DIRECTORY_PICTURES + "/Sotto"
 
-    /** Puts [bytes] in the phone's gallery, which needs no permission since Android 10; false when it couldn't. */
-    @RequiresApi(29)
+    /** Puts [bytes] in the phone's gallery, which needs no permission; false when it couldn't. */
     suspend fun toGallery(resolver: ContentResolver, bytes: ByteArray, sentAtMillis: Long): Boolean = withContext(Dispatchers.IO) {
         val mime = pictureMime(bytes) ?: return@withContext false
         val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -34,7 +29,6 @@ object PhotoSaver {
     }
 
     /** Puts what [write] writes in [collection] as [name]; false, and nothing there, when it couldn't. */
-    @RequiresApi(29)
     internal fun addToGallery(
         resolver: ContentResolver, collection: Uri, folder: String, name: String, mime: String, write: (OutputStream) -> Unit,
     ): Boolean = runCatching {
@@ -54,30 +48,6 @@ object PhotoSaver {
             throw e
         }
     }.isSuccess
-
-    /**
-     * Writes [bytes] to [target], which the user picked; false when it couldn't, or there are none.
-     * The picker has then already made the file, and it's removed again, unless it's one the user
-     * had and chose to replace.
-     */
-    suspend fun toPicked(context: Context, bytes: ByteArray?, target: Uri): Boolean =
-        writeToPicked(context, target, if (bytes != null && pictureMime(bytes) != null) ({ it.write(bytes) }) else null)
-
-    /** [toPicked] for anything: [write] writes it, null when there's nothing to. */
-    internal suspend fun writeToPicked(context: Context, target: Uri, write: ((OutputStream) -> Unit)?): Boolean = withContext(Dispatchers.IO) {
-        val resolver = context.contentResolver
-        val justMade = runCatching {
-            resolver.query(target, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
-                it.moveToFirst() && !it.isNull(0) && it.getLong(0) == 0L
-            }
-        }.getOrNull() == true
-        runCatching {
-            checkNotNull(write) { "Nothing to save" }
-            resolver.openOutputStream(target)?.use(write) ?: error("No output")
-        }.onFailure {
-            if (justMade) runCatching { DocumentsContract.deleteDocument(resolver, target) }
-        }.isSuccess
-    }
 
     /** "Sotto_20261229_141503.jpg": when the photo was sent, in the phone's time. */
     fun fileName(mime: String, sentAtMillis: Long, zone: ZoneId = ZoneId.systemDefault()): String {

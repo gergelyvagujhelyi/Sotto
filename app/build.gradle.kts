@@ -155,7 +155,7 @@ android {
         // by the relay's /.well-known/assetlinks.json (ADR-24). Without an owner relay the filter
         // names a host that can't exist (.invalid is reserved), so it never matches.
         manifestPlaceholders["inviteHost"] = ownerRelayHost.ifEmpty { "relay.invalid" }
-        minSdk = 26
+        minSdk = 29
         targetSdk = 35
         versionCode = 123
         versionName = "0.10.6"
@@ -226,6 +226,10 @@ android {
         // Picnic tables above). Android unpacks
         // it once when installing, which takes that much more room on the phone.
         jniLibs {
+            useLegacyPackaging = true
+        }
+        // The same for the app's own code, which the build leaves uncompressed from Android 9 on.
+        dex {
             useLegacyPackaging = true
         }
     }

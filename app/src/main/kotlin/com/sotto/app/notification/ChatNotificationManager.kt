@@ -230,7 +230,7 @@ class ChatNotificationManager @Inject constructor(
         vibrationPattern = from.vibrationPattern
         enableLights(from.shouldShowLights())
         lightColor = from.lightColor
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) setAllowBubbles(from.canBubble())
+        setAllowBubbles(from.canBubble())
     }
 
     suspend fun showMessageNotification(

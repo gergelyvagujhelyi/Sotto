@@ -4,7 +4,6 @@ import android.content.ContentResolver
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
-import androidx.annotation.RequiresApi
 import com.sotto.app.data.media.EncryptedMedia
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,7 +21,6 @@ object VideoSaver {
     fun fileName(mime: String, sentAtMillis: Long): String = PhotoSaver.name(typeOf(mime).second, sentAtMillis)
 
     /** Puts it in the phone's gallery; false when it couldn't. */
-    @RequiresApi(29)
     suspend fun toGallery(resolver: ContentResolver, video: EncryptedMedia, mime: String, sentAtMillis: Long): Boolean = withContext(Dispatchers.IO) {
         val videos = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         PhotoSaver.addToGallery(resolver, videos, FOLDER, fileName(mime, sentAtMillis), typeOf(mime).first, video::writeTo)

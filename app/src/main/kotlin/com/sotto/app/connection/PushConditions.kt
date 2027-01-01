@@ -5,7 +5,6 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Build
 import android.os.PowerManager
 
 /**
@@ -98,24 +97,11 @@ data class PushConditions(
             return PushConditions(
                 processStartedAt = read(0L) { handedAt - (handedElapsed - android.os.Process.getStartElapsedRealtime()) },
                 serviceStartedAt = if (serviceCreatedElapsed > 0) handedAt - (handedElapsed - serviceCreatedElapsed) else 0,
-                standbyBucket = read(0) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        context.getSystemService(UsageStatsManager::class.java)?.appStandbyBucket ?: 0
-                    } else {
-                        0
-                    }
-                },
+                standbyBucket = read(0) { context.getSystemService(UsageStatsManager::class.java)?.appStandbyBucket ?: 0 },
                 dozing = read(null) { power?.isDeviceIdleMode },
                 batterySaver = read(null) { power?.isPowerSaveMode },
                 batteryOptimized = read(null) { power?.isIgnoringBatteryOptimizations(context.packageName)?.not() },
-                // Android 8 has a "Background activity" switch but no way to read it: unknown.
-                backgroundRestricted = read(null) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        context.getSystemService(ActivityManager::class.java)?.isBackgroundRestricted
-                    } else {
-                        null
-                    }
-                },
+                backgroundRestricted = read(null) { context.getSystemService(ActivityManager::class.java)?.isBackgroundRestricted },
             ).withNetwork(connectivity?.let { read(null) { networkNow(it) } })
         }
 

@@ -150,8 +150,7 @@
             android:taskAffinity="com.vagujhelyigergely.sotto.call"
             android:excludeFromRecents="true"
             android:showWhenLocked="true"
-            android:turnScreenOn="true"
-            tools:targetApi="o_mr1" />
+            android:turnScreenOn="true" />
 
         <receiver
             android:name=".call.CallActionReceiver"

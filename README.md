@@ -42,7 +42,7 @@ The person who invited you becomes your first contact. Each member can have 5 in
 
 ## Build & run
 
-You need Android Studio Meerkat (2024.3.1) or later (the project uses Android Gradle Plugin 8.9), JDK 17, Android SDK 35, and a device or emulator running Android 8.0 (API 26) or later.
+You need Android Studio Meerkat (2024.3.1) or later (the project uses Android Gradle Plugin 8.9), JDK 17, Android SDK 35, and a device or emulator running Android 10 (API 29) or later.
 
 1. Clone the repository:
    ```bash

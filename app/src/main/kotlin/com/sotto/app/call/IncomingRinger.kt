@@ -97,7 +97,7 @@ class IncomingRinger @Inject constructor(
                         .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isLooping = true
+                    isLooping = true
                     play()
                 }
             } catch (e: Exception) {

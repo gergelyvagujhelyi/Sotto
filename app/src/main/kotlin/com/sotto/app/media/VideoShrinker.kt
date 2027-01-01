@@ -6,10 +6,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
 import androidx.annotation.OptIn
-import androidx.core.graphics.scale
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -150,11 +148,7 @@ object VideoShrinker {
     private fun MediaMetadataRetriever.frame(timeUs: Long, side: Int): Bitmap? {
         val option = MediaMetadataRetriever.OPTION_CLOSEST_SYNC
         if (side <= 0) return null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) return getScaledFrameAtTime(timeUs, option, side, side)
-        val whole = getFrameAtTime(timeUs, option) ?: return null
-        val scale = side.toFloat() / maxOf(whole.width, whole.height)
-        if (scale >= 1f) return whole
-        return whole.scale((whole.width * scale).toInt().coerceAtLeast(1), (whole.height * scale).toInt().coerceAtLeast(1))
+        return getScaledFrameAtTime(timeUs, option, side, side)
     }
 
     /**
@@ -179,17 +173,15 @@ object VideoShrinker {
     /** Frames a second at [uri], on average; endless when this phone can't tell. */
     private suspend fun frameRate(context: Context, uri: Uri): Float = withContext(Dispatchers.IO) {
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(context, uri)
-                    fun number(key: Int) = retriever.extractMetadata(key)?.toFloatOrNull()?.takeIf { it > 0 }
-                    val frames = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
-                    val ms = number(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    if (frames != null && ms != null) return@runCatching frames * 1000 / ms
-                } finally {
-                    runCatching { retriever.release() }
-                }
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                fun number(key: Int) = retriever.extractMetadata(key)?.toFloatOrNull()?.takeIf { it > 0 }
+                val frames = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                val ms = number(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                if (frames != null && ms != null) return@runCatching frames * 1000 / ms
+            } finally {
+                runCatching { retriever.release() }
             }
             val extractor = MediaExtractor()
             try {
