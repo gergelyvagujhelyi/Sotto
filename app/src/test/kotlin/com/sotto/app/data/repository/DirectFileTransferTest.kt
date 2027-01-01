@@ -492,8 +492,11 @@ class DirectFileTransferTest {
             rows["f1"] = rows.getValue("f1").copy(state = "UNSENDING")
             true
         }
-        coEvery { link.awaitOpen(any()) } coAnswers { awaitCancellation() }
+        val opening = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { link.awaitOpen(any()) } coAnswers { opening.complete(Unit); awaitCancellation() }
         val job = sendUntilOffered()
+        // Cancelling runs on another thread: without this it may come before there is a link to close.
+        opening.await()
 
         repo.cancelSend("f1")
         advanceUntilIdle()
